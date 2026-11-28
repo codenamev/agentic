@@ -823,7 +823,11 @@ module Agentic
         Agentic.logger.info("Task #{task.id} failed with #{failure.type}, retrying...")
         retry_task(task, agent_provider, semaphore, barrier)
       elsif requires_intervention?(failure: failure)
-        Agentic.logger.warn("Task #{task.id} failed with #{failure.type}, intervention required")
+        if failure.pause
+          Agentic.logger.warn("Task #{task.id} paused: a tool is waiting on a human answer")
+        else
+          Agentic.logger.warn("Task #{task.id} failed with #{failure.type}, intervention required")
+        end
         request_human_intervention(task, failure)
       else
         # Apply general failure policy

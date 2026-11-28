@@ -30,6 +30,7 @@ module Agentic
         @success_symbol = "✓"
         @failure_symbol = "✗"
         @pending_symbol = "⋯"
+        @pause_symbol = "⏸"
       end
 
       # Creates a new section (panel) for grouping related actions
@@ -48,7 +49,8 @@ module Agentic
             created_at: Time.now,
             process_count: 0,
             completed_count: 0,
-            failed_count: 0
+            failed_count: 0,
+            paused_count: 0
           }
 
           @section_order << section_id
@@ -139,6 +141,43 @@ module Agentic
         check_section_completion(section_id)
       end
 
+      # Marks a process as paused, waiting on a human (not a failure)
+      # @param process_id [String] The process identifier
+      # @param reason [String] What the process is waiting for
+      # @param duration [Float, nil] Optional duration in seconds
+      def pause_process(process_id, reason, duration = nil)
+        return if @quiet
+        return unless @active_processes.key?(process_id)
+
+        process = @active_processes[process_id]
+        section_id = process[:section_id]
+
+        process.merge!({
+          status: :paused,
+          reason: reason,
+          duration: duration || (Time.now - process[:started_at]),
+          paused_at: Time.now
+        })
+
+        @sections[section_id][:paused_count] += 1
+
+        @completed_processes[process_id] = process
+        @active_processes.delete(process_id)
+
+        check_section_completion(section_id)
+      end
+
+      # One-line count summary for a section
+      # @param section [Hash] Section data
+      # @return [String] e.g. "Task Execution: 0/1 completed, 1 awaiting a human"
+      def section_summary_line(section)
+        counts = ["#{section[:completed_count]}/#{section[:process_count]} completed"]
+        counts << "#{section[:failed_count]} failed" if section[:failed_count] > 0
+        paused = section[:paused_count].to_i
+        counts << "#{paused} awaiting a human" if paused > 0
+        "#{section_status_symbol(section)} #{section[:title]}: #{counts.join(", ")}"
+      end
+
       # Updates the status of a running process (for intermediate steps)
       # @param process_id [String] The process identifier
       # @param status_message [String] Current status message
@@ -163,18 +202,7 @@ module Agentic
 
         @section_order.each do |section_id|
           section = @sections[section_id]
-          status_symbol = section_status_symbol(section)
-
-          total = section[:process_count]
-          completed = section[:completed_count]
-          failed = section[:failed_count]
-
-          # Fix the counter logic
-          if failed > 0
-            puts "#{status_symbol} #{section[:title]}: #{completed}/#{total} completed, #{failed} failed"
-          else
-            puts "#{status_symbol} #{section[:title]}: #{completed}/#{total} completed"
-          end
+          puts section_summary_line(section)
         end
 
         puts colorize_text("═" * 60, :blue)
@@ -191,6 +219,8 @@ module Agentic
           colorize_symbol(@failure_symbol, :yellow)
         when :failed
           colorize_symbol(@failure_symbol, :red)
+        when :paused
+          colorize_symbol(@pause_symbol, :yellow)
         else
           colorize_symbol(@pending_symbol, :blue)
         end
@@ -244,6 +274,13 @@ module Agentic
           error = process[:error] ? " → #{smart_truncate(process[:error], 40)}" : ""
           duration = process[:duration] ? " (#{format_duration(process[:duration])})" : ""
           puts "#{symbol} #{description}#{error}#{duration}"
+
+        when :paused
+          symbol = colorize_symbol(@pause_symbol, :yellow)
+          description = smart_truncate(process[:description], 60)
+          reason = process[:reason] ? " → #{smart_truncate(process[:reason], 40)}" : ""
+          duration = process[:duration] ? " (#{format_duration(process[:duration])})" : ""
+          puts "#{symbol} #{description}#{reason}#{duration}"
         end
       end
 
@@ -253,9 +290,16 @@ module Agentic
         total = section[:process_count]
         completed = section[:completed_count]
         failed = section[:failed_count]
+        paused = section[:paused_count].to_i
 
-        if completed + failed >= total && !@section_displayed[section_id]
-          section[:status] = (failed > 0) ? :partial_failure : :completed
+        if completed + failed + paused >= total && !@section_displayed[section_id]
+          section[:status] = if failed > 0
+            :partial_failure
+          elsif paused > 0
+            :paused
+          else
+            :completed
+          end
           section[:completed_at] = Time.now
 
           # Now display the entire section with all its processes
