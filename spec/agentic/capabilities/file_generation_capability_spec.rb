@@ -74,7 +74,7 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
         expect(agent).to have_received(:execute_with_workspace).once
       end
 
-      it "re-asks once for JSON only and uses the second answer" do
+      it "re-asks once for JSON only, with tools off, and uses the second answer" do
         agent = instance_double("Agentic::Agent")
         allow(agent).to receive(:execute_with_workspace)
           .and_return("The tool said yes, so I wrote the notes file.", good)
@@ -84,7 +84,7 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
         expect(result[:success]).to be(true)
         expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md"])
         expect(agent).to have_received(:execute_with_workspace)
-          .with(/\[Correction\].*ONLY that JSON object/m, workspace).once
+          .with(/\[Correction\].*ONLY that JSON object/m, workspace, tools: false).once
       end
 
       it "fails after one re-ask rather than looping" do

@@ -73,12 +73,13 @@ module Agentic
     # @param workspace [Workspace] The workspace for file generation
     # @param tool_resume [Hash, nil] answers and chat_state that resume a
     #   paused tool turn instead of starting a fresh one
+    # @param tools [Boolean] false runs the turn without the client's tools
     # @return [String] The response with artifact descriptions
-    def execute_with_workspace(prompt, workspace, tool_resume: nil)
+    def execute_with_workspace(prompt, workspace, tool_resume: nil, tools: true)
       workspace_context = build_workspace_context(workspace)
       full_prompt = "#{workspace_context}\n\n#{prompt}"
 
-      execute_prompt(full_prompt, tool_resume: tool_resume)
+      execute_prompt(full_prompt, tool_resume: tool_resume, tools: tools)
     end
 
     # Adds a capability to the agent
@@ -189,15 +190,18 @@ module Agentic
     # @param prompt [String] The prompt to execute
     # @param tool_resume [Hash, nil] answers and chat_state that resume a
     #   paused tool turn instead of starting a fresh one
+    # @param tools [Boolean] false runs the turn without the client's tools
     # @return [String] The response
-    def execute_prompt(prompt, tool_resume: nil)
+    def execute_prompt(prompt, tool_resume: nil, tools: true)
       @last_stats = nil
       # If the agent has a text_generation capability, use it
       if has_capability?("text_generation")
         execute_capability("text_generation", {prompt: prompt})[:response]
       elsif @llm_client
         # Use the configured LLM client
-        options = tool_resume ? {tool_resume: tool_resume} : {}
+        options = {}
+        options[:tool_resume] = tool_resume if tool_resume
+        options[:tools] = false unless tools
         response = remember_stats(@llm_client.complete(build_messages(prompt), **options))
         if response.successful?
           response.content

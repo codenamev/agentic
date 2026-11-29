@@ -57,14 +57,18 @@ module Agentic
     #   ToolAnswers.resolve. When given, the chat is the paused one rebuilt
     #   from chat_state (its messages replace parameters[:messages]), the
     #   answers settle its open questions, and the turn carries on
+    # @param tools [Boolean] false leaves this adapter's tools off the chat,
+    #   so the turn can neither call one nor pause on one
     # @return [Hash] OpenAI chat-completions response shape
     # @raise [Errors::LlmError] typed error for any RubyLLM/Faraday failure
     # @raise [Errors::ToolInputRequiredError] when the turn (again) waits on a person
-    # @raise [ArgumentError] for a tool_resume on an adapter with no tools
-    def chat(parameters:, tool_resume: nil)
+    # @raise [ArgumentError] for a tool_resume on an adapter with no tools, or with tools off
+    def chat(parameters:, tool_resume: nil, tools: true)
+      raise ArgumentError, "a tool-level pause can't resume with tools off" if tool_resume && !tools
+
       params = parameters.transform_keys(&:to_sym)
       resume = resume_hash(tool_resume)
-      state = tool_call_state(resume)
+      state = tools ? tool_call_state(resume) : nil
       chat = build_chat(params, state, resume)
       stream = params[:stream]
 

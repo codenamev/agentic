@@ -121,11 +121,13 @@ module Agentic
         # Parse artifact descriptions from response. After a tool turn the
         # model often answers in prose and drops the prompt-only JSON
         # contract, so a parse failure gets exactly one format-only re-ask.
+        # Tools are off for it: the re-ask repeats the task prompt, and a
+        # second tool call would pause the task on an answer it already has.
         artifact_descriptions = begin
           parse_artifact_descriptions(response)
         rescue FileGenerationError => e
           Agentic.logger.warn("File generation response broke the JSON contract (#{e.message}); re-asking once")
-          retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response), workspace)
+          retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response), workspace, tools: false)
           parse_artifact_descriptions(retry_response)
         end
 

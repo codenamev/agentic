@@ -55,6 +55,14 @@ RSpec.describe Agentic::Agent do
 
       expect(agent.execute("start")).to eq("done")
     end
+
+    it "turns the client's tools off for a workspace turn that asks for it" do
+      workspace = instance_double(Agentic::Workspace)
+      allow(agent).to receive(:build_workspace_context).and_return("context")
+      expect(llm_client).to receive(:complete).with(kind_of(Array), tools: false).and_return(response)
+
+      expect(agent.execute_with_workspace("format this", workspace, tools: false)).to eq("done")
+    end
   end
 
   describe "#execute_with_schema" do

@@ -116,6 +116,12 @@ RSpec.describe Agentic::LlmClient, :vcr do
         llm_client.complete(messages)
       end
 
+      it "tells the transport when tools are off" do
+        expect(adapter).to receive(:chat).with(parameters: kind_of(Hash), tools: false).and_return(ok)
+
+        expect(llm_client.complete(messages, tools: false).content).to eq("done")
+      end
+
       it "lets the pause through the retry path untouched, with no retry" do
         expect(adapter).to receive(:chat).once.and_raise(pause)
 

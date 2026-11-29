@@ -104,4 +104,19 @@ RSpec.describe Agentic::RubyLlmAdapter, "resuming a tool-level pause" do
     expect { adapter.chat(parameters: parameters, tool_resume: {"answers" => {}, "chat_state" => {"tool_call_state" => {"version" => 1}}}) }
       .to raise_error(ArgumentError, /no chat_state messages/)
   end
+
+  it "leaves the tools off the chat when asked, and refuses to resume that way" do
+    allow(spy_context).to receive(:chat) do |**kw|
+      context.chat(**kw).tap do |c|
+        c.define_singleton_method(:complete) { add_message(role: :assistant, content: "{}") && messages.last }
+        chats << c
+      end
+    end
+
+    adapter.chat(parameters: parameters, tools: false)
+
+    expect(chats.last.tools).to be_empty
+    expect { adapter.chat(parameters: parameters, tools: false, tool_resume: {"answers" => {}}) }
+      .to raise_error(ArgumentError, /tools off/)
+  end
 end
