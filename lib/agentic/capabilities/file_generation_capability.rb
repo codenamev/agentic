@@ -118,8 +118,16 @@ module Agentic
         resume = inputs[:tool_resume] ? {tool_resume: inputs[:tool_resume]} : {}
         response = agent.execute_with_workspace(prompt, workspace, **resume)
 
-        # Parse artifact descriptions from response
-        artifact_descriptions = parse_artifact_descriptions(response)
+        # Parse artifact descriptions from response. After a tool turn the
+        # model often answers in prose and drops the prompt-only JSON
+        # contract, so a parse failure gets exactly one format-only re-ask.
+        artifact_descriptions = begin
+          parse_artifact_descriptions(response)
+        rescue FileGenerationError => e
+          Agentic.logger.warn("File generation response broke the JSON contract (#{e.message}); re-asking once")
+          retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response), workspace)
+          parse_artifact_descriptions(retry_response)
+        end
 
         # Validate artifact count against constraints
         if constraints[:max_files] && artifact_descriptions.size > constraints[:max_files]
@@ -224,6 +232,25 @@ module Agentic
         prompt_parts.join("\n")
       end
 
+      # Build the one-shot correction prompt used when a response is not the
+      # requested JSON object
+      #
+      # @param prompt [String] The original file generation prompt
+      # @param response [String] The response that failed to parse
+      # @return [String] Prompt asking for the same answer as JSON only
+      def self.build_reask_prompt(prompt, response)
+        <<~PROMPT
+          #{prompt}
+
+          [Previous Response]
+          #{response}
+
+          [Correction]
+          The previous response was not a valid JSON object with an "artifacts" array.
+          Reply again with ONLY that JSON object, carrying over everything decided above. No prose, no code fences.
+        PROMPT
+      end
+
       # Parse artifact descriptions from agent response
       #
       # @param response [String] Agent response (JSON or text containing JSON)
@@ -261,7 +288,16 @@ module Agentic
           json = json.gsub(/```\s*\n/, "").gsub(/```\s*$/, "")
         end
 
-        json.strip
+        json = json.strip
+        # Prose around the object ("Approved, here are the files: {...}"):
+        # fall back to the outermost {...} span.
+        unless json.start_with?("{")
+          first = json.index("{")
+          last = json.rindex("}")
+          json = json[first..last] if first && last && last > first
+        end
+
+        json
       end
 
       # Create Artifact from description hash

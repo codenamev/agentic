@@ -55,5 +55,48 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
       expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md", "README.md"])
       expect(Agentic.logger).to have_received(:error).with(/disk full/)
     end
+
+    context "when the response breaks the JSON contract" do
+      let(:good) { JSON.generate("artifacts" => [{"name" => "notes.md", "content" => "# Notes"}]) }
+      let(:inputs) { {workspace: workspace, task_description: "Write notes"} }
+
+      before { allow(Agentic.logger).to receive(:warn) }
+
+      it "parses an object wrapped in prose without re-asking" do
+        agent = instance_double("Agentic::Agent")
+        allow(agent).to receive(:execute_with_workspace)
+          .and_return("Approved, so here are the files:\n```json\n#{good}\n```\nDone.")
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result[:success]).to be(true)
+        expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md"])
+        expect(agent).to have_received(:execute_with_workspace).once
+      end
+
+      it "re-asks once for JSON only and uses the second answer" do
+        agent = instance_double("Agentic::Agent")
+        allow(agent).to receive(:execute_with_workspace)
+          .and_return("The tool said yes, so I wrote the notes file.", good)
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result[:success]).to be(true)
+        expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md"])
+        expect(agent).to have_received(:execute_with_workspace)
+          .with(/\[Correction\].*ONLY that JSON object/m, workspace).once
+      end
+
+      it "fails after one re-ask rather than looping" do
+        agent = instance_double("Agentic::Agent")
+        allow(agent).to receive(:execute_with_workspace).and_return("no json here")
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result[:success]).to be(false)
+        expect(result[:error]).to match(/Failed to parse JSON/)
+        expect(agent).to have_received(:execute_with_workspace).twice
+      end
+    end
   end
 end
