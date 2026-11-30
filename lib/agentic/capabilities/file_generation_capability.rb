@@ -123,6 +123,10 @@ module Agentic
           denied = r.tool_denied?
         end
 
+        # A denial blocks every file from the task. A reply that parses can
+        # still hold what the person refused, and a re-ask invites it.
+        raise FileGenerationError, "A tool call was denied, so no files were written" if denied
+
         # Parse artifact descriptions from response. After a tool turn the
         # model often answers in prose and drops the prompt-only JSON
         # contract, so a parse failure gets exactly one format-only re-ask.
@@ -132,10 +136,6 @@ module Agentic
         artifact_descriptions = begin
           parse_artifact_descriptions(response)
         rescue FileGenerationError => e
-          # Demanding artifacts after a denial invites the model to write
-          # what the person just refused.
-          raise FileGenerationError, "A tool call was denied and the reply has no artifacts" if denied
-
           Agentic.logger.warn("File generation response broke the JSON contract (#{e.message}); re-asking once")
           retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response, tool_results), workspace, tools: false)
           parse_artifact_descriptions(retry_response)
