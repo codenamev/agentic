@@ -87,7 +87,7 @@ RSpec.describe Agentic::CLI::ExecutionObserver do
   describe "#after_task_failure" do
     let(:task_id) { "task-123" }
     let(:task) { double("Task", description: "Test task") }
-    let(:failure) { double("TaskFailure", message: "Test failure", type: "error") }
+    let(:failure) { double("TaskFailure", message: "Test failure", type: "error", pause: nil) }
     let(:duration) { 3.0 }
     let(:progress_tracker) { double("ProgressTracker") }
 
@@ -101,6 +101,50 @@ RSpec.describe Agentic::CLI::ExecutionObserver do
 
       expect(observer.instance_variable_get(:@failed_tasks)).to eq(1)
       expect(progress_tracker).to have_received(:fail_process).with("task_#{task_id}", "Test failure", duration)
+    end
+
+    it "counts a declined task apart from failed ones" do
+      allow(progress_tracker).to receive(:decline_process)
+      failure = Agentic::TaskFailure.new(message: "denied", type: "Agentic::Errors::ToolDeniedError")
+      observer.instance_variable_set(:@total_tasks, 1)
+      observer.lifecycle_hooks[:task_declined].call(task_id: task_id, task: task, failure: failure, duration: duration)
+
+      line = observer.tasks_summary_line.gsub(/\e\[[\d;]*m/, "")
+      expect(line).to eq("Tasks: 1 total, 0 completed, 0 failed, 1 declined")
+      expect(progress_tracker).to have_received(:decline_process).with("task_#{task_id}", "declined by a person", duration)
+    end
+
+    context "when a tool paused the task for a human" do
+      let(:failure) do
+        double("TaskFailure", message: "needs approval", type: "ToolInputRequiredError",
+          pause: {questions: [{id: "q1"}], chat_state: {}})
+      end
+
+      before { allow(progress_tracker).to receive(:pause_process) }
+
+      it "counts the task as paused, not failed" do
+        observer.after_task_failure(task_id: task_id, task: task, failure: failure, duration: duration)
+
+        expect(observer.instance_variable_get(:@paused_tasks)).to eq(1)
+        expect(observer.instance_variable_get(:@failed_tasks)).to eq(0)
+        expect(progress_tracker).to have_received(:pause_process).with("task_#{task_id}", "waiting on a human answer", duration)
+        expect(progress_tracker).not_to have_received(:fail_process)
+      end
+
+      it "reports awaiting a human in the tasks summary line" do
+        observer.instance_variable_set(:@total_tasks, 1)
+        observer.after_task_failure(task_id: task_id, task: task, failure: failure, duration: duration)
+
+        line = observer.tasks_summary_line.gsub(/\e\[[\d;]*m/, "")
+        expect(line).to eq("Tasks: 1 total, 0 completed, 0 failed, 1 awaiting a human")
+      end
+    end
+
+    it "leaves the tasks summary line unchanged when nothing paused" do
+      observer.instance_variable_set(:@total_tasks, 1)
+      observer.after_task_failure(task_id: task_id, task: task, failure: failure, duration: duration)
+
+      expect(observer.tasks_summary_line.gsub(/\e\[[\d;]*m/, "")).to eq("Tasks: 1 total, 0 completed, 1 failed")
     end
 
     it "does nothing when quiet mode is enabled" do
@@ -132,6 +176,7 @@ RSpec.describe Agentic::CLI::ExecutionObserver do
         }
       })
       allow(progress_tracker).to receive(:section_status_symbol).and_return("✓")
+      allow(progress_tracker).to receive(:section_summary_line).and_return("✓ Test Section: 1/1 completed")
       allow(Agentic::UI).to receive(:colorize).and_return("colored-text")
       allow(Agentic::UI).to receive(:box).and_return("result-box")
 

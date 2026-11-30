@@ -37,6 +37,9 @@ A run that needs a human pauses by writing to the journal and exiting cleanly. R
    * The rebuilt chat gets its state from a journal-backed subclass of `RubyLLM::Chat::ToolCallState`, the same seam RubyLLM's ActiveRecord integration overrides (`input`/`record_input`/`decision`/`record_decision`). No ActiveRecord, no second store.
    * A tool-level question that a human never answers behaves like any other awaiting task: dependents held, run ends `awaiting_human`.
 
+   * In file generation, a denied tool call ends the task as `:declined` and writes no files, even if the reply parses. The run records `task_declined`, not `task_failed`. A resume restores it (by id, then by description) without running the task or asking again. Dependents are skipped, even with `on_failure: :continue`. With no failed, paused or canceled task, the plan ends `declined`. Tasks that don't generate files still send the denial back to the model and can complete.
+   * Two limits. From reading the code (not tested): after a crash between `task_human_answered` and `task_declined`, a resume probably asks again. Because of the description match, two tasks with the same description would both be restored as declined.
+
    A spike against ruby_llm 2.2.3 confirmed the round trip offline. Process 1 paused on one `ask` with choices and one `requires_approval`, then dumped state. Process 2 restored it, saw both questions in `pending_questions`, answered one, approved the other, and `complete` produced both tool results. `ToolCallState` is undocumented, so we pin `ruby_llm ~> 2.2` and add a contract spec that fails loudly if its interface moves.
 
 **Architectural Components Affected:**

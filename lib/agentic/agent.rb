@@ -21,11 +21,13 @@ module Agentic
 
     # Executes a task using this agent
     # @param task [String, Task] The task to execute, either a task object or a prompt
+    # @param tool_resume [Hash, nil] answers and chat_state for a paused
+    #   tool turn (Task#receive_human_answer); only string prompts use it
     # @return [Object] The result of the task execution
-    def execute(task)
+    def execute(task, tool_resume: nil)
       if task.is_a?(String)
         # Simple string prompt
-        execute_prompt(task)
+        execute_prompt(task, tool_resume: tool_resume)
       elsif task.respond_to?(:requires_artifacts?) && task.requires_artifacts? && task.has_workspace?
         # Artifact generation task
         execute_artifact_task(task)
@@ -69,12 +71,15 @@ module Agentic
     # Executes a prompt with workspace context for file generation
     # @param prompt [String] The prompt to execute
     # @param workspace [Workspace] The workspace for file generation
+    # @param tool_resume [Hash, nil] answers and chat_state that resume a
+    #   paused tool turn instead of starting a fresh one
+    # @param tools [Boolean] false runs the turn without the client's tools
     # @return [String] The response with artifact descriptions
-    def execute_with_workspace(prompt, workspace)
+    def execute_with_workspace(prompt, workspace, tool_resume: nil, tools: true, &on_response)
       workspace_context = build_workspace_context(workspace)
       full_prompt = "#{workspace_context}\n\n#{prompt}"
 
-      execute_prompt(full_prompt)
+      execute_prompt(full_prompt, tool_resume: tool_resume, tools: tools, &on_response)
     end
 
     # Adds a capability to the agent
@@ -183,16 +188,25 @@ module Agentic
 
     # Executes a simple string prompt
     # @param prompt [String] The prompt to execute
+    # @param tool_resume [Hash, nil] answers and chat_state that resume a
+    #   paused tool turn instead of starting a fresh one
+    # @param tools [Boolean] false runs the turn without the client's tools
+    # @yieldparam response [LlmResponse] the successful LLM response, for
+    #   callers that need more than its text (not called for text_generation)
     # @return [String] The response
-    def execute_prompt(prompt)
+    def execute_prompt(prompt, tool_resume: nil, tools: true)
       @last_stats = nil
       # If the agent has a text_generation capability, use it
       if has_capability?("text_generation")
         execute_capability("text_generation", {prompt: prompt})[:response]
       elsif @llm_client
         # Use the configured LLM client
-        response = remember_stats(@llm_client.complete(build_messages(prompt)))
+        options = {}
+        options[:tool_resume] = tool_resume if tool_resume
+        options[:tools] = false unless tools
+        response = remember_stats(@llm_client.complete(build_messages(prompt), **options))
         if response.successful?
+          yield response if block_given?
           response.content
         else
           raise_llm_failure(response, prompt)

@@ -151,12 +151,27 @@ module Agentic
       notify_observers(:status_change, old_status, @status)
     end
 
+    # Marks the task declined by an earlier run, without executing it, so a
+    # resume does not ask the person again.
+    # @param failure [TaskFailure] The denial the earlier run recorded
+    # @return [void]
+    def restore_declined(failure)
+      old_status = @status
+      @failure = failure
+      @status = :declined
+      notify_observers(:status_change, old_status, @status)
+    end
+
     # Adds a human's answer to the task's input (as :human_answer) so the
     # re-run after a pause can act on it. Used when resuming with answers:.
+    # A tool-level pause also gets :tool_resume, the checked answers and
+    # chat state the adapter rebuilds the paused chat from (ADR-023 pt 7).
     # @param answer [Object] The human's answer
+    # @param tool_resume [Hash, nil] "answers" and "chat_state" from ToolAnswers.resolve
     # @return [void]
-    def receive_human_answer(answer)
+    def receive_human_answer(answer, tool_resume: nil)
       @input = input.merge(human_answer: answer)
+      @input = input.merge(tool_resume: tool_resume) if tool_resume
     end
 
     # Executes the task using the given agent
@@ -176,6 +191,9 @@ module Agentic
           # (ArtifactGenerator -> Workspace). Passing the prompt String here
           # meant --workspace runs never wrote a file.
           artifact_output(agent.execute(self))
+        elsif (resume = input[:tool_resume])
+          # A paused tool turn picks up where it stopped (agentic#101)
+          agent.execute(build_prompt, tool_resume: resume)
         else
           agent.execute(build_prompt)
         end
@@ -196,7 +214,7 @@ module Agentic
         })
 
         old_status = @status
-        @status = :failed
+        @status = @failure.declined? ? :declined : :failed
 
         notify_observers(:status_change, old_status, @status)
         notify_observers(:failure_occurred, @failure)

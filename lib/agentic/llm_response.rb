@@ -64,6 +64,18 @@ module Agentic
       new(raw_response, error: error)
     end
 
+    # Tool output from the turn, verbatim and in call order
+    # @return [Array<String>] Empty when no tool ran or the backend doesn't report them
+    def tool_results
+      @raw_response&.dig("tool_results") || []
+    end
+
+    # Whether a person denied one of the turn's tool calls
+    # @return [Boolean] False when the backend doesn't report it
+    def tool_denied?
+      @raw_response&.dig("tool_denied") == true
+    end
+
     # Checks if the response was successful
     # @return [Boolean] True if the response was successful
     def successful?
