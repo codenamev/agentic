@@ -213,6 +213,13 @@ RSpec.describe Agentic::ArtifactGenerator do
           .to raise_error(Agentic::Errors::ToolInputRequiredError)
       end
 
+      it "lets a denial through instead of reporting a failed generation" do
+        allow(agent).to receive(:execute_with_workspace).and_raise(Agentic::Errors::ToolDeniedError)
+
+        expect { described_class.new(agent, workspace).generate("Write a note") }
+          .to raise_error(Agentic::Errors::ToolDeniedError)
+      end
+
       it "hands tool_resume to the agent and keeps it out of the prompt" do
         resume = {"answers" => {"call_1" => "yes"}, "chat_state" => {"messages" => []}}
         expect(agent).to receive(:execute_with_workspace)

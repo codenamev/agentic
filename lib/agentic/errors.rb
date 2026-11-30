@@ -93,6 +93,17 @@ module Agentic
       end
     end
 
+    # Raised when a person denied a tool call and the task has to stop there.
+    # The orchestrator ends the task as :declined, which is final: it is not
+    # retried, and resuming from the journal does not ask again.
+    class ToolDeniedError < StandardError
+      # A person's no, not a fault: retrying would ask them again.
+      # @return [Boolean]
+      def retryable?
+        false
+      end
+    end
+
     # Raised when a resume finds another process already holding the
     # journal's claim (<journal>.lock). Two resumers of one journal would
     # both run every pending task and both append to the same file; the

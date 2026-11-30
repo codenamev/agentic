@@ -3,13 +3,13 @@
 module Agentic
   # Value object representing the execution result of a task
   class TaskExecutionResult
-    # @return [Symbol] The status of the task execution (:completed, :failed, :canceled, :skipped)
+    # @return [Symbol] The status of the task execution (:completed, :failed, :canceled, :skipped, :declined)
     attr_reader :status
 
     # @return [Hash, nil] The output produced by the task (only if successful)
     attr_reader :output
 
-    # @return [TaskFailure, nil] The failure details (if failed, or why the task was skipped)
+    # @return [TaskFailure, nil] The failure details (if failed or declined, or why the task was skipped)
     attr_reader :failure
 
     # @param status [Symbol] The status of the task execution
@@ -47,6 +47,14 @@ module Agentic
     # @return [TaskExecutionResult] A skipped execution result
     def self.skipped(failure)
       new(status: :skipped, failure: failure)
+    end
+
+    # Creates a declined execution result - a person denied one of the
+    # task's tool calls. Final: a resume does not run the task again.
+    # @param failure [TaskFailure] The denial
+    # @return [TaskExecutionResult] A declined execution result
+    def self.declined(failure)
+      new(status: :declined, failure: failure)
     end
 
     # Creates a task execution result from a hash
@@ -89,6 +97,12 @@ module Agentic
     # @return [Boolean] True if skipped, false otherwise
     def skipped?
       @status == :skipped
+    end
+
+    # Checks if a person denied one of the task's tool calls
+    # @return [Boolean] True if declined, false otherwise
+    def declined?
+      @status == :declined
     end
 
     # Returns a hash representation of the execution result

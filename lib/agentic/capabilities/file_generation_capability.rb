@@ -95,6 +95,7 @@ module Agentic
       #   generation failures (parse errors, constraint violations) are
       #   returned as `{success: false, error: ...}` rather than raised
       # @raise [ArgumentError] If required inputs missing
+      # @raise [Errors::ToolDeniedError] If a person denied a tool call
       # @raise [SecurityError] If an artifact fails workspace security validation.
       #   Deliberately NOT rescued here: a path-traversal or disallowed-extension
       #   artifact means the generated output is untrustworthy, so the whole
@@ -125,7 +126,7 @@ module Agentic
 
         # A denial blocks every file from the task. A reply that parses can
         # still hold what the person refused, and a re-ask invites it.
-        raise FileGenerationError, "A tool call was denied, so no files were written" if denied
+        raise Errors::ToolDeniedError, "A tool call was denied, so no files were written" if denied
 
         # Parse artifact descriptions from response. After a tool turn the
         # model often answers in prose and drops the prompt-only JSON

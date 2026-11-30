@@ -58,6 +58,11 @@ module Agentic
       !hopeless?
     end
 
+    # @return [Boolean] True when a person denied one of the task's tool calls
+    def declined?
+      @type == "Agentic::Errors::ToolDeniedError"
+    end
+
     # Returns a serializable representation of the failure
     # @return [Hash] The failure as a hash
     def to_h

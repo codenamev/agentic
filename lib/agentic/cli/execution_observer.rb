@@ -13,6 +13,7 @@ module Agentic
         @completed_tasks = 0
         @failed_tasks = 0
         @paused_tasks = 0
+        @declined_tasks = 0
         @total_tasks = 0
         @cancellation_requested = false
 
@@ -40,6 +41,7 @@ module Agentic
           before_task_execution: method(:before_task_execution),
           after_task_success: method(:after_task_success),
           after_task_failure: method(:after_task_failure),
+          task_declined: method(:task_declined),
           plan_completed: method(:plan_completed)
         }
       end
@@ -240,6 +242,28 @@ module Agentic
         })
       end
 
+      # Called when a task ends because a person denied one of its tool calls
+      # @param task_id [String] The ID of the task
+      # @param task [Task] The declined task
+      # @param failure [TaskFailure] The denial
+      # @param duration [Float] The duration of the task execution
+      def task_declined(task_id:, task:, failure:, duration:)
+        @observability_engine.notify(:task_declined, data: {
+          task_id: task_id,
+          task_description: task.description,
+          status: :declined,
+          duration: duration,
+          error_message: failure.message,
+          error_type: failure.type
+        }, source: "cli_execution_observer")
+
+        return if @options[:quiet]
+
+        @declined_tasks += 1
+        @progress_tracker.fail_process("task_#{task_id}", "declined by a person", duration)
+        @task_states[task_id]&.merge!({status: :declined, duration: duration, error: failure.message})
+      end
+
       # Called when the plan execution is completed
       # @param plan_id [String] The ID of the plan
       # @param status [Symbol] The status of the plan execution
@@ -284,16 +308,16 @@ module Agentic
         end
       end
 
-      # The "Tasks:" line of the summary box; paused tasks are counted apart
+      # The "Tasks:" line of the summary box; paused and declined tasks are counted apart
       # from failures so an :awaiting_human run doesn't read as broken
       # @return [String]
       def tasks_summary_line
         line = "Tasks: #{@total_tasks} total, " \
           "#{UI.colorize(@completed_tasks.to_s, :green)} completed, " \
           "#{UI.colorize(@failed_tasks.to_s, :red)} failed"
-        return line if @paused_tasks.zero?
-
-        "#{line}, #{UI.colorize(@paused_tasks.to_s, :yellow)} awaiting a human"
+        line += ", #{UI.colorize(@paused_tasks.to_s, :yellow)} awaiting a human" if @paused_tasks.positive?
+        line += ", #{UI.colorize(@declined_tasks.to_s, :yellow)} declined" if @declined_tasks.positive?
+        line
       end
 
       # Shows the initial summary panel with progress information
@@ -306,7 +330,7 @@ module Agentic
         result_color = case status
         when :completed
           :green
-        when :partial_failure, :awaiting_human
+        when :partial_failure, :awaiting_human, :declined
           :yellow
         else
           :red
@@ -348,7 +372,7 @@ module Agentic
         result_color = case status
         when :completed
           :green
-        when :partial_failure, :awaiting_human
+        when :partial_failure, :awaiting_human, :declined
           :yellow
         else
           :red
@@ -397,7 +421,7 @@ module Agentic
         result_color = case status
         when :completed
           :green
-        when :partial_failure, :awaiting_human
+        when :partial_failure, :awaiting_human, :declined
           :yellow
         else
           :red

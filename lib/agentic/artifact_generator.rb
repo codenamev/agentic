@@ -91,6 +91,9 @@ module Agentic
       # A tool paused the chat for a person. That is not a failed generation:
       # the task journals the questions and a later process resumes it.
       raise
+    rescue Errors::ToolDeniedError
+      # A person said no: the task ends :declined, not failed.
+      raise
     rescue SecurityError, StandardError => e
       Agentic.logger.error("Artifact generation failed: #{e.message}")
       ArtifactGenerationResult.failure(

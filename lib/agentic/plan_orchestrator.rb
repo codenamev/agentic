@@ -35,7 +35,8 @@ module Agentic
         completed: Set.new,
         failed: Set.new,
         canceled: Set.new,
-        skipped: Set.new
+        skipped: Set.new,
+        declined: Set.new
       }
       @concurrency_limit = concurrency_limit
       @async_tasks = {}
@@ -67,6 +68,7 @@ module Agentic
         after_task_failure: ->(task_id:, task:, failure:, duration:) {}, # Called after a task fails
         task_awaiting_human: ->(task_id:, task:, failure:) {}, # Called when a failure needs a human before the task can re-run
         task_human_answered: ->(task_id:, task:, answer:, recorded_task_id:) {}, # Called when a resume delivers a human's answer to a paused task
+        task_declined: ->(task_id:, task:, failure:, duration:) {}, # Called instead of after_task_failure when a person denied a tool call
         plan_completed: ->(plan_id:, status:, execution_time:, tasks:, results:) {} # Called when plan completes
       }.merge(lifecycle_hooks)
     end
@@ -258,6 +260,7 @@ module Agentic
 
     private def run_plan(agent_provider, resume_from, answers)
       restore_completed_tasks(resume_from) if resume_from
+      restore_declined_tasks(resume_from) if resume_from
       deliver_human_answers(resume_from, answers) if answers
       ensure_agents_resolvable!(agent_provider)
       ensure_dependencies_satisfiable!
@@ -540,8 +543,32 @@ module Agentic
       end
     end
 
+    # Keeps a prior run's denials final: a declined task is not run or
+    # asked about again, and its pending dependents are skipped. Matches
+    # like restore_completed_tasks, which runs first, so completed wins.
+    # @param state [ExecutionJournal::ReplayedState] Replayed journal state
+    # @return [void]
+    def restore_declined_tasks(state)
+      ids_by_description = state.declined.keys.to_h { |id| [state.descriptions[id], id] }
+
+      restored = @execution_state[:pending].to_a.select do |task_id|
+        task = @tasks[task_id]
+        recorded_id = state.declined.key?(task_id) ? task_id : ids_by_description[task.description]
+        next unless recorded_id
+
+        denial = state.declined[recorded_id]
+        failure = TaskFailure.new(message: denial[:message], type: denial[:type], retryable: false)
+        task.restore_declined(failure)
+        transition_task_state(task_id, from: :pending, to: :declined)
+        @results[task_id] = TaskExecutionResult.declined(failure)
+      end
+
+      restored.each { |task_id| skip_dependents_of(task_id) }
+    end
+
     # Determines the overall status of the plan
-    # @return [Symbol] The overall status (:completed, :awaiting_human, :canceled, :in_progress, or :partial_failure)
+    # @return [Symbol] The overall status (:completed, :awaiting_human,
+    #   :canceled, :declined, :in_progress, or :partial_failure)
     def overall_status
       failed = @execution_state[:failed]
       if failed.any? && failed.all? { |id| awaiting_human_ids.include?(id) }
@@ -554,6 +581,9 @@ module Agentic
         # A plan with canceled tasks did not complete, even if every task
         # that ran succeeded
         :canceled
+      elsif @execution_state[:declined].any?
+        # Nothing broke, but a person's no kept part of the plan from running
+        :declined
       elsif @execution_state[:pending].empty? && @execution_state[:in_progress].empty?
         :completed
       else
@@ -754,6 +784,18 @@ module Agentic
 
         # Find and schedule dependent tasks
         schedule_dependent_tasks(task_id, agent_provider, semaphore, barrier)
+      elsif result.failure.declined?
+        # Dependents are skipped even with on_failure: :continue: that
+        # tolerates a fault, and a person's no isn't one
+        transition_task_state(task_id, from: :in_progress, to: :declined)
+        @results[task_id] = TaskExecutionResult.declined(result.failure)
+        @lifecycle_hooks[:task_declined].call(
+          task_id: task_id,
+          task: task,
+          failure: result.failure,
+          duration: task_duration
+        )
+        skip_dependents_of(task_id)
       else
         record_task_failure(task_id, result.failure)
 

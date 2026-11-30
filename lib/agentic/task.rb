@@ -151,6 +151,17 @@ module Agentic
       notify_observers(:status_change, old_status, @status)
     end
 
+    # Marks the task declined by an earlier run, without executing it, so a
+    # resume does not ask the person again.
+    # @param failure [TaskFailure] The denial the earlier run recorded
+    # @return [void]
+    def restore_declined(failure)
+      old_status = @status
+      @failure = failure
+      @status = :declined
+      notify_observers(:status_change, old_status, @status)
+    end
+
     # Adds a human's answer to the task's input (as :human_answer) so the
     # re-run after a pause can act on it. Used when resuming with answers:.
     # A tool-level pause also gets :tool_resume, the checked answers and
@@ -203,7 +214,7 @@ module Agentic
         })
 
         old_status = @status
-        @status = :failed
+        @status = @failure.declined? ? :declined : :failed
 
         notify_observers(:status_change, old_status, @status)
         notify_observers(:failure_occurred, @failure)

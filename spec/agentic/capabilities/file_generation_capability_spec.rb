@@ -111,9 +111,8 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
           "The call was denied, so I wrote nothing."
         end
 
-        result = described_class.execute(agent: agent, inputs: inputs)
-
-        expect(result).to include(success: false, artifact_count: 0, error: /denied/)
+        expect { described_class.execute(agent: agent, inputs: inputs) }
+          .to raise_error(Agentic::Errors::ToolDeniedError, /denied/)
         expect(agent).to have_received(:execute_with_workspace).once
       end
 
@@ -126,9 +125,8 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
         end
         expect(described_class.send(:parse_artifact_descriptions, good)).not_to be_empty
 
-        result = described_class.execute(agent: agent, inputs: inputs)
-
-        expect(result).to include(success: false, artifact_count: 0, error: /denied/)
+        expect { described_class.execute(agent: agent, inputs: inputs) }
+          .to raise_error(Agentic::Errors::ToolDeniedError, /denied/)
         expect(workspace.all_artifacts).to be_empty
         expect(agent).to have_received(:execute_with_workspace).once
       end
