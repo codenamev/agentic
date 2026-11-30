@@ -149,6 +149,7 @@ RSpec.describe Agentic::RubyLlmAdapter do
         c.define_singleton_method(:pending=) { |q| @pending = q }
         c.define_singleton_method(:messages) { [msg] }
         message.define_singleton_method(:to_h) { {role: role, content: content} }
+        message.define_singleton_method(:tool_result?) { false }
       end
     end
     let(:tool_context) { double("RubyLLM::Context", chat: tool_chat) }

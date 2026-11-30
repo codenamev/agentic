@@ -116,18 +116,20 @@ module Agentic
         # unwrapped so callers can report the original exception class.
         # A paused tool turn resumes from its chat_state (agentic#101).
         resume = inputs[:tool_resume] ? {tool_resume: inputs[:tool_resume]} : {}
-        response = agent.execute_with_workspace(prompt, workspace, **resume)
+        tool_results = []
+        response = agent.execute_with_workspace(prompt, workspace, **resume) { |r| tool_results = r.tool_results }
 
         # Parse artifact descriptions from response. After a tool turn the
         # model often answers in prose and drops the prompt-only JSON
         # contract, so a parse failure gets exactly one format-only re-ask.
         # Tools are off for it: the re-ask repeats the task prompt, and a
         # second tool call would pause the task on an answer it already has.
+        # It starts a new chat, so it carries the tool results verbatim.
         artifact_descriptions = begin
           parse_artifact_descriptions(response)
         rescue FileGenerationError => e
           Agentic.logger.warn("File generation response broke the JSON contract (#{e.message}); re-asking once")
-          retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response), workspace, tools: false)
+          retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response, tool_results), workspace, tools: false)
           parse_artifact_descriptions(retry_response)
         end
 
@@ -239,11 +241,14 @@ module Agentic
       #
       # @param prompt [String] The original file generation prompt
       # @param response [String] The response that failed to parse
+      # @param tool_results [Array<String>] Verbatim output of the tools that ran
       # @return [String] Prompt asking for the same answer as JSON only
-      def self.build_reask_prompt(prompt, response)
+      def self.build_reask_prompt(prompt, response, tool_results = [])
+        tool_section = tool_results.empty? ? "" : "\n[Tool Results]\n#{JSON.generate(tool_results)}\n"
+
         <<~PROMPT
           #{prompt}
-
+          #{tool_section}
           [Previous Response]
           #{response}
 

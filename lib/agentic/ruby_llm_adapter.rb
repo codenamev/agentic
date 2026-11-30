@@ -59,7 +59,8 @@ module Agentic
     #   answers settle its open questions, and the turn carries on
     # @param tools [Boolean] false leaves this adapter's tools off the chat,
     #   so the turn can neither call one nor pause on one
-    # @return [Hash] OpenAI chat-completions response shape
+    # @return [Hash] OpenAI chat-completions response shape, plus
+    #   "tool_results" (each tool's output, verbatim) when tools ran
     # @raise [Errors::LlmError] typed error for any RubyLLM/Faraday failure
     # @raise [Errors::ToolInputRequiredError] when the turn (again) waits on a person
     # @raise [ArgumentError] for a tool_resume on an adapter with no tools, or with tools off
@@ -79,7 +80,7 @@ module Agentic
       end
 
       raise_if_waiting_on_person(chat, state)
-      to_openai_response(message)
+      to_openai_response(message, tool_results(chat))
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
     rescue => e
@@ -198,8 +199,16 @@ module Agentic
       stream.call({"choices" => [{"delta" => {"content" => content}}]}, nil)
     end
 
-    def to_openai_response(message)
-      {
+    # What each tool returned, in order. The final reply may only
+    # paraphrase these, and the chat that holds them is discarded.
+    def tool_results(chat)
+      return [] if @tools.empty?
+
+      chat.messages.select(&:tool_result?).map { |m| m.content.to_s }
+    end
+
+    def to_openai_response(message, tool_results = [])
+      response = {
         "model" => message.model,
         "choices" => [{
           "index" => 0,
@@ -208,6 +217,8 @@ module Agentic
         }],
         "usage" => usage(message.tokens)
       }
+      response["tool_results"] = tool_results if tool_results.any?
+      response
     end
 
     # ruby_llm 2.2.3 keeps Message#content a String (structured data lives on

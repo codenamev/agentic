@@ -75,6 +75,7 @@ RSpec.describe Agentic::RubyLlmAdapter, "resuming a tool-level pause" do
     expect(result.dig("choices", 0, "message", "content")).to eq("The fence is red.")
     tool_result = chats.last.messages.find(&:tool_result?)
     expect(tool_result.content).to eq("painted red")
+    expect(result["tool_results"]).to eq(["painted red"])
     expect(chats.last.messages.first.content).to eq("paint the fence red")
   end
 

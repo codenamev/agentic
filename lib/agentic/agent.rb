@@ -75,11 +75,11 @@ module Agentic
     #   paused tool turn instead of starting a fresh one
     # @param tools [Boolean] false runs the turn without the client's tools
     # @return [String] The response with artifact descriptions
-    def execute_with_workspace(prompt, workspace, tool_resume: nil, tools: true)
+    def execute_with_workspace(prompt, workspace, tool_resume: nil, tools: true, &on_response)
       workspace_context = build_workspace_context(workspace)
       full_prompt = "#{workspace_context}\n\n#{prompt}"
 
-      execute_prompt(full_prompt, tool_resume: tool_resume, tools: tools)
+      execute_prompt(full_prompt, tool_resume: tool_resume, tools: tools, &on_response)
     end
 
     # Adds a capability to the agent
@@ -191,6 +191,8 @@ module Agentic
     # @param tool_resume [Hash, nil] answers and chat_state that resume a
     #   paused tool turn instead of starting a fresh one
     # @param tools [Boolean] false runs the turn without the client's tools
+    # @yieldparam response [LlmResponse] the successful LLM response, for
+    #   callers that need more than its text (not called for text_generation)
     # @return [String] The response
     def execute_prompt(prompt, tool_resume: nil, tools: true)
       @last_stats = nil
@@ -204,6 +206,7 @@ module Agentic
         options[:tools] = false unless tools
         response = remember_stats(@llm_client.complete(build_messages(prompt), **options))
         if response.successful?
+          yield response if block_given?
           response.content
         else
           raise_llm_failure(response, prompt)

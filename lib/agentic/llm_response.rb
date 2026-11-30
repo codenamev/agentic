@@ -64,6 +64,12 @@ module Agentic
       new(raw_response, error: error)
     end
 
+    # Tool output from the turn, verbatim and in call order
+    # @return [Array<String>] Empty when no tool ran or the backend doesn't report them
+    def tool_results
+      @raw_response&.dig("tool_results") || []
+    end
+
     # Checks if the response was successful
     # @return [Boolean] True if the response was successful
     def successful?

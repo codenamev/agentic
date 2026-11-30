@@ -87,6 +87,22 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
           .with(/\[Correction\].*ONLY that JSON object/m, workspace, tools: false).once
       end
 
+      it "carries the first turn's tool results into the re-ask verbatim" do
+        agent = instance_double("Agentic::Agent")
+        turn = Agentic::LlmResponse.success({"tool_results" => ["note saved: \"owls are awake\" #7"]}, "Done.")
+        prompts = []
+        allow(agent).to receive(:execute_with_workspace) do |prompt, *_args, **_opts, &on_response|
+          prompts << prompt
+          on_response&.call(turn)
+          (prompts.size == 1) ? "Done, I saved the note." : good
+        end
+
+        described_class.execute(agent: agent, inputs: inputs)
+
+        expect(prompts.first).not_to include("[Tool Results]")
+        expect(prompts.last).to include("[Tool Results]", JSON.generate(turn.tool_results))
+      end
+
       it "fails after one re-ask rather than looping" do
         agent = instance_double("Agentic::Agent")
         allow(agent).to receive(:execute_with_workspace).and_return("no json here")
