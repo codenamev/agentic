@@ -104,12 +104,14 @@ RSpec.describe Agentic::CLI::ExecutionObserver do
     end
 
     it "counts a declined task apart from failed ones" do
+      allow(progress_tracker).to receive(:decline_process)
       failure = Agentic::TaskFailure.new(message: "denied", type: "Agentic::Errors::ToolDeniedError")
       observer.instance_variable_set(:@total_tasks, 1)
       observer.lifecycle_hooks[:task_declined].call(task_id: task_id, task: task, failure: failure, duration: duration)
 
       line = observer.tasks_summary_line.gsub(/\e\[[\d;]*m/, "")
       expect(line).to eq("Tasks: 1 total, 0 completed, 0 failed, 1 declined")
+      expect(progress_tracker).to have_received(:decline_process).with("task_#{task_id}", "declined by a person", duration)
     end
 
     context "when a tool paused the task for a human" do

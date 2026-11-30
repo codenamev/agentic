@@ -142,6 +142,16 @@ RSpec.describe Agentic::CLI::ProgressTracker do
       expect { tracker.display_summary }.to output(/Test Section: 1\/2 completed, 1 failed/).to_stdout
     end
 
+    it "shows a declined process as declined, not failed" do
+      tracker.create_section("declined", "Declined")
+      tracker.start_process("declined", "d1", "Process d1")
+      expect { tracker.decline_process("d1", "declined by a person", 1.0) }
+        .to output(/declined by a person/).to_stdout
+      expect(tracker.sections["declined"][:status]).to eq(:declined)
+      line = tracker.section_summary_line(tracker.sections["declined"]).gsub(/\e\[[\d;]*m/, "")
+      expect(line).to end_with("Declined: 0/1 completed, 1 declined")
+    end
+
     it "shows a paused process as awaiting a human, not failed" do
       tracker.create_section("test", "Test Section")
       tracker.start_process("test", "p1", "Process 1")

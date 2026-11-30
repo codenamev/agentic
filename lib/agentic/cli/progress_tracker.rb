@@ -167,6 +167,32 @@ module Agentic
         check_section_completion(section_id)
       end
 
+      # Marks a process as declined: a person denied its tool call (not a failure)
+      # @param process_id [String] The process identifier
+      # @param reason [String] Why the process stopped
+      # @param duration [Float, nil] Optional duration in seconds
+      def decline_process(process_id, reason, duration = nil)
+        return if @quiet
+        return unless @active_processes.key?(process_id)
+
+        process = @active_processes[process_id]
+        section_id = process[:section_id]
+
+        process.merge!({
+          status: :declined,
+          reason: reason,
+          duration: duration || (Time.now - process[:started_at]),
+          declined_at: Time.now
+        })
+
+        @sections[section_id][:declined_count] = @sections[section_id][:declined_count].to_i + 1
+
+        @completed_processes[process_id] = process
+        @active_processes.delete(process_id)
+
+        check_section_completion(section_id)
+      end
+
       # One-line count summary for a section
       # @param section [Hash] Section data
       # @return [String] e.g. "Task Execution: 0/1 completed, 1 awaiting a human"
@@ -175,6 +201,8 @@ module Agentic
         counts << "#{section[:failed_count]} failed" if section[:failed_count] > 0
         paused = section[:paused_count].to_i
         counts << "#{paused} awaiting a human" if paused > 0
+        declined = section[:declined_count].to_i
+        counts << "#{declined} declined" if declined > 0
         "#{section_status_symbol(section)} #{section[:title]}: #{counts.join(", ")}"
       end
 
@@ -215,7 +243,7 @@ module Agentic
         case section[:status]
         when :completed
           colorize_symbol(@success_symbol, :green)
-        when :partial_failure
+        when :partial_failure, :declined
           colorize_symbol(@failure_symbol, :yellow)
         when :failed
           colorize_symbol(@failure_symbol, :red)
@@ -275,8 +303,8 @@ module Agentic
           duration = process[:duration] ? " (#{format_duration(process[:duration])})" : ""
           puts "#{symbol} #{description}#{error}#{duration}"
 
-        when :paused
-          symbol = colorize_symbol(@pause_symbol, :yellow)
+        when :paused, :declined
+          symbol = (process[:status] == :paused) ? colorize_symbol(@pause_symbol, :yellow) : colorize_symbol(@failure_symbol, :yellow)
           description = smart_truncate(process[:description], 60)
           reason = process[:reason] ? " → #{smart_truncate(process[:reason], 40)}" : ""
           duration = process[:duration] ? " (#{format_duration(process[:duration])})" : ""
@@ -291,12 +319,15 @@ module Agentic
         completed = section[:completed_count]
         failed = section[:failed_count]
         paused = section[:paused_count].to_i
+        declined = section[:declined_count].to_i
 
-        if completed + failed + paused >= total && !@section_displayed[section_id]
+        if completed + failed + paused + declined >= total && !@section_displayed[section_id]
           section[:status] = if failed > 0
             :partial_failure
           elsif paused > 0
             :paused
+          elsif declined > 0
+            :declined
           else
             :completed
           end

@@ -260,7 +260,7 @@ module Agentic
         return if @options[:quiet]
 
         @declined_tasks += 1
-        @progress_tracker.fail_process("task_#{task_id}", "declined by a person", duration)
+        @progress_tracker.decline_process("task_#{task_id}", "declined by a person", duration)
         @task_states[task_id]&.merge!({status: :declined, duration: duration, error: failure.message})
       end
 
