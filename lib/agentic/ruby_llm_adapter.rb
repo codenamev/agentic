@@ -60,7 +60,8 @@ module Agentic
     # @param tools [Boolean] false leaves this adapter's tools off the chat,
     #   so the turn can neither call one nor pause on one
     # @return [Hash] OpenAI chat-completions response shape, plus
-    #   "tool_results" (each tool's output, verbatim) when tools ran
+    #   "tool_results" (each tool's output, verbatim) when tools ran and
+    #   "tool_denied" when a person denied one of the calls
     # @raise [Errors::LlmError] typed error for any RubyLLM/Faraday failure
     # @raise [Errors::ToolInputRequiredError] when the turn (again) waits on a person
     # @raise [ArgumentError] for a tool_resume on an adapter with no tools, or with tools off
@@ -80,7 +81,7 @@ module Agentic
       end
 
       raise_if_waiting_on_person(chat, state)
-      to_openai_response(message, tool_results(chat))
+      to_openai_response(message, tool_results(chat), denied: state&.denials? || false)
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
     rescue => e
@@ -207,7 +208,7 @@ module Agentic
       chat.messages.select(&:tool_result?).map { |m| m.content.to_s }
     end
 
-    def to_openai_response(message, tool_results = [])
+    def to_openai_response(message, tool_results = [], denied: false)
       response = {
         "model" => message.model,
         "choices" => [{
@@ -218,6 +219,7 @@ module Agentic
         "usage" => usage(message.tokens)
       }
       response["tool_results"] = tool_results if tool_results.any?
+      response["tool_denied"] = true if denied
       response
     end
 

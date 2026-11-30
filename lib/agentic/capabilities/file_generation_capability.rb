@@ -117,7 +117,11 @@ module Agentic
         # A paused tool turn resumes from its chat_state (agentic#101).
         resume = inputs[:tool_resume] ? {tool_resume: inputs[:tool_resume]} : {}
         tool_results = []
-        response = agent.execute_with_workspace(prompt, workspace, **resume) { |r| tool_results = r.tool_results }
+        denied = false
+        response = agent.execute_with_workspace(prompt, workspace, **resume) do |r|
+          tool_results = r.tool_results
+          denied = r.tool_denied?
+        end
 
         # Parse artifact descriptions from response. After a tool turn the
         # model often answers in prose and drops the prompt-only JSON
@@ -128,6 +132,10 @@ module Agentic
         artifact_descriptions = begin
           parse_artifact_descriptions(response)
         rescue FileGenerationError => e
+          # Demanding artifacts after a denial invites the model to write
+          # what the person just refused.
+          raise FileGenerationError, "A tool call was denied and the reply has no artifacts" if denied
+
           Agentic.logger.warn("File generation response broke the JSON contract (#{e.message}); re-asking once")
           retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response, tool_results), workspace, tools: false)
           parse_artifact_descriptions(retry_response)

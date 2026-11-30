@@ -53,6 +53,11 @@ module Agentic
       end
     end
 
+    # Whether a person denied any of this chat's tool calls
+    def denials?
+      exclusively { @decisions.value?(false) }
+    end
+
     def to_json(*args)
       to_h.to_json(*args)
     end

@@ -103,6 +103,20 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
         expect(prompts.last).to include("[Tool Results]", JSON.generate(turn.tool_results))
       end
 
+      it "does not re-ask after a person denied a tool call" do
+        agent = instance_double("Agentic::Agent")
+        turn = Agentic::LlmResponse.success({"tool_results" => ["denied"], "tool_denied" => true}, "It was denied.")
+        allow(agent).to receive(:execute_with_workspace) do |*_args, **_opts, &on_response|
+          on_response&.call(turn)
+          "The call was denied, so I wrote nothing."
+        end
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result).to include(success: false, artifact_count: 0, error: /denied/)
+        expect(agent).to have_received(:execute_with_workspace).once
+      end
+
       it "fails after one re-ask rather than looping" do
         agent = instance_double("Agentic::Agent")
         allow(agent).to receive(:execute_with_workspace).and_return("no json here")
