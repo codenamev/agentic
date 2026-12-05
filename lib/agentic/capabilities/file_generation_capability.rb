@@ -95,6 +95,7 @@ module Agentic
       #   generation failures (parse errors, constraint violations) are
       #   returned as `{success: false, error: ...}` rather than raised
       # @raise [ArgumentError] If required inputs missing
+      # @raise [Errors::ToolDeniedError] If a person denied a tool call
       # @raise [SecurityError] If an artifact fails workspace security validation.
       #   Deliberately NOT rescued here: a path-traversal or disallowed-extension
       #   artifact means the generated output is untrustworthy, so the whole
@@ -114,10 +115,32 @@ module Agentic
 
         # Execute agent with workspace context. Agent errors propagate
         # unwrapped so callers can report the original exception class.
-        response = agent.execute_with_workspace(prompt, workspace)
+        # A paused tool turn resumes from its chat_state (agentic#101).
+        resume = inputs[:tool_resume] ? {tool_resume: inputs[:tool_resume]} : {}
+        tool_results = []
+        denied = false
+        response = agent.execute_with_workspace(prompt, workspace, **resume) do |r|
+          tool_results = r.tool_results
+          denied = r.tool_denied?
+        end
 
-        # Parse artifact descriptions from response
-        artifact_descriptions = parse_artifact_descriptions(response)
+        # A denial blocks every file from the task. A reply that parses can
+        # still hold what the person refused, and a re-ask invites it.
+        raise Errors::ToolDeniedError, "A tool call was denied, so no files were written" if denied
+
+        # Parse artifact descriptions from response. After a tool turn the
+        # model often answers in prose and drops the prompt-only JSON
+        # contract, so a parse failure gets exactly one format-only re-ask.
+        # Tools are off for it: the re-ask repeats the task prompt, and a
+        # second tool call would pause the task on an answer it already has.
+        # It starts a new chat, so it carries the tool results verbatim.
+        artifact_descriptions = begin
+          parse_artifact_descriptions(response)
+        rescue FileGenerationError => e
+          Agentic.logger.warn("File generation response broke the JSON contract (#{e.message}); re-asking once")
+          retry_response = agent.execute_with_workspace(build_reask_prompt(prompt, response, tool_results), workspace, tools: false)
+          parse_artifact_descriptions(retry_response)
+        end
 
         # Validate artifact count against constraints
         if constraints[:max_files] && artifact_descriptions.size > constraints[:max_files]
@@ -222,6 +245,28 @@ module Agentic
         prompt_parts.join("\n")
       end
 
+      # Build the one-shot correction prompt used when a response is not the
+      # requested JSON object
+      #
+      # @param prompt [String] The original file generation prompt
+      # @param response [String] The response that failed to parse
+      # @param tool_results [Array<String>] Verbatim output of the tools that ran
+      # @return [String] Prompt asking for the same answer as JSON only
+      def self.build_reask_prompt(prompt, response, tool_results = [])
+        tool_section = tool_results.empty? ? "" : "\n[Tool Results]\n#{JSON.generate(tool_results)}\n"
+
+        <<~PROMPT
+          #{prompt}
+          #{tool_section}
+          [Previous Response]
+          #{response}
+
+          [Correction]
+          The previous response was not a valid JSON object with an "artifacts" array.
+          Reply again with ONLY that JSON object, carrying over everything decided above. No prose, no code fences.
+        PROMPT
+      end
+
       # Parse artifact descriptions from agent response
       #
       # @param response [String] Agent response (JSON or text containing JSON)
@@ -259,7 +304,16 @@ module Agentic
           json = json.gsub(/```\s*\n/, "").gsub(/```\s*$/, "")
         end
 
-        json.strip
+        json = json.strip
+        # Prose around the object ("Approved, here are the files: {...}"):
+        # fall back to the outermost {...} span.
+        unless json.start_with?("{")
+          first = json.index("{")
+          last = json.rindex("}")
+          json = json[first..last] if first && last && last > first
+        end
+
+        json
       end
 
       # Create Artifact from description hash

@@ -55,5 +55,92 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
       expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md", "README.md"])
       expect(Agentic.logger).to have_received(:error).with(/disk full/)
     end
+
+    context "when the response breaks the JSON contract" do
+      let(:good) { JSON.generate("artifacts" => [{"name" => "notes.md", "content" => "# Notes"}]) }
+      let(:inputs) { {workspace: workspace, task_description: "Write notes"} }
+
+      before { allow(Agentic.logger).to receive(:warn) }
+
+      it "parses an object wrapped in prose without re-asking" do
+        agent = instance_double("Agentic::Agent")
+        allow(agent).to receive(:execute_with_workspace)
+          .and_return("Approved, so here are the files:\n```json\n#{good}\n```\nDone.")
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result[:success]).to be(true)
+        expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md"])
+        expect(agent).to have_received(:execute_with_workspace).once
+      end
+
+      it "re-asks once for JSON only, with tools off, and uses the second answer" do
+        agent = instance_double("Agentic::Agent")
+        allow(agent).to receive(:execute_with_workspace)
+          .and_return("The tool said yes, so I wrote the notes file.", good)
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result[:success]).to be(true)
+        expect(result[:artifacts].map { |a| a[:name] }).to eq(["notes.md"])
+        expect(agent).to have_received(:execute_with_workspace)
+          .with(/\[Correction\].*ONLY that JSON object/m, workspace, tools: false).once
+      end
+
+      it "carries the first turn's tool results into the re-ask verbatim" do
+        agent = instance_double("Agentic::Agent")
+        turn = Agentic::LlmResponse.success({"tool_results" => ["note saved: \"owls are awake\" #7"]}, "Done.")
+        prompts = []
+        allow(agent).to receive(:execute_with_workspace) do |prompt, *_args, **_opts, &on_response|
+          prompts << prompt
+          on_response&.call(turn)
+          (prompts.size == 1) ? "Done, I saved the note." : good
+        end
+
+        described_class.execute(agent: agent, inputs: inputs)
+
+        expect(prompts.first).not_to include("[Tool Results]")
+        expect(prompts.last).to include("[Tool Results]", JSON.generate(turn.tool_results))
+      end
+
+      it "does not re-ask after a person denied a tool call" do
+        agent = instance_double("Agentic::Agent")
+        turn = Agentic::LlmResponse.success({"tool_results" => ["denied"], "tool_denied" => true}, "It was denied.")
+        allow(agent).to receive(:execute_with_workspace) do |*_args, **_opts, &on_response|
+          on_response&.call(turn)
+          "The call was denied, so I wrote nothing."
+        end
+
+        expect { described_class.execute(agent: agent, inputs: inputs) }
+          .to raise_error(Agentic::Errors::ToolDeniedError, /denied/)
+        expect(agent).to have_received(:execute_with_workspace).once
+      end
+
+      it "writes nothing after a denial even when the reply is valid artifact JSON" do
+        agent = instance_double("Agentic::Agent")
+        turn = Agentic::LlmResponse.success({"tool_results" => ["denied"], "tool_denied" => true}, "{}")
+        allow(agent).to receive(:execute_with_workspace) do |*_args, **_opts, &on_response|
+          on_response&.call(turn)
+          good
+        end
+        expect(described_class.send(:parse_artifact_descriptions, good)).not_to be_empty
+
+        expect { described_class.execute(agent: agent, inputs: inputs) }
+          .to raise_error(Agentic::Errors::ToolDeniedError, /denied/)
+        expect(workspace.all_artifacts).to be_empty
+        expect(agent).to have_received(:execute_with_workspace).once
+      end
+
+      it "fails after one re-ask rather than looping" do
+        agent = instance_double("Agentic::Agent")
+        allow(agent).to receive(:execute_with_workspace).and_return("no json here")
+
+        result = described_class.execute(agent: agent, inputs: inputs)
+
+        expect(result[:success]).to be(false)
+        expect(result[:error]).to match(/Failed to parse JSON/)
+        expect(agent).to have_received(:execute_with_workspace).twice
+      end
+    end
   end
 end

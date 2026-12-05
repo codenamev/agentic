@@ -33,7 +33,8 @@ module Agentic
         c.openai_api_base = base_url if base_url
       end
 
-      new(context: context, provider: :openai, assume_model_exists: !base_url.nil?)
+      new(context: context, provider: :openai, assume_model_exists: !base_url.nil?,
+        tools: Array(configuration.respond_to?(:tools) ? configuration.tools : nil))
     end
 
     # @param context [RubyLLM::Context, #chat] where chats are built; a
@@ -41,18 +42,36 @@ module Agentic
     # @param provider [Symbol, nil] force a provider (e.g. :ollama, :openai)
     # @param assume_model_exists [Boolean] skip RubyLLM's model registry
     #   lookup, needed for local and custom model names
-    def initialize(context:, provider: nil, assume_model_exists: false)
+    # @param tools [Array<RubyLLM::Tool, Class>] tools the chat may call. A
+    #   tool declared with requires_approval, or one that calls Tool#ask,
+    #   can pause the chat for a person (ADR-023 point 7)
+    def initialize(context:, provider: nil, assume_model_exists: false, tools: [])
       @context = context
       @provider = provider
       @assume_model_exists = assume_model_exists
+      @tools = Array(tools)
     end
 
     # @param parameters [Hash] OpenAI chat-completions parameters
-    # @return [Hash] OpenAI chat-completions response shape
+    # @param tool_resume [Hash, nil] "answers" and "chat_state" from
+    #   ToolAnswers.resolve. When given, the chat is the paused one rebuilt
+    #   from chat_state (its messages replace parameters[:messages]), the
+    #   answers settle its open questions, and the turn carries on
+    # @param tools [Boolean] false leaves this adapter's tools off the chat,
+    #   so the turn can neither call one nor pause on one
+    # @return [Hash] OpenAI chat-completions response shape, plus
+    #   "tool_results" (each tool's output, verbatim) when tools ran and
+    #   "tool_denied" when a person denied one of the calls
     # @raise [Errors::LlmError] typed error for any RubyLLM/Faraday failure
-    def chat(parameters:)
+    # @raise [Errors::ToolInputRequiredError] when the turn (again) waits on a person
+    # @raise [ArgumentError] for a tool_resume on an adapter with no tools, or with tools off
+    def chat(parameters:, tool_resume: nil, tools: true)
+      raise ArgumentError, "a tool-level pause can't resume with tools off" if tool_resume && !tools
+
       params = parameters.transform_keys(&:to_sym)
-      chat = build_chat(params)
+      resume = resume_hash(tool_resume)
+      state = tools ? tool_call_state(resume) : nil
+      chat = build_chat(params, state, resume)
       stream = params[:stream]
 
       message = if stream.respond_to?(:call)
@@ -61,8 +80,9 @@ module Agentic
         chat.complete
       end
 
-      to_openai_response(message)
-    rescue Errors::LlmError
+      raise_if_waiting_on_person(chat, state)
+      to_openai_response(message, tool_results(chat), denied: state&.denials? || false)
+    rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
     rescue => e
       typed = RubyLlmErrorMap.translate(e)
@@ -71,16 +91,40 @@ module Agentic
 
     private
 
-    def build_chat(params)
+    def resume_hash(tool_resume)
+      return nil unless tool_resume
+
+      raise ArgumentError, "a tool-level pause can't resume on an adapter with no tools" if @tools.empty?
+
+      tool_resume.to_h { |k, v| [k.to_s, v] }
+    end
+
+    def tool_call_state(resume)
+      return nil if @tools.empty?
+      return JournalToolCallState.new unless resume
+
+      JournalToolCallState.from_h(chat_state_part(resume, "tool_call_state"))
+    end
+
+    def chat_state_part(resume, key)
+      chat_state = resume["chat_state"] || {}
+      chat_state[key] || chat_state[key.to_sym]
+    end
+
+    def build_chat(params, state, resume)
       chat = @context.chat(
         model: params[:model],
         provider: @provider,
         assume_model_exists: @assume_model_exists
       )
 
-      Array(params[:messages]).each do |msg|
-        msg = msg.transform_keys(&:to_sym)
-        chat.add_message(role: msg[:role].to_sym, content: msg[:content])
+      if resume
+        restore_messages(chat, resume)
+      else
+        Array(params[:messages]).each do |msg|
+          msg = msg.transform_keys(&:to_sym)
+          chat.add_message(role: msg[:role].to_sym, content: msg[:content])
+        end
       end
 
       chat.with_temperature(params[:temperature]) unless params[:temperature].nil?
@@ -92,7 +136,53 @@ module Agentic
       extra = params.except(*HANDLED).compact
       chat.with_provider_options(extra) unless extra.empty?
 
+      attach_tools(chat, state)
+      apply_answers(chat, resume) if resume
       chat
+    end
+
+    # The paused conversation, tool calls and results included, as
+    # Message#to_h wrote it (string keys after the journal's JSON trip).
+    def restore_messages(chat, resume)
+      messages = Array(chat_state_part(resume, "messages"))
+      raise ArgumentError, "tool_resume has no chat_state messages to resume from" if messages.empty?
+
+      messages.each { |msg| chat.add_message(msg.transform_keys(&:to_sym)) }
+    end
+
+    # Approvals are already decisions in the restored tool-call state
+    # (ToolAnswers records them), so Chat#answer leaves those alone; input
+    # answers settle the questions tools asked with Tool#ask.
+    def apply_answers(chat, resume)
+      (resume["answers"] || {}).each { |id, value| chat.answer(id.to_s, value) }
+    end
+
+    # Tools get a journal-backed tool-call state, so a pause can carry it
+    # out in the task_awaiting_human event and a resumed run can rebuild it.
+    def attach_tools(chat, state)
+      return unless state
+
+      chat.with_tools(*@tools)
+      chat.send(:tool_call_state=, state)
+    end
+
+    # A chat whose turn ended on tool calls that wait for an approval or an
+    # answer has no final reply yet. Raise so the orchestrator pauses the
+    # task instead of parsing a half-finished turn.
+    def raise_if_waiting_on_person(chat, state)
+      return unless state
+
+      questions = chat.pending_questions
+      return if questions.empty?
+
+      raise Errors::ToolInputRequiredError.from_questions(questions, chat_state: chat_state(chat, state))
+    end
+
+    def chat_state(chat, state)
+      {
+        "messages" => chat.messages.map { |m| JSON.parse(JSON.generate(m.to_h)) },
+        "tool_call_state" => state.to_h
+      }
     end
 
     def json_schema(response_format)
@@ -110,8 +200,16 @@ module Agentic
       stream.call({"choices" => [{"delta" => {"content" => content}}]}, nil)
     end
 
-    def to_openai_response(message)
-      {
+    # What each tool returned, in order. The final reply may only
+    # paraphrase these, and the chat that holds them is discarded.
+    def tool_results(chat)
+      return [] if @tools.empty?
+
+      chat.messages.select(&:tool_result?).map { |m| m.content.to_s }
+    end
+
+    def to_openai_response(message, tool_results = [], denied: false)
+      response = {
         "model" => message.model,
         "choices" => [{
           "index" => 0,
@@ -120,6 +218,9 @@ module Agentic
         }],
         "usage" => usage(message.tokens)
       }
+      response["tool_results"] = tool_results if tool_results.any?
+      response["tool_denied"] = true if denied
+      response
     end
 
     # ruby_llm 2.2.3 keeps Message#content a String (structured data lives on

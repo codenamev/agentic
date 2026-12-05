@@ -25,7 +25,7 @@ module Agentic
     # Replayed journal state: everything a resuming process needs to know
     ReplayedState = Struct.new(
       :plan_id, :status, :completed_task_ids, :failed_task_ids, :outputs, :failures, :events, :descriptions, :durations, :duration_samples, :damage,
-      :tokens, :awaiting_human, :human_answers, :path,
+      :tokens, :awaiting_human, :human_answers, :declined, :path,
       keyword_init: true
     ) do
       # @param task_id [String] A task id from this journal
@@ -100,7 +100,7 @@ module Agentic
     end
 
     # Events that describe one task and must carry a String task_id
-    TASK_EVENTS = %w[task_succeeded task_failed task_started task_awaiting_human task_human_answered].freeze
+    TASK_EVENTS = %w[task_succeeded task_failed task_started task_awaiting_human task_human_answered task_declined].freeze
 
     # @return [String] Absolute path of the journal file
     attr_reader :path
@@ -147,11 +147,15 @@ module Agentic
         end,
         task_awaiting_human: chain(hooks[:task_awaiting_human]) do |task_id:, task:, failure:|
           record(:task_awaiting_human, task_id: task_id, description: task.description,
-            error_type: failure.type, message: failure.message)
+            error_type: failure.type, message: failure.message, **tool_pause_fields(failure))
         end,
         task_human_answered: chain(hooks[:task_human_answered]) do |task_id:, task:, answer:, recorded_task_id:|
           record(:task_human_answered, task_id: task_id, recorded_task_id: recorded_task_id,
             description: task.description, answer: answer)
+        end,
+        task_declined: chain(hooks[:task_declined]) do |task_id:, task:, failure:, duration:|
+          record(:task_declined, task_id: task_id, description: task.description, duration: duration,
+            error: failure.message, error_type: failure.type)
         end,
         plan_completed: chain(hooks[:plan_completed]) do |plan_id:, status:, execution_time:, tasks:, results:|
           record(:plan_completed, plan_id: plan_id, status: status, execution_time: execution_time)
@@ -251,6 +255,7 @@ module Agentic
         tokens: {},
         awaiting_human: {},
         human_answers: {},
+        declined: {},
         path: File.expand_path(path)
       )
 
@@ -313,6 +318,10 @@ module Agentic
               message: entry[:message],
               at: entry[:at]
             }
+            if entry[:questions]
+              state.awaiting_human[task_id][:questions] = entry[:questions]
+              state.awaiting_human[task_id][:chat_state] = entry[:chat_state]
+            end
             # A fresh pause reopens the question: an answer from an
             # earlier round no longer counts as the claim for this one.
             state.human_answers.delete(task_id)
@@ -323,6 +332,14 @@ module Agentic
           task_id = entry[:recorded_task_id] || entry[:task_id]
           state.awaiting_human.delete(task_id)
           state.human_answers[task_id] = {answer: entry[:answer], answered_by: entry[:answered_by], at: entry[:at]}
+        when "task_declined"
+          task_id = entry[:task_id]
+          unless state.completed_task_ids.include?(task_id)
+            state.failed_task_ids.delete(task_id)
+            state.failures.delete(task_id)
+            state.awaiting_human.delete(task_id)
+            state.declined[task_id] = {message: entry[:error], type: entry[:error_type], at: entry[:at]}
+          end
         when "plan_completed"
           state.plan_id = entry[:plan_id]
           state.status = entry[:status]&.to_sym
@@ -343,6 +360,19 @@ module Agentic
       return {} unless stats
 
       {prompt_tokens: stats.prompt_tokens, completion_tokens: stats.completion_tokens, total_tokens: stats.total_tokens}
+    end
+
+    # The questions and chat state of a tool-level pause (ADR-023 point 7),
+    # or nothing for a task-level one, so old pause events keep their shape.
+    # Replay parses with symbolize_names, so both come back symbol-keyed;
+    # JournalToolCallState.from_h accepts either.
+    # @param failure [TaskFailure] The failure that paused the task
+    # @return [Hash] questions:/chat_state:, or empty
+    def tool_pause_fields(failure)
+      pause = failure.respond_to?(:pause) ? failure.pause : nil
+      return {} unless pause
+
+      {questions: pause[:questions], chat_state: pause[:chat_state]}
     end
 
     # Wraps a journaling block so an existing hook still runs afterwards

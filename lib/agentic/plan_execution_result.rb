@@ -6,7 +6,7 @@ module Agentic
     # @return [String] The unique identifier for the plan
     attr_reader :plan_id
 
-    # @return [Symbol] The overall status of the plan (:completed, :in_progress, :partial_failure)
+    # @return [Symbol] The overall status of the plan (:completed, :in_progress, :partial_failure, :awaiting_human, :canceled, :declined)
     attr_reader :status
 
     # @return [Float] The execution time in seconds
@@ -63,6 +63,12 @@ module Agentic
       @status == :in_progress
     end
 
+    # Checks if the plan ended with a declined task and no failed ones
+    # @return [Boolean] True if declined, false otherwise
+    def declined?
+      @status == :declined
+    end
+
     # Gets the result for a specific task
     # @param task_id [String] The ID of the task
     # @return [TaskExecutionResult, nil] The execution result for the task, or nil if not found
@@ -111,6 +117,12 @@ module Agentic
     # @return [Hash<String, TaskExecutionResult>] The skipped task results
     def skipped_task_results
       @results.select { |_, result| result.skipped? }
+    end
+
+    # Gets the results of tasks whose tool call a person denied
+    # @return [Hash<String, TaskExecutionResult>] The declined task results
+    def declined_task_results
+      @results.select { |_, result| result.declined? }
     end
 
     # Returns a hash representation of the plan execution result

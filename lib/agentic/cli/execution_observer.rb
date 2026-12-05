@@ -12,6 +12,8 @@ module Agentic
         @start_time = Time.now
         @completed_tasks = 0
         @failed_tasks = 0
+        @paused_tasks = 0
+        @declined_tasks = 0
         @total_tasks = 0
         @cancellation_requested = false
 
@@ -39,6 +41,7 @@ module Agentic
           before_task_execution: method(:before_task_execution),
           after_task_success: method(:after_task_success),
           after_task_failure: method(:after_task_failure),
+          task_declined: method(:task_declined),
           plan_completed: method(:plan_completed)
         }
       end
@@ -215,18 +218,50 @@ module Agentic
 
         return if @options[:quiet]
 
-        @failed_tasks += 1
+        paused = !failure.pause.nil? && !@cancellation_requested
 
-        # Fail the task execution process
-        error_message = truncate_description(failure.message, 60)
-        @progress_tracker.fail_process("task_#{task_id}", error_message, duration)
+        if paused
+          # A tool asked a person something: the task is waiting, not broken
+          @paused_tasks += 1
+          @progress_tracker.pause_process("task_#{task_id}", "waiting on a human answer", duration)
+        else
+          @failed_tasks += 1
+          error_message = truncate_description(failure.message, 60)
+          @progress_tracker.fail_process("task_#{task_id}", error_message, duration)
+        end
 
         # Update task state for legacy compatibility
         @task_states[task_id]&.merge!({
-          status: @cancellation_requested ? :canceled : :failed,
+          status: if @cancellation_requested
+                    :canceled
+                  else
+                    (paused ? :awaiting_human : :failed)
+                  end,
           duration: duration,
           error: failure.message
         })
+      end
+
+      # Called when a task ends because a person denied one of its tool calls
+      # @param task_id [String] The ID of the task
+      # @param task [Task] The declined task
+      # @param failure [TaskFailure] The denial
+      # @param duration [Float] The duration of the task execution
+      def task_declined(task_id:, task:, failure:, duration:)
+        @observability_engine.notify(:task_declined, data: {
+          task_id: task_id,
+          task_description: task.description,
+          status: :declined,
+          duration: duration,
+          error_message: failure.message,
+          error_type: failure.type
+        }, source: "cli_execution_observer")
+
+        return if @options[:quiet]
+
+        @declined_tasks += 1
+        @progress_tracker.decline_process("task_#{task_id}", "declined by a person", duration)
+        @task_states[task_id]&.merge!({status: :declined, duration: duration, error: failure.message})
       end
 
       # Called when the plan execution is completed
@@ -273,6 +308,18 @@ module Agentic
         end
       end
 
+      # The "Tasks:" line of the summary box; paused and declined tasks are counted apart
+      # from failures so an :awaiting_human run doesn't read as broken
+      # @return [String]
+      def tasks_summary_line
+        line = "Tasks: #{@total_tasks} total, " \
+          "#{UI.colorize(@completed_tasks.to_s, :green)} completed, " \
+          "#{UI.colorize(@failed_tasks.to_s, :red)} failed"
+        line += ", #{UI.colorize(@paused_tasks.to_s, :yellow)} awaiting a human" if @paused_tasks.positive?
+        line += ", #{UI.colorize(@declined_tasks.to_s, :yellow)} declined" if @declined_tasks.positive?
+        line
+      end
+
       # Shows the initial summary panel with progress information
       # @param status [Symbol] The execution status
       # @param execution_time [Float] The execution time in seconds
@@ -283,7 +330,7 @@ module Agentic
         result_color = case status
         when :completed
           :green
-        when :partial_failure
+        when :partial_failure, :awaiting_human, :declined
           :yellow
         else
           :red
@@ -292,9 +339,7 @@ module Agentic
         # Build initial summary content
         summary_content = [
           "Status: #{UI.status_text(status, status)}",
-          "Tasks: #{@total_tasks} total, " \
-          "#{UI.colorize(@completed_tasks.to_s, :green)} completed, " \
-          "#{UI.colorize(@failed_tasks.to_s, :red)} failed",
+          tasks_summary_line,
           "Time: #{total_time}",
           "",
           "Output: #{UI.colorize(absolute_path, :blue)}",
@@ -327,7 +372,7 @@ module Agentic
         result_color = case status
         when :completed
           :green
-        when :partial_failure
+        when :partial_failure, :awaiting_human, :declined
           :yellow
         else
           :red
@@ -336,15 +381,7 @@ module Agentic
         # Generate progress summary
         progress_lines = []
         @progress_tracker.sections.each do |section_id, section|
-          total = section[:process_count]
-          completed = section[:completed_count]
-          failed = section[:failed_count]
-
-          progress_lines << if failed > 0
-            "#{@progress_tracker.section_status_symbol(section)} #{section[:title]}: #{completed}/#{total} completed, #{failed} failed"
-          else
-            "#{@progress_tracker.section_status_symbol(section)} #{section[:title]}: #{completed}/#{total} completed"
-          end
+          progress_lines << @progress_tracker.section_summary_line(section)
         end
 
         # Generate result preview
@@ -384,7 +421,7 @@ module Agentic
         result_color = case status
         when :completed
           :green
-        when :partial_failure
+        when :partial_failure, :awaiting_human, :declined
           :yellow
         else
           :red
@@ -393,9 +430,7 @@ module Agentic
         # Build summary content with the custom message
         summary_content = [
           "Status: #{UI.status_text(status, status)}",
-          "Tasks: #{@total_tasks} total, " \
-          "#{UI.colorize(@completed_tasks.to_s, :green)} completed, " \
-          "#{UI.colorize(@failed_tasks.to_s, :red)} failed",
+          tasks_summary_line,
           "Time: #{total_time}",
           "",
           "Output: #{UI.colorize(absolute_path, :blue)}",

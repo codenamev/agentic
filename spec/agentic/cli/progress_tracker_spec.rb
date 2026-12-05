@@ -141,6 +141,39 @@ RSpec.describe Agentic::CLI::ProgressTracker do
 
       expect { tracker.display_summary }.to output(/Test Section: 1\/2 completed, 1 failed/).to_stdout
     end
+
+    it "shows a declined process as declined, not failed" do
+      tracker.create_section("declined", "Declined")
+      tracker.start_process("declined", "d1", "Process d1")
+      expect { tracker.decline_process("d1", "declined by a person", 1.0) }
+        .to output(/declined by a person/).to_stdout
+      expect(tracker.sections["declined"][:status]).to eq(:declined)
+      line = tracker.section_summary_line(tracker.sections["declined"]).gsub(/\e\[[\d;]*m/, "")
+      expect(line).to end_with("Declined: 0/1 completed, 1 declined")
+    end
+
+    it "shows a paused process as awaiting a human, not failed" do
+      tracker.create_section("test", "Test Section")
+      tracker.start_process("test", "p1", "Process 1")
+      expect { tracker.pause_process("p1", "waiting on a human answer", 1.0) }
+        .to output(/⏸ Process 1 → waiting on a human answer/).to_stdout
+      expect(tracker.sections["test"][:status]).to eq(:paused)
+      expect { tracker.display_summary }.to output(/Test Section: 0\/1 completed, 1 awaiting a human/).to_stdout
+      expect { tracker.display_summary }.not_to output(/failed/).to_stdout
+    end
+
+    it "keeps partial_failure when a section has both a failure and a pause" do
+      tracker.create_section("test", "Test Section")
+      tracker.start_process("test", "p1", "Process 1")
+      tracker.start_process("test", "p2", "Process 2")
+      expect {
+        tracker.fail_process("p1", "boom", 1.0)
+        tracker.pause_process("p2", "waiting on a human answer", 1.0)
+      }.to output.to_stdout
+
+      expect(tracker.sections["test"][:status]).to eq(:partial_failure)
+      expect { tracker.display_summary }.to output(/0\/2 completed, 1 failed, 1 awaiting a human/).to_stdout
+    end
   end
 
   describe "quiet mode" do
