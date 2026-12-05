@@ -34,7 +34,8 @@ module Agentic
   # Runtime configuration object (named to avoid colliding with the
   # Agentic::Configuration schema module)
   class LegacyConfiguration
-    attr_accessor :access_token, :agent_store_path, :api_base_url
+    attr_accessor :agent_store_path
+    attr_reader :access_token, :api_base_url
 
     # @return [Symbol] LLM transport: :ruby_llm (RubyLlmAdapter, the default) or
     #   :openai (deprecated alias that also builds RubyLlmAdapter and warns).
@@ -44,9 +45,8 @@ module Agentic
     LLM_BACKENDS = %i[openai ruby_llm].freeze
 
     def initialize
-      @access_token = ENV["OPENAI_ACCESS_TOKEN"] || ENV["AGENTIC_API_TOKEN"]
+      load_connection_from_env
       @agent_store_path = ENV["AGENTIC_AGENT_STORE_PATH"] || File.join(Dir.home, ".agentic", "agents")
-      @api_base_url = ENV["AGENTIC_API_BASE_URL"] || ENV["OPENAI_BASE_URL"]
       self.llm_backend = ENV["AGENTIC_LLM_BACKEND"] || :ruby_llm
     end
 
@@ -67,6 +67,24 @@ module Agentic
       @llm_backend = backend
     end
 
+    # An explicitly assigned token is the caller's choice and goes wherever
+    # they point api_base_url.
+    def access_token=(token)
+      @openai_env_token = false
+      @access_token = token
+    end
+
+    # Pointing at another host drops an OPENAI_ACCESS_TOKEN picked up from the
+    # environment: that key goes only to OpenAI or to OPENAI_BASE_URL.
+    def api_base_url=(url)
+      @api_base_url = url
+      return unless @openai_env_token && url && url != @openai_token_home
+
+      @access_token = nil
+      @openai_env_token = false
+      warn_dropped_openai_token("api_base_url")
+    end
+
     # Verifies that the configuration can reach an LLM: either an access
     # token (hosted APIs) or a custom base URL (local endpoints such as
     # Ollama, which accept any token).
@@ -78,9 +96,48 @@ module Agentic
 
       raise Errors::ConfigurationError,
         "No LLM credentials configured. Set AGENTIC_API_TOKEN (or " \
-        "OPENAI_ACCESS_TOKEN) for any OpenAI-compatible API, add " \
-        "AGENTIC_API_BASE_URL for a provider other than OpenAI or a " \
-        "local endpoint, or use Agentic.configure { |c| c.access_token = ... }"
+        "OPENAI_ACCESS_TOKEN for OpenAI), pair AGENTIC_API_TOKEN with " \
+        "AGENTIC_API_BASE_URL for another provider or a local endpoint, " \
+        "or use Agentic.configure { |c| c.access_token = ... }"
+    end
+
+    private
+
+    # Resolves token and base URL together, so the rule pairing them lives in
+    # one place. AGENTIC_API_TOKEN is provider-neutral and goes wherever the
+    # base URL points. OPENAI_ACCESS_TOKEN goes only to OpenAI or to the
+    # OPENAI_BASE_URL its owner chose: once AGENTIC_API_BASE_URL names another
+    # host (OpenRouter, a LAN Ollama box), an OpenAI key left in the shell must
+    # not ride along.
+    def load_connection_from_env
+      agentic_token = env("AGENTIC_API_TOKEN")
+      openai_token = env("OPENAI_ACCESS_TOKEN")
+
+      if (url = env("AGENTIC_API_BASE_URL"))
+        warn_dropped_openai_token("AGENTIC_API_BASE_URL") if openai_token && !agentic_token
+        @access_token = agentic_token
+        @api_base_url = url
+      else
+        @access_token = agentic_token || openai_token
+        @api_base_url = env("OPENAI_BASE_URL")
+        # Remember where an env OpenAI key may go, for api_base_url=
+        @openai_env_token = agentic_token.nil? && !openai_token.nil?
+        @openai_token_home = @api_base_url
+      end
+    end
+
+    # @return [String, nil] the variable's value, or nil when unset or blank
+    #   (`export X=` and empty CI secrets count as unset)
+    def env(name)
+      value = ENV[name]
+      value unless value.nil? || value.strip.empty?
+    end
+
+    def warn_dropped_openai_token(source)
+      Agentic.logger&.warn(
+        "Not sending OPENAI_ACCESS_TOKEN to the #{source} host; " \
+        "set AGENTIC_API_TOKEN (or access_token) for that endpoint"
+      )
     end
   end
 
