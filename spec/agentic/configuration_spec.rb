@@ -54,6 +54,93 @@ RSpec.describe Agentic::LegacyConfiguration do
     end
   end
 
+  describe "credentials from the environment" do
+    def configuration_from(env)
+      without_env("OPENAI_ACCESS_TOKEN", "AGENTIC_API_TOKEN", "AGENTIC_API_BASE_URL", "OPENAI_BASE_URL") do
+        env.each { |key, value| ENV[key] = value }
+        described_class.new
+      ensure
+        env.each_key { |key| ENV.delete(key) }
+      end
+    end
+
+    it "uses OPENAI_ACCESS_TOKEN for OpenAI when no base URL is set" do
+      config = configuration_from("OPENAI_ACCESS_TOKEN" => "sk-openai")
+      expect(config.access_token).to eq("sk-openai")
+      expect(config.api_base_url).to be_nil
+    end
+
+    it "pairs OPENAI_ACCESS_TOKEN with OPENAI_BASE_URL" do
+      config = configuration_from(
+        "OPENAI_ACCESS_TOKEN" => "sk-openai", "OPENAI_BASE_URL" => "https://proxy.example/v1"
+      )
+      expect(config.access_token).to eq("sk-openai")
+      expect(config.api_base_url).to eq("https://proxy.example/v1")
+    end
+
+    it "prefers AGENTIC_API_TOKEN when both tokens are set" do
+      config = configuration_from(
+        "OPENAI_ACCESS_TOKEN" => "sk-openai",
+        "AGENTIC_API_TOKEN" => "sk-or-agentic",
+        "AGENTIC_API_BASE_URL" => "https://openrouter.ai/api/v1"
+      )
+      expect(config.access_token).to eq("sk-or-agentic")
+      expect(config.api_base_url).to eq("https://openrouter.ai/api/v1")
+    end
+
+    it "never sends OPENAI_ACCESS_TOKEN to an AGENTIC_API_BASE_URL host" do
+      expect(Agentic.logger).to receive(:warn).with(/Not sending OPENAI_ACCESS_TOKEN to the AGENTIC_API_BASE_URL host/)
+      config = configuration_from(
+        "OPENAI_ACCESS_TOKEN" => "sk-openai", "AGENTIC_API_BASE_URL" => "http://ollama.lan:11434/v1"
+      )
+      expect(config.access_token).to be_nil
+      expect(config.validate!).to eq(config)
+    end
+
+    it "treats blank variables as unset" do
+      config = configuration_from(
+        "AGENTIC_API_TOKEN" => "", "AGENTIC_API_BASE_URL" => "  ", "OPENAI_ACCESS_TOKEN" => "sk-openai"
+      )
+      expect(config.access_token).to eq("sk-openai")
+      expect(config.api_base_url).to be_nil
+    end
+
+    it "drops an env OPENAI_ACCESS_TOKEN when code points api_base_url at another host" do
+      config = configuration_from("OPENAI_ACCESS_TOKEN" => "sk-openai")
+      expect(Agentic.logger).to receive(:warn).with(/Not sending OPENAI_ACCESS_TOKEN to the api_base_url host/)
+      config.api_base_url = "https://openrouter.ai/api/v1"
+      expect(config.access_token).to be_nil
+    end
+
+    it "keeps an env OPENAI_ACCESS_TOKEN when api_base_url is set to OPENAI_BASE_URL" do
+      config = configuration_from(
+        "OPENAI_ACCESS_TOKEN" => "sk-openai", "OPENAI_BASE_URL" => "https://proxy.example/v1"
+      )
+      config.api_base_url = "https://proxy.example/v1"
+      expect(config.access_token).to eq("sk-openai")
+    end
+
+    it "keeps a token assigned in code wherever api_base_url points" do
+      config = configuration_from("OPENAI_ACCESS_TOKEN" => "sk-openai")
+      config.access_token = "sk-or-explicit"
+      config.api_base_url = "https://openrouter.ai/api/v1"
+      expect(config.access_token).to eq("sk-or-explicit")
+    end
+
+    it "keeps AGENTIC_API_TOKEN when code changes api_base_url" do
+      config = configuration_from("AGENTIC_API_TOKEN" => "sk-agentic")
+      config.api_base_url = "https://openrouter.ai/api/v1"
+      expect(config.access_token).to eq("sk-agentic")
+    end
+
+    it "sends AGENTIC_API_TOKEN to OPENAI_BASE_URL too (the neutral token goes anywhere)" do
+      config = configuration_from(
+        "AGENTIC_API_TOKEN" => "sk-agentic", "OPENAI_BASE_URL" => "https://proxy.example/v1"
+      )
+      expect(config.access_token).to eq("sk-agentic")
+    end
+  end
+
   describe "#llm_backend" do
     it "defaults to :ruby_llm" do
       config = nil

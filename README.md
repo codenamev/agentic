@@ -778,6 +778,13 @@ You can configure the OpenAI API key in several ways:
    end
    ```
 
+For another OpenAI-compatible provider (OpenRouter) or a local endpoint, set
+`AGENTIC_API_BASE_URL` and, if the endpoint needs one, `AGENTIC_API_TOKEN`.
+`OPENAI_ACCESS_TOKEN` from the environment goes only to OpenAI or
+`OPENAI_BASE_URL`, never to an `AGENTIC_API_BASE_URL` host or to a host you set
+with `config.api_base_url =`, so an OpenAI key in your shell stays with OpenAI.
+A token you assign with `config.access_token =` goes wherever you point it.
+
 Keep the key out of `.agentic.yml`: that file holds non-secret settings such
 as `model`, is written in plain text to your project directory, and is not read
 for credentials. `agentic config set` refuses keys that look like secrets.
