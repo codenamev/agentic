@@ -1098,7 +1098,8 @@ module Agentic
           "No LLM credentials configured.\n\n" \
           "agentic speaks the OpenAI-compatible chat API. Set one of:\n" \
           "- Environment variable: AGENTIC_API_TOKEN (or OPENAI_ACCESS_TOKEN)\n" \
-          "- Another provider (e.g. OpenRouter): the token plus AGENTIC_API_BASE_URL\n" \
+          "- Another provider (e.g. OpenRouter): AGENTIC_API_TOKEN plus AGENTIC_API_BASE_URL\n" \
+          "  (OPENAI_ACCESS_TOKEN is never sent to an AGENTIC_API_BASE_URL host)\n" \
           "- In code: Agentic.configure { |c| c.access_token = \"...\" }\n" \
           "- Local endpoint: AGENTIC_API_BASE_URL, which needs no token",
           style: {border: {fg: :red}},
