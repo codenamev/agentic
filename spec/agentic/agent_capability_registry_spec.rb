@@ -50,4 +50,69 @@ RSpec.describe Agentic::AgentCapabilityRegistry do
       expect(registry.find(compatible_with?: true)).to be_empty
     end
   end
+
+  describe "version ordering" do
+    def register_version(version)
+      spec = Agentic::CapabilitySpecification.new(name: "text_generation", description: "Generates text", version: version)
+      registry.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(inputs) { inputs }))
+      spec
+    end
+
+    it "picks the latest version when versions have different segment counts" do
+      register_version("1.1")
+      newest = register_version("1.1.1")
+
+      expect(registry.get("text_generation")).to eq(newest)
+      expect(registry.get_provider("text_generation").capability).to eq(newest)
+      expect(registry.list["text_generation"][:latest]).to eq("1.1.1")
+    end
+
+    it "treats a missing segment as zero in min_version and max_version" do
+      expect(registry.find(min_version: "1.0")).to eq([capability])
+      expect(registry.find(max_version: "1")).to eq([capability])
+      expect(registry.find(min_version: "1.1")).to be_empty
+    end
+
+    it "resolves equal versions to the later registration" do
+      replacement = register_version("1.0")
+
+      expect(registry.get("text_generation")).to eq(replacement)
+      expect(registry.get_provider("text_generation").capability).to eq(replacement)
+    end
+
+    it "counts re-registering an existing version as the later registration" do
+      register_version("1.0")
+      again = register_version("1.0.0")
+
+      expect(registry.get("text_generation")).to eq(again)
+    end
+
+    it "orders a fourth segment instead of ignoring it" do
+      register_version("1.0.0.2")
+      register_version("1.0.0.1")
+
+      expect(registry.list["text_generation"][:latest]).to eq("1.0.0.2")
+    end
+
+    it "matches nothing for a bound that is not a dotted version" do
+      [nil, "", "latest", "1.x", 1].each do |bound|
+        expect(registry.find(min_version: bound)).to be_empty
+        expect(registry.find(max_version: bound)).to be_empty
+      end
+    end
+
+    it "compares versions numerically, not lexically" do
+      register_version("1.9.0")
+      newest = register_version("1.10.0")
+
+      expect(registry.get("text_generation")).to eq(newest)
+    end
+
+    it "forgets versions on clear" do
+      registry.clear
+
+      expect(registry.get("text_generation")).to be_nil
+      expect(registry.list).to eq({})
+    end
+  end
 end

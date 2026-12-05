@@ -14,12 +14,14 @@ module Agentic
     # CapabilitySpecification#to_h.
     QUERYABLE_ATTRIBUTES = %i[name description version inputs outputs dependencies].freeze
 
+    # Shape a min_version/max_version criterion must have to be compared.
+    VERSION_BOUND = /\A\d+(\.\d+)*\z/
+
     attr_reader :capabilities, :providers
 
     def initialize
       @capabilities = {}
       @providers = {}
-      @capability_versions = {}
     end
 
     # Register a capability with the registry
@@ -30,15 +32,15 @@ module Agentic
       validate_capability!(capability)
 
       # Store by name and version
+      # Delete before storing so a re-registered version moves to the end of
+      # insertion order, which is how get_latest_version breaks ties.
       @capabilities[capability.name] ||= {}
+      @capabilities[capability.name].delete(capability.version)
       @capabilities[capability.name][capability.version] = capability
 
       # Track the provider
       @providers[capability.name] ||= {}
       @providers[capability.name][capability.version] = provider
-
-      # Update version tracking
-      update_version_tracking(capability)
 
       # Log the registration
       Agentic.logger.info("Registered capability: #{capability.name} v#{capability.version}")
@@ -76,7 +78,8 @@ module Agentic
       candidates = @capabilities[name].values.select { |candidate| candidate.compatible_with?(requested) }
       return nil if candidates.empty?
 
-      candidates.map(&:version).max { |a, b| compare_versions(a, b) }
+      # Reversed for the same tie-break as get_latest_version.
+      candidates.map(&:version).reverse.max { |a, b| compare_versions(a, b) }
     end
 
     # Get the provider for a capability
@@ -204,7 +207,6 @@ module Agentic
     def clear
       @capabilities = {}
       @providers = {}
-      @capability_versions = {}
     end
 
     private
@@ -216,34 +218,12 @@ module Agentic
       raise "Capability version cannot be empty" if capability.version.nil? || capability.version.empty?
     end
 
-    def update_version_tracking(capability)
-      # Update version tracking for the capability
-      @capability_versions[capability.name] ||= []
-      @capability_versions[capability.name] << capability.version
-      @capability_versions[capability.name].uniq!
-    end
-
     def get_latest_version(name)
-      # Get the latest version of a capability
-      return nil unless @capability_versions[name] && !@capability_versions[name].empty?
+      return nil unless @capabilities[name]
 
-      # Sort versions semantically
-      # For now, just sort by splitting into parts and comparing numerically
-      @capability_versions[name].max do |a, b|
-        a_parts = a.split(".").map(&:to_i)
-        b_parts = b.split(".").map(&:to_i)
-
-        # Compare major version
-        major_comparison = a_parts[0] <=> b_parts[0]
-        next major_comparison unless major_comparison == 0
-
-        # Compare minor version
-        minor_comparison = a_parts[1] <=> b_parts[1]
-        next minor_comparison unless minor_comparison == 0
-
-        # Compare patch version
-        a_parts[2] <=> b_parts[2]
-      end
+      # Reversed so a tie ("1.0" next to "1.0.0") goes to the later
+      # registration, the same way re-registering an identical key replaces it.
+      @capabilities[name].keys.reverse.max { |a, b| compare_versions(a, b) }
     end
 
     def matches_criteria?(capability, criteria)
@@ -255,9 +235,9 @@ module Agentic
         when :version, "version"
           capability.version == value
         when :min_version, "min_version"
-          compare_versions(capability.version, value) >= 0
+          version_bound?(value) && compare_versions(capability.version, value) >= 0
         when :max_version, "max_version"
-          compare_versions(capability.version, value) <= 0
+          version_bound?(value) && compare_versions(capability.version, value) <= 0
         when :has_input, "has_input"
           capability.inputs.key?(value.to_sym) || capability.inputs.key?(value.to_s)
         when :has_output, "has_output"
@@ -273,21 +253,22 @@ module Agentic
       end
     end
 
+    # A min_version/max_version bound must be dotted digits. Anything else
+    # (nil, "", "latest") would read as 0.0.0 and silently widen or empty the
+    # filter, so it matches nothing, like an unknown criteria key.
+    def version_bound?(value)
+      value.is_a?(String) && VERSION_BOUND.match?(value)
+    end
+
+    # Compare two dotted version strings segment by segment. A missing
+    # segment counts as 0, so "1.0" == "1.0.0" and "2" > "1.9.9" instead of
+    # comparing an Integer with nil.
     def compare_versions(version_a, version_b)
-      # Compare two version strings
       a_parts = version_a.split(".").map(&:to_i)
       b_parts = version_b.split(".").map(&:to_i)
+      width = [a_parts.size, b_parts.size].max
 
-      # Compare major version
-      major_comparison = a_parts[0] <=> b_parts[0]
-      return major_comparison unless major_comparison == 0
-
-      # Compare minor version
-      minor_comparison = a_parts[1] <=> b_parts[1]
-      return minor_comparison unless minor_comparison == 0
-
-      # Compare patch version
-      a_parts[2] <=> b_parts[2]
+      a_parts.fill(0, a_parts.size...width) <=> b_parts.fill(0, b_parts.size...width)
     end
   end
 end
