@@ -13,7 +13,6 @@
 # Runs offline; the whole state machine is enumerated, then judged.
 
 require_relative "../lib/agentic"
-require "set"
 
 def task_named(name)
   Agentic::Task.new(description: name, agent_spec: {"name" => name, "instructions" => "w"})

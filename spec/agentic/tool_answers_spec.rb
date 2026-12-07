@@ -5,7 +5,7 @@ require "spec_helper"
 # ADR-023 point 7, 1b-c: answers to a tool-level pause are checked against
 # the recorded questions, and approvals land in the chat's tool-call state.
 RSpec.describe Agentic::ToolAnswers do
-  let(:call_class) { Struct.new(:id, :name, :namespace, keyword_init: true) }
+  let(:call_class) { Struct.new(:id, :name, :namespace) }
   let(:pause) do
     {questions: [{id: "q1", kind: "input", message: "Which colour?", choices: %w[red blue]},
       {id: "call_w", kind: "approval", message: "Allow write_file to run?"},
