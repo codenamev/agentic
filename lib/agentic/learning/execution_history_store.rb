@@ -53,6 +53,9 @@ module Agentic
       # @option execution_data [Integer] :duration_ms Execution time in milliseconds
       # @option execution_data [Boolean] :success Whether execution succeeded
       # @option execution_data [Hash] :metrics Additional metrics
+      # @option execution_data [String] :model Model that answered (optional).
+      #   Kept as its own field: metrics are numeric, and anonymize would
+      #   reduce a model name in :context to its length
       # @option execution_data [Hash] :context Additional context information
       # @return [Boolean] true if successfully recorded
       def record_execution(execution_data)
@@ -161,6 +164,7 @@ module Agentic
           agent_type: execution_data[:agent_type],
           duration_ms: execution_data[:duration_ms],
           success: execution_data[:success],
+          model: execution_data[:model],
           metrics: execution_data[:metrics] || {},
           context: @anonymize ? anonymize_context(execution_data[:context]) : execution_data[:context]
         }.compact

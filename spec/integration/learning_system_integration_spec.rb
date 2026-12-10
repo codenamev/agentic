@@ -417,6 +417,24 @@ RSpec.describe "Learning System Integration" do
       expect(opportunities).to include(a_hash_including(type: :token_heavy, task_id: "costed-1", avg_tokens: 1500))
     end
 
+    it "records the model that answered as its own field, not anonymized context" do
+      allow(agent).to receive(:last_stats).and_return(
+        Agentic::GenerationStats.new(id: "gen-2", prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, model: "gpt-4o-2024-08-06")
+      )
+      run_task_with_id("modeled-1")
+
+      record = history_store.get_history(agent_type: "CostedAgent").first
+      expect(record[:model]).to eq("gpt-4o-2024-08-06")
+      expect(record[:metrics].values).to all(be_a(Numeric))
+    end
+
+    it "leaves the model out when the stats don't name one" do
+      run_task_with_id("costed-1")
+
+      record = history_store.get_history(agent_type: "CostedAgent").first
+      expect(record).not_to have_key(:model)
+    end
+
     it "records no token metrics when the agent reports no stats" do
       allow(agent).to receive(:last_stats).and_return(nil)
       run_task_with_id("free-1")
