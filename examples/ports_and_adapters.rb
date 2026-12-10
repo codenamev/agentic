@@ -19,7 +19,7 @@ Agentic.logger.level = :fatal
 # --- the domain (would survive the migration) -----------------------------------
 DOMAIN_SOURCE = <<~RUBY
   class QuoteShipment
-    Result = Struct.new(:price_cents, :carrier, keyword_init: true)
+    Result = Struct.new(:price_cents, :carrier)
 
     def initialize(rate_source:, quote_repository:)
       @rate_source = rate_source        # port: #rate_for(mode)

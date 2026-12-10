@@ -25,8 +25,7 @@ module Agentic
     # Replayed journal state: everything a resuming process needs to know
     ReplayedState = Struct.new(
       :plan_id, :status, :completed_task_ids, :failed_task_ids, :outputs, :failures, :events, :descriptions, :durations, :duration_samples, :damage,
-      :tokens, :awaiting_human, :human_answers, :declined, :path,
-      keyword_init: true
+      :tokens, :awaiting_human, :human_answers, :declined, :path
     ) do
       # @param task_id [String] A task id from this journal
       # @return [Boolean] True if the task is paused on an unanswered
