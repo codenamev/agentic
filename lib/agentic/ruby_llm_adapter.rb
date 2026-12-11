@@ -39,6 +39,7 @@ module Agentic
 
     # @param context [RubyLLM::Context, #chat] where chats are built; a
     #   context keeps per-client keys and base URLs off the global config
+    #   (the chat it builds must answer #tokens, which reports the turn's usage)
     # @param provider [Symbol, nil] force a provider (e.g. :ollama, :openai)
     # @param assume_model_exists [Boolean] skip RubyLLM's model registry
     #   lookup, needed for local and custom model names
@@ -81,7 +82,7 @@ module Agentic
       end
 
       raise_if_waiting_on_person(chat, state)
-      to_openai_response(message, tool_results(chat), denied: state&.denials? || false)
+      to_openai_response(message, tool_results(chat), usage: chat_usage(chat, message), denied: state&.denials? || false)
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
     rescue => e
@@ -208,7 +209,15 @@ module Agentic
       chat.messages.select(&:tool_result?).map { |m| m.content.to_s }
     end
 
-    def to_openai_response(message, tool_results = [], denied: false)
+    # Usage for the whole turn. A turn that ran tools made one provider
+    # request per round, and the final message's tokens cover only the last
+    # one; Chat#tokens sums every request the chat made. Falls back to the
+    # message when the chat recorded no counts, so unknown stays nil.
+    def chat_usage(chat, message)
+      usage(chat.tokens) || usage(message.tokens)
+    end
+
+    def to_openai_response(message, tool_results, usage:, denied: false)
       response = {
         "model" => message.model,
         "choices" => [{
@@ -216,7 +225,7 @@ module Agentic
           "message" => {"role" => "assistant", "content" => serialize(message.content)},
           "finish_reason" => message.finish_reason&.to_s
         }],
-        "usage" => usage(message.tokens)
+        "usage" => usage
       }
       response["tool_results"] = tool_results if tool_results.any?
       response["tool_denied"] = true if denied

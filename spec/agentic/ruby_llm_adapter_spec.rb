@@ -8,7 +8,7 @@ RSpec.describe Agentic::RubyLlmAdapter do
   let(:fake_chat_class) do
     Class.new do
       attr_reader :calls, :reply, :chunks
-      attr_accessor :error
+      attr_accessor :error, :tokens
 
       def initialize(reply, chunks = [])
         @reply = reply
@@ -90,6 +90,30 @@ RSpec.describe Agentic::RubyLlmAdapter do
     expect(response.dig("choices", 0, "finish_reason")).to eq("stop")
     expect(response["model"]).to eq("gpt-4o-mini")
     expect(response["usage"]).to eq("prompt_tokens" => 12, "completion_tokens" => 5, "total_tokens" => 17)
+  end
+
+  it "reports usage summed over every request the chat made, not just the last" do
+    chat.tokens = Struct.new(:input, :output).new(40, 9)
+
+    response = adapter.chat(parameters: parameters)
+
+    expect(response["usage"]).to eq("prompt_tokens" => 40, "completion_tokens" => 9, "total_tokens" => 49)
+  end
+
+  it "falls back to the message's usage when the chat recorded none" do
+    chat.tokens = Struct.new(:input, :output).new(nil, nil)
+
+    response = adapter.chat(parameters: parameters)
+
+    expect(response["usage"]).to eq("prompt_tokens" => 12, "completion_tokens" => 5, "total_tokens" => 17)
+  end
+
+  it "leaves usage nil when neither the chat nor the message knows it" do
+    reply.tokens = nil
+
+    response = adapter.chat(parameters: parameters)
+
+    expect(response["usage"]).to be_nil
   end
 
   it "re-serializes parsed structured content to a JSON string" do
