@@ -70,6 +70,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
         allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
         allow(chat).to receive(:with_temperature).and_return(chat)
         allow(chat).to receive(:add_message)
+        allow(chat).to receive(:tokens).and_return(nil)
         message = double("RubyLLM::Message", content: "hi back", tokens: nil, model: "gpt-4", finish_reason: :stop)
         allow(chat).to receive(:complete).and_return(message)
 
