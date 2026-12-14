@@ -21,7 +21,7 @@ require "json"
 class JournalTailPager
   CHUNK = 16 * 1024
 
-  Page = Struct.new(:events, :prev_cursor, :bytes_read, keyword_init: true)
+  Page = Struct.new(:events, :prev_cursor, :bytes_read)
 
   def initialize(path)
     @path = path

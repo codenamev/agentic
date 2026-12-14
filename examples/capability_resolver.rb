@@ -39,7 +39,7 @@ def candidates(name, requirement)
     .sort_by { |spec| spec.version.split(".").map(&:to_i) }.reverse
 end
 
-Conflict = Struct.new(:name, :requirement, :chain, keyword_init: true)
+Conflict = Struct.new(:name, :requirement, :chain)
 
 def resolve(requests, chosen = {}, chain = [])
   return chosen if requests.empty?

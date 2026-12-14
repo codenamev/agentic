@@ -9,7 +9,7 @@ require "ruby_llm"
 # person, the pause event carries the questions and the chat state so
 # another process can answer and resume.
 RSpec.describe "tool-level pause" do
-  let(:call_class) { Struct.new(:id, :name, :namespace, keyword_init: true) }
+  let(:call_class) { Struct.new(:id, :name, :namespace) }
   let(:choice_question) { RubyLLM::Question.asked(0, "Which colour?", choices: %w[red blue]) }
   let(:approval) { RubyLLM::Question.approval(call_class.new(id: "call_w", name: "write_file"), chat: nil) }
   let(:form_question) do

@@ -4,7 +4,7 @@ require "spec_helper"
 require "json"
 
 RSpec.describe Agentic::JournalToolCallState do
-  let(:call_class) { Struct.new(:id, :name, :namespace, keyword_init: true) }
+  let(:call_class) { Struct.new(:id, :name, :namespace) }
   let(:ask_call) { call_class.new(id: "call_ask", name: "pick_color", namespace: nil) }
   let(:write_call) { call_class.new(id: "call_write", name: "write_file", namespace: nil) }
   let(:paused_input) do
