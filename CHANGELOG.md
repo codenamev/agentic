@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Removed
+- `Agentic::Performance` (`Cache`, `CacheManager`, `Optimizer`) and `Agentic.initialize_performance`: nothing in the runtime used it (#98, ADR-024). 1,681 lines removed from `lib/`
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

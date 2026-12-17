@@ -276,7 +276,7 @@ With verification points at each transition, comprehensive human oversight throu
     - ✅ Real-time monitoring and alerting with SLA tracking
     - ✅ CLI interface with interactive dashboard and real-time monitoring
 14. ✅ **Configuration System Enhancement**: Unified schema validation with type checking and constraint validation
-15. ✅ **Performance Framework**: Intelligent caching with TTL, invalidation, and connection pooling
+15. ~~**Performance Framework**~~: Removed in 0.4 (ADR-024, #98). Nothing in the runtime reached it
 16. ✅ **Security System Enhancement**: Environment-aware sanitization and structured error handling
 17. ✅ Performance validation of all v0.3.0+ improvements achieved (30-50% memory reduction, 20-40% latency improvement)
 18. ✅ Comprehensive integration testing for all standardized interfaces and human intervention systems
@@ -302,7 +302,7 @@ For detailed design documentation on specific architectural decisions, see the @
 - v0.3.0 Architectural Refactoring (unified interfaces, component separation, factory patterns)
 - Human Intervention Portal (comprehensive governance system with workflows, authentication, monitoring)
 - Configuration System (unified schema validation with type checking and constraint validation)
-- Performance Framework (intelligent caching with TTL, invalidation, and optimization)
+- Performance Framework (removed in 0.4, see ADR-024)
 - Security System (environment-aware sanitization and structured error handling)
 
 ## Conclusion

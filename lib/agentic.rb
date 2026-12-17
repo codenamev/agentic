@@ -240,8 +240,7 @@ module Agentic
       # Register standard capabilities
       Capabilities.register_standard_capabilities
 
-      # Initialize the security and configuration subsystems. Performance
-      # initializes lazily on first use (Performance.ensure_initialized!)
+      # Initialize the security and configuration subsystems
       initialize_security
       initialize_configuration
 
@@ -270,17 +269,6 @@ module Agentic
     logger&.debug("Configuration system initialized with #{Configuration.list_schemas.size} schemas")
   rescue => e
     logger&.warn("Failed to initialize configuration system: #{e.message}")
-  end
-
-  # Initialize performance optimization system
-  #
-  # Not called at boot: Performance builds itself with the environment
-  # preset the first time it is used. Call this to build it eagerly.
-  def self.initialize_performance
-    Performance.ensure_initialized!
-    logger&.debug("Performance system initialized (#{Performance.optimizer.config[:strategy]} strategy)")
-  rescue => e
-    logger&.warn("Failed to initialize performance system: #{e.message}")
   end
 
   # Register a capability with the system
