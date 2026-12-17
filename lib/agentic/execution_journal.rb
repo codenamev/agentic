@@ -25,7 +25,7 @@ module Agentic
     # Replayed journal state: everything a resuming process needs to know
     ReplayedState = Struct.new(
       :plan_id, :status, :completed_task_ids, :failed_task_ids, :outputs, :failures, :events, :descriptions, :durations, :duration_samples, :damage,
-      :tokens, :awaiting_human, :human_answers, :declined, :path, :models, :costs
+      :tokens, :awaiting_human, :human_answers, :declined, :path, :models, :costs, :pause_spend
     ) do
       # @param task_id [String] A task id from this journal
       # @return [Boolean] True if the task is paused on an unanswered
@@ -41,33 +41,37 @@ module Agentic
         human_answers.key?(task_id)
       end
 
-      # Token usage summed over every task_succeeded line that carried it.
+      # Token usage summed over every task_succeeded line, plus every
+      # task_awaiting_human line, that carried it. A pause's spend is its
+      # own: a resumed turn starts a fresh chat whose counts cover only the
+      # requests made after the resume, so nothing is counted twice.
       # nil when no line did (older journals, or runs that never reached an
       # LLM) - unknown is not zero, so it is never reported as zero.
       # @return [Integer, nil] Total tokens across recorded tasks
       def total_tokens
-        totals = tokens.values.map { |t| t[:total_tokens] }.compact
+        totals = (tokens.values + pause_spend).map { |t| t[:total_tokens] }.compact
         totals.empty? ? nil : totals.sum
       end
 
-      # Dollar cost summed over every task_succeeded line that carried one.
-      # nil when no line did - unknown is not zero. Check
-      # {#total_cost_complete?} before treating it as the whole bill.
+      # Dollar cost summed over every task_succeeded and task_awaiting_human
+      # line that carried one. nil when no line did - unknown is not zero.
+      # Check {#total_cost_complete?} before treating it as the whole bill.
       # @return [Float, nil] Total cost across recorded tasks
       def total_cost
-        totals = costs.values.map { |c| c[:cost] }.compact
+        totals = (costs.values + pause_spend).map { |c| c[:cost] }.compact
         totals.empty? ? nil : totals.sum
       end
 
-      # Whether {#total_cost} is the whole bill: every task that reported
-      # token usage also reported a cost, and every cost priced all of its
-      # requests. False means {#total_cost} is a lower bound.
+      # Whether {#total_cost} is the whole bill: every task and pause that
+      # reported token usage also reported a cost, and every cost priced
+      # all of its requests. False means {#total_cost} is a lower bound.
       # @return [Boolean]
       def total_cost_complete?
-        return false if costs.empty?
+        return false if costs.empty? && pause_spend.none? { |p| p.key?(:cost) }
         return false unless (tokens.keys - costs.keys).empty?
+        return false if pause_spend.any? { |p| p.key?(:total_tokens) && !p.key?(:cost) }
 
-        costs.values.all? { |c| c[:cost_complete] == true }
+        (costs.values + pause_spend.select { |p| p.key?(:cost) }).all? { |c| c[:cost_complete] == true }
       end
 
       # Whether any lines were torn, mis-encoded, or shape-broken.
@@ -277,7 +281,8 @@ module Agentic
         declined: {},
         path: File.expand_path(path),
         models: {},
-        costs: {}
+        costs: {},
+        pause_spend: []
       )
 
       return state unless File.exist?(path)
@@ -334,6 +339,11 @@ module Agentic
           end
         when "task_awaiting_human"
           task_id = entry[:task_id]
+          # Spend is real even when the task later succeeds, so it is kept
+          # per line, outside the completed-task guard below.
+          if entry.key?(:total_tokens) || entry.key?(:cost)
+            state.pause_spend << entry.slice(:task_id, :prompt_tokens, :completion_tokens, :total_tokens, :cost, :cost_complete)
+          end
           unless state.completed_task_ids.include?(task_id)
             state.awaiting_human[task_id] = {
               question: entry[:question] || entry[:message],

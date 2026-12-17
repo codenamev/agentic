@@ -283,4 +283,61 @@ RSpec.describe Agentic::ExecutionJournal do
       expect(state.completed?("monthly-report")).to be true
     end
   end
+
+  describe "replay totals with spend before a tool-level pause" do
+    def write_lines(*entries)
+      File.write(path, entries.map { |e| JSON.generate(e) + "\n" }.join)
+    end
+
+    let(:pause) do
+      {"event" => "task_awaiting_human", "task_id" => "run1-task", "description" => "Gated",
+       "error_type" => "ToolInputRequiredError", "message" => "needs approval",
+       "prompt_tokens" => 151, "completion_tokens" => 16, "total_tokens" => 167,
+       "cost" => 0.00003, "cost_complete" => true}
+    end
+
+    it "adds a resumed task's pause spend to its post-resume spend" do
+      write_lines(pause,
+        {"event" => "task_succeeded", "task_id" => "run2-task", "description" => "Gated", "output" => {},
+         "prompt_tokens" => 200, "completion_tokens" => 20, "total_tokens" => 220,
+         "cost" => 0.00004, "cost_complete" => true})
+
+      state = described_class.replay(path: path)
+      expect(state.pause_spend.length).to eq(1)
+      expect(state.total_tokens).to eq(387)
+      expect(state.total_cost).to be_within(1e-12).of(0.00007)
+      expect(state.total_cost_complete?).to be(true)
+    end
+
+    it "counts a never-resumed pause, so a stalled task is not free" do
+      write_lines(pause)
+
+      state = described_class.replay(path: path)
+      expect(state.awaiting_human?("run1-task")).to be(true)
+      expect(state.total_tokens).to eq(167)
+      expect(state.total_cost).to eq(0.00003)
+      expect(state.total_cost_complete?).to be(true)
+    end
+
+    it "treats an unpriced pause as a lower bound, not zero" do
+      write_lines(pause.except("cost", "cost_complete"),
+        {"event" => "task_succeeded", "task_id" => "run2-task", "description" => "Gated", "output" => {},
+         "total_tokens" => 10, "cost" => 0.00001, "cost_complete" => true})
+
+      state = described_class.replay(path: path)
+      expect(state.total_tokens).to eq(177)
+      expect(state.total_cost).to eq(0.00001)
+      expect(state.total_cost_complete?).to be(false)
+    end
+
+    it "leaves totals unknown for a pause line with no usage" do
+      write_lines(pause.except("prompt_tokens", "completion_tokens", "total_tokens", "cost", "cost_complete"))
+
+      state = described_class.replay(path: path)
+      expect(state.pause_spend).to be_empty
+      expect(state.total_tokens).to be_nil
+      expect(state.total_cost).to be_nil
+      expect(state.total_cost_complete?).to be(false)
+    end
+  end
 end
