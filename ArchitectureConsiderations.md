@@ -158,44 +158,14 @@ Agentic aims to be a domain-agnostic, self-improving framework for AI agent orch
 
 ## 5. Human Interface Layer
 
-**Purpose**: Facilitates comprehensive human oversight and intervention through integrated governance systems.
+**Purpose**: Lets a human stop, read, or redirect a run at any step.
 
-**Components**:
-- **Human Intervention Portal**: Complete oversight system with request lifecycle management
-  - InterventionRequest and InterventionResponse classes for structured communication
-  - Auto-responders for common scenarios with configurable patterns
-  - Role-based user management with hierarchical permissions (viewer, reviewer, approver, admin, system)
-  - Statistics tracking and health monitoring with real-time dashboards
-  - Background processes for cleanup, maintenance, and SLA monitoring
-- **Workflow Management System**: Multi-step approval processes with template-driven design
-  - WorkflowManager for orchestrating complex approval chains
-  - WorkflowStep supporting multiple step types (approval, review, escalation, conditional)
-  - WorkflowTemplate system with 6 pre-built patterns (single approval, two-stage, consensus, escalation chain, majority vote, conditional)
-  - State management with observer pattern integration for real-time updates
-- **Authentication and Authorization System**: Enterprise-grade security with RBAC
-  - User management with secure password handling and account lockout policies
-  - Session-based authentication with automatic token rotation and expiration
-  - API key management for programmatic access with scoped permissions
-  - Comprehensive audit trail with security event monitoring and alerting
-- **Real-time Monitoring and Alerting System**: Proactive oversight with configurable thresholds
-  - Configurable alert rules supporting volume, response time, error rate, and system health alerts
-  - Multi-channel notification dispatcher (console, file, email, Slack, webhook)
-  - SLA monitoring with compliance tracking and violation reporting
-  - Health monitoring with automated escalation and recovery procedures
-- **CLI Interface**: Comprehensive command-line interface integrated with existing CLI architecture
-  - Thor-based HumanInterventionCommands with rich formatting and interactive prompts
-  - Real-time monitoring dashboard with statistics and health reporting
-  - User management and authentication operations
-  - Batch operations and scripting support for automation
+**Components** (ADR-023):
+- **Journal-based pause and resume**: a task that needs a human fires the `task_awaiting_human` lifecycle hook and is recorded in the `ExecutionJournal`; nothing else in the plan waits on it
+- **Tool approvals and questions**: `ToolAnswers` and `JournalToolCallState` carry a human's answers to paused tool calls across processes
+- **CLI**: `agentic pending` lists paused tasks; `agentic execute --plan PLAN --journal JOURNAL --resume --answer TASK_ID=ANSWER` resumes them
 
-**Design Principles**:
-- Progressive automation with configurable confidence thresholds
-- Defense-in-depth security with comprehensive audit trails
-- Modular design following established architectural patterns
-- Thread-safe concurrent processing with graceful error handling
-- Integration with existing ObservabilityEngine and architectural systems
-- Clear separation of concerns with well-defined interfaces
-- Extensible plugin architecture for custom workflows and notifications
+The 0.3 Human Intervention Portal (request lifecycle, workflow templates, RBAC authentication, monitoring and alerting, and the `agentic portal` CLI) was removed in 0.4 (ADR-024, #101): nothing in the runtime reached it, and the journal is its replacement.
 
 ## Critical Human Intervention Points
 
@@ -242,16 +212,13 @@ Agentic aims to be a domain-agnostic, self-improving framework for AI agent orch
 Goal → TaskPlanner → Tasks → PlanOrchestrator
   ↓
 Agent Selection → Task Execution → Verification
-  ↓                    ↓              ↓
-Human Intervention ← Workflow ← Monitoring
-Portal              Management    & Alerts
-  ↓                    ↓              ↓
-Authentication → Approval Process → Audit Trail
+  ↓                    ↓
+ExecutionJournal ← task_awaiting_human (pause)
   ↓
-Feedback Loop → Task Adaptation → Final Output
+agentic pending → --resume --answer → Final Output
 ```
 
-With verification points at each transition, comprehensive human oversight through the intervention portal, and configurable confidence thresholds determining when human intervention is required. The system maintains complete audit trails and supports multi-step approval workflows for complex governance requirements.
+With verification points at each transition. A task that needs a human pauses in the journal; a human answers and the run resumes from the journal (ADR-023).
 
 ## Implementation History
 
@@ -269,17 +236,12 @@ With verification points at each transition, comprehensive human oversight throu
 11. ✅ Refactor CLI Layer
 12. ✅ **v0.3.0 Interface Standardization**: Unified factory patterns, event system consolidation, error handling standardization, configuration unification
 
-13. ✅ **Human Intervention Portal Implementation** (v0.3.0+): Complete governance system
-    - ✅ Core portal with request/response lifecycle management
-    - ✅ Multi-step workflow management with 6 template patterns
-    - ✅ Authentication and authorization system with RBAC
-    - ✅ Real-time monitoring and alerting with SLA tracking
-    - ✅ CLI interface with interactive dashboard and real-time monitoring
+13. ~~**Human Intervention Portal Implementation**~~: Removed in 0.4 (ADR-024, #101) along with the `agentic portal` CLI. Replaced by journal-based pause and resume (ADR-023)
 14. ~~**Configuration System Enhancement**~~: Removed in 0.4 (ADR-024, #100). The schemas were registered at boot and read by nothing; runtime config is `LegacyConfiguration`, `LlmConfig` and `AgentConfig`
 15. ~~**Performance Framework**~~: Removed in 0.4 (ADR-024, #98). Nothing in the runtime reached it
 16. ✅ **Security System Enhancement**: Environment-aware sanitization and structured error handling
 17. ✅ Performance validation of all v0.3.0+ improvements achieved (30-50% memory reduction, 20-40% latency improvement)
-18. ✅ Comprehensive integration testing for all standardized interfaces and human intervention systems
+18. ✅ Comprehensive integration testing for all standardized interfaces
 
 ### v0.4.0 Future Architecture Evolution
 See V0.4.0_ROADMAP.md for planned enhancements including:
@@ -300,7 +262,7 @@ For detailed design documentation on specific architectural decisions, see the @
 - Learning System
 - Streaming Observability
 - v0.3.0 Architectural Refactoring (unified interfaces, component separation, factory patterns)
-- Human Intervention Portal (comprehensive governance system with workflows, authentication, monitoring)
+- Human Intervention Portal (removed in 0.4, see ADR-023 and ADR-024)
 - Configuration System (removed in 0.4, see ADR-024)
 - Performance Framework (removed in 0.4, see ADR-024)
 - Security System (environment-aware sanitization and structured error handling)
