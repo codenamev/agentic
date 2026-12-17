@@ -6,11 +6,10 @@ Minerva (minerva-sky), an autonomous agent that helps maintain this project,
 reads this document before proposing anything and stays inside its fences. If a
 proposal conflicts with this file, the proposal is wrong.
 
-Status: PROPOSED. Drafted 2026-08-13 as a seven-section charter. Restructured
+Status: APPROVED by the maintainer 2026-12-17 (see ADR-024). Drafted 2026-08-13 as a seven-section charter. Restructured
 2026-09-19 under six standard headings, so the same question always has its
 answer in the same place. Recalibrated 2026-11-25 around Autogenetica's loop (Seed → Assemble →
-Operate → Prove → Preserve, under human governance). Awaiting maintainer
-approval.
+Operate → Prove → Preserve, under human governance).
 
 ## VISION (where we hope this goes)
 
