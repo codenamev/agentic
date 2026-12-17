@@ -107,6 +107,33 @@ RSpec.describe Agentic::ExecutionJournal do
       expect(described_class.replay(path: path).total_tokens).to be_nil
     end
 
+    it "records the model that answered on task_succeeded and replays it" do
+      stats = Agentic::GenerationStats.new(id: "gen-1", prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, model: "gpt-4o-mini-2024-07-18")
+      allow(agent).to receive(:last_stats).and_return(stats)
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      task = Agentic::Task.new(description: "Modeled", agent_spec: {"instructions" => "test"}, input: {})
+      orchestrator.add_task(task)
+
+      orchestrator.execute_plan(provider)
+
+      line = File.readlines(path).map { |l| JSON.parse(l) }.find { |e| e["event"] == "task_succeeded" }
+      expect(line).to include("model" => "gpt-4o-mini-2024-07-18")
+      expect(described_class.replay(path: path).models).to eq(task.id => "gpt-4o-mini-2024-07-18")
+    end
+
+    it "omits the model when the stats don't name one, and replays older lines without it" do
+      stats = Agentic::GenerationStats.new(id: "gen-1", prompt_tokens: 10, completion_tokens: 5, total_tokens: 15)
+      allow(agent).to receive(:last_stats).and_return(stats)
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      orchestrator.add_task(Agentic::Task.new(description: "Unnamed", agent_spec: {"instructions" => "test"}, input: {}))
+
+      orchestrator.execute_plan(provider)
+
+      line = File.readlines(path).map { |l| JSON.parse(l) }.find { |e| e["event"] == "task_succeeded" }
+      expect(line.keys).not_to include("model")
+      expect(described_class.replay(path: path).models).to be_empty
+    end
+
     it "omits token fields when the result carries no stats" do
       orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
       orchestrator.add_task(Agentic::Task.new(description: "Free", agent_spec: {"instructions" => "test"}, input: {}))

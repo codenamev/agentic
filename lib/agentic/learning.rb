@@ -83,12 +83,13 @@ module Agentic
     # @return [Hash] Lifecycle hooks for PlanOrchestrator.new
     def self.lifecycle_hooks(learning_system, hooks = {})
       store = learning_system.fetch(:history_store)
-      record = lambda do |task_id:, task:, duration:, success:, metrics: {}|
+      record = lambda do |task_id:, task:, duration:, success:, metrics: {}, model: nil|
         store.record_execution(
           task_id: task_id,
           agent_type: task.agent_spec.is_a?(Hash) ? task.agent_spec["name"] : task.agent_spec&.name,
           duration_ms: (duration * 1000).round,
           success: success,
+          model: model,
           metrics: metrics,
           context: {task_description: task.description}
         )
@@ -100,7 +101,7 @@ module Agentic
           # String keys: PatternRecognizer reads metrics["tokens_used"], and
           # that is also the shape a JSON-reloaded record has.
           metrics = stats&.usage_reported? ? {"tokens_used" => stats.total_tokens, "prompt_tokens" => stats.prompt_tokens, "completion_tokens" => stats.completion_tokens} : {}
-          record.call(task_id: task_id, task: task, duration: duration, success: true, metrics: metrics)
+          record.call(task_id: task_id, task: task, duration: duration, success: true, metrics: metrics, model: stats&.model)
           hooks[:after_task_success]&.call(task_id: task_id, task: task, result: result, duration: duration)
         end,
         after_task_failure: lambda do |task_id:, task:, failure:, duration:|
