@@ -42,12 +42,23 @@ module Agentic
       # @return [Hash] The chat's messages and tool-call state as JSON
       attr_reader :chat_state
 
+      # @return [Hash, nil] "prompt_tokens"/"completion_tokens"/"total_tokens"
+      #   the chat spent before it paused, or nil when the provider reported none
+      attr_reader :usage
+
+      # @return [Hash, nil] "total" (dollars, nil when nothing was priced) and
+      #   "complete" for the requests made before the pause, or nil when the
+      #   chat recorded no usage entries. Unknown is not free.
+      attr_reader :cost
+
       # Builds the error from a chat's pending questions.
       # @param questions [Array<RubyLLM::Question>] chat.pending_questions
       # @param chat_state [Hash] What a resumed run needs to rebuild the chat
+      # @param usage [Hash, nil] Tokens spent before the pause
+      # @param cost [Hash, nil] Dollar cost of the requests before the pause
       # @return [ToolInputRequiredError]
-      def self.from_questions(questions, chat_state:)
-        new(questions.map { |question| serialize_question(question) }, chat_state: chat_state)
+      def self.from_questions(questions, chat_state:, usage: nil, cost: nil)
+        new(questions.map { |question| serialize_question(question) }, chat_state: chat_state, usage: usage, cost: cost)
       end
 
       # A RubyLLM::Question as the journal's JSON shape. A question with a
@@ -79,9 +90,13 @@ module Agentic
 
       # @param questions [Array<Hash>] Serialized questions
       # @param chat_state [Hash] Serialized chat state
-      def initialize(questions, chat_state:)
+      # @param usage [Hash, nil] Tokens spent before the pause
+      # @param cost [Hash, nil] Dollar cost of the requests before the pause
+      def initialize(questions, chat_state:, usage: nil, cost: nil)
         @questions = questions
         @chat_state = chat_state
+        @usage = usage
+        @cost = cost
         summary = questions.map { |q| q["message"] }.compact.join("; ")
         super("tool needs input from a person: #{summary}")
       end

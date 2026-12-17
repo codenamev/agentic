@@ -413,13 +413,32 @@ module Agentic
     # or nothing for a task-level one, so old pause events keep their shape.
     # Replay parses with symbolize_names, so both come back symbol-keyed;
     # JournalToolCallState.from_h accepts either.
+    # Tokens and cost spent before the pause ride along under the same
+    # names task_succeeded uses; absent (not zero) when unreported.
     # @param failure [TaskFailure] The failure that paused the task
-    # @return [Hash] questions:/chat_state:, or empty
+    # @return [Hash] questions:/chat_state: plus any spend fields, or empty
     def tool_pause_fields(failure)
       pause = failure.respond_to?(:pause) ? failure.pause : nil
       return {} unless pause
 
       {questions: pause[:questions], chat_state: pause[:chat_state]}
+        .merge(pause_usage_fields(pause[:usage]), pause_cost_fields(pause[:cost]))
+    end
+
+    def pause_usage_fields(usage)
+      return {} unless usage
+
+      %w[prompt_tokens completion_tokens total_tokens].to_h { |k| [k.to_sym, usage[k] || usage[k.to_sym]] }
+    end
+
+    def pause_cost_fields(cost)
+      return {} unless cost
+
+      total = cost["total"] || cost[:total]
+      return {} if total.nil?
+
+      complete = cost.key?("complete") ? cost["complete"] : cost[:complete]
+      {cost: total, cost_complete: complete == true}
     end
 
     # Wraps a journaling block so an existing hook still runs afterwards

@@ -101,7 +101,7 @@ module Agentic
         chat.complete
       end
 
-      raise_if_waiting_on_person(chat, state)
+      raise_if_waiting_on_person(chat, state, message)
       to_openai_response(message, tool_results(chat), usage: chat_usage(chat, message), cost: chat_cost(chat),
         denied: state&.denials? || false)
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
@@ -193,13 +193,16 @@ module Agentic
     # A chat whose turn ended on tool calls that wait for an approval or an
     # answer has no final reply yet. Raise so the orchestrator pauses the
     # task instead of parsing a half-finished turn.
-    def raise_if_waiting_on_person(chat, state)
+    # The pause carries what the chat spent getting here, so a journal can
+    # count tokens and dollars a paused (or never-resumed) task already used.
+    def raise_if_waiting_on_person(chat, state, message)
       return unless state
 
       questions = chat.pending_questions
       return if questions.empty?
 
-      raise Errors::ToolInputRequiredError.from_questions(questions, chat_state: chat_state(chat, state))
+      raise Errors::ToolInputRequiredError.from_questions(questions, chat_state: chat_state(chat, state),
+        usage: chat_usage(chat, message), cost: chat_cost(chat))
     end
 
     def chat_state(chat, state)
@@ -237,7 +240,7 @@ module Agentic
     # one; Chat#tokens sums every request the chat made. Falls back to the
     # message when the chat recorded no counts, so unknown stays nil.
     def chat_usage(chat, message)
-      usage(chat.tokens) || usage(message.tokens)
+      usage(chat.tokens) || usage(message&.tokens)
     end
 
     # Dollar cost of every request the chat made, priced by RubyLLM from its

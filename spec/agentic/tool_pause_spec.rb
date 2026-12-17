@@ -119,6 +119,31 @@ RSpec.describe "tool-level pause" do
       expect(restored.decision(call_class.new(id: "call_w", name: "write_file"))).to be(true)
     end
 
+    it "records tokens and cost spent before the pause under task_succeeded's names" do
+      error = Agentic::Errors::ToolInputRequiredError.from_questions([approval], chat_state: chat_state,
+        usage: {"prompt_tokens" => 100, "completion_tokens" => 10, "total_tokens" => 110},
+        cost: {"total" => 0.0021, "complete" => true})
+      pause_with(Agentic::TaskFailure.from_exception(error))
+
+      event = described_class.replay(path: path).events.last
+      expect(event).to include(prompt_tokens: 100, completion_tokens: 10, total_tokens: 110,
+        cost: 0.0021, cost_complete: true)
+    end
+
+    it "marks a partially priced pause as a lower bound and leaves out an unknown cost" do
+      partial = Agentic::Errors::ToolInputRequiredError.from_questions([approval], chat_state: chat_state,
+        cost: {"total" => 0.001, "complete" => false})
+      pause_with(Agentic::TaskFailure.from_exception(partial))
+      unknown = Agentic::Errors::ToolInputRequiredError.from_questions([approval], chat_state: chat_state,
+        cost: {"total" => nil, "complete" => false})
+      pause_with(Agentic::TaskFailure.from_exception(unknown))
+
+      first, second = described_class.replay(path: path).events.last(2)
+      expect(first).to include(cost: 0.001, cost_complete: false)
+      expect(second).not_to have_key(:cost)
+      expect(second).not_to have_key(:total_tokens)
+    end
+
     it "keeps the old shape for a task-level pause" do
       pause_with(Agentic::TaskFailure.new(message: "401 from provider", type: "AuthenticationError"))
 

@@ -104,7 +104,8 @@ module Agentic
     def self.pause_from(exception)
       return unless exception.is_a?(Errors::ToolInputRequiredError)
 
-      {questions: exception.questions, chat_state: exception.chat_state}
+      {questions: exception.questions, chat_state: exception.chat_state,
+       usage: exception.usage, cost: exception.cost}.compact
     end
     private_class_method :pause_from
 
