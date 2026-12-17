@@ -95,6 +95,18 @@ RSpec.describe Agentic::ExecutionJournal do
       expect(state.total_tokens).to eq(150)
     end
 
+    it "omits token fields when the provider reported no usage" do
+      allow(agent).to receive(:last_stats).and_return(Agentic::GenerationStats.from_response({"id" => "gen-2", "choices" => []}))
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      orchestrator.add_task(Agentic::Task.new(description: "Unmetered", agent_spec: {"instructions" => "test"}, input: {}))
+
+      orchestrator.execute_plan(provider)
+
+      line = File.readlines(path).map { |l| JSON.parse(l) }.find { |e| e["event"] == "task_succeeded" }
+      expect(line.keys).not_to include("prompt_tokens", "completion_tokens", "total_tokens")
+      expect(described_class.replay(path: path).total_tokens).to be_nil
+    end
+
     it "omits token fields when the result carries no stats" do
       orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
       orchestrator.add_task(Agentic::Task.new(description: "Free", agent_spec: {"instructions" => "test"}, input: {}))
