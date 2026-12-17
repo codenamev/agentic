@@ -93,4 +93,14 @@ RSpec.describe Agentic::RubyLlmErrorMap do
   it "returns nil for exceptions it doesn't know" do
     expect(described_class.translate(ArgumentError.new("nope"))).to be_nil
   end
+
+  it "maps RubyLLM's tool round limit to a non-retryable ToolRoundLimitError" do
+    require "ruby_llm"
+    translated = described_class.translate(RubyLLM::ToolRoundLimitError.new("Reached the tool round limit (25)."))
+
+    expect(translated).to be_a(Agentic::Errors::ToolRoundLimitError)
+    expect(translated).to be_a(Agentic::Errors::LlmError)
+    expect(translated.retryable?).to be(false)
+    expect(translated.message).to include("tool round limit")
+  end
 end

@@ -10,7 +10,7 @@ PATH
       logger (~> 1.6)
       ostruct (~> 0.6)
       pastel (~> 0.8)
-      ruby_llm (~> 2.2)
+      ruby_llm (~> 2.2, >= 2.2.1)
       thor (~> 1.2)
       tsort (~> 0.2)
       tty-box (~> 0.7)

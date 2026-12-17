@@ -17,6 +17,15 @@ module Agentic
     # rides through `with_provider_options`.
     HANDLED = %i[model messages temperature max_tokens response_format stream].freeze
 
+    # Default limit on tool-asking model responses in one turn. RubyLLM
+    # leaves this off; agentic sets one so a model looping on a tool fails
+    # the task instead of running up a bill.
+    DEFAULT_TOOL_ROUNDS = 25
+
+    # Default limit on tool calls run from one model response. Calls past it
+    # get an error telling the model to ask for fewer at a time.
+    DEFAULT_TOOL_CALLS = 50
+
     # Builds an adapter from agentic's runtime configuration: the access
     # token and base URL go into a private RubyLLM context (never the global
     # RubyLLM config), and a custom base URL means a local or proxy endpoint
@@ -34,7 +43,9 @@ module Agentic
       end
 
       new(context: context, provider: :openai, assume_model_exists: !base_url.nil?,
-        tools: Array(configuration.respond_to?(:tools) ? configuration.tools : nil))
+        tools: Array(configuration.respond_to?(:tools) ? configuration.tools : nil),
+        tool_rounds: configuration.respond_to?(:tool_rounds) ? configuration.tool_rounds : DEFAULT_TOOL_ROUNDS,
+        tool_calls: configuration.respond_to?(:tool_calls) ? configuration.tool_calls : DEFAULT_TOOL_CALLS)
     end
 
     # @param context [RubyLLM::Context, #chat] where chats are built; a
@@ -46,11 +57,19 @@ module Agentic
     # @param tools [Array<RubyLLM::Tool, Class>] tools the chat may call. A
     #   tool declared with requires_approval, or one that calls Tool#ask,
     #   can pause the chat for a person (ADR-023 point 7)
-    def initialize(context:, provider: nil, assume_model_exists: false, tools: [])
+    # @param tool_rounds [Integer, nil] most tool-asking model responses one
+    #   turn may run before it fails with Errors::ToolRoundLimitError; nil
+    #   removes the limit
+    # @param tool_calls [Integer, nil] most tool calls run from one model
+    #   response; nil removes the limit
+    def initialize(context:, provider: nil, assume_model_exists: false, tools: [],
+      tool_rounds: DEFAULT_TOOL_ROUNDS, tool_calls: DEFAULT_TOOL_CALLS)
       @context = context
       @provider = provider
       @assume_model_exists = assume_model_exists
       @tools = Array(tools)
+      @tool_rounds = tool_rounds
+      @tool_calls = tool_calls
     end
 
     # @param parameters [Hash] OpenAI chat-completions parameters
@@ -65,6 +84,7 @@ module Agentic
     #   "tool_denied" when a person denied one of the calls
     # @raise [Errors::LlmError] typed error for any RubyLLM/Faraday failure
     # @raise [Errors::ToolInputRequiredError] when the turn (again) waits on a person
+    # @raise [Errors::ToolRoundLimitError] when the turn used up its tool rounds
     # @raise [ArgumentError] for a tool_resume on an adapter with no tools, or with tools off
     def chat(parameters:, tool_resume: nil, tools: true)
       raise ArgumentError, "a tool-level pause can't resume with tools off" if tool_resume && !tools
@@ -160,10 +180,12 @@ module Agentic
 
     # Tools get a journal-backed tool-call state, so a pause can carry it
     # out in the task_awaiting_human event and a resumed run can rebuild it.
+    # RubyLLM enforces the round and call limits.
     def attach_tools(chat, state)
       return unless state
 
       chat.with_tools(*@tools)
+      chat.with_tool_options(rounds: @tool_rounds, calls: @tool_calls)
       chat.send(:tool_call_state=, state)
     end
 

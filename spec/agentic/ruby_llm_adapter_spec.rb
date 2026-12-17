@@ -167,6 +167,8 @@ RSpec.describe Agentic::RubyLlmAdapter do
       fake_chat_class.new(reply).tap do |c|
         c.define_singleton_method(:with_tools) { |*tools| (@tools = tools) && self }
         c.define_singleton_method(:tools) { @tools }
+        c.define_singleton_method(:with_tool_options) { |**opts| (@tool_options = opts) && self }
+        c.define_singleton_method(:tool_options) { @tool_options }
         c.define_singleton_method(:tool_call_state=) { |s| @state = s }
         c.define_singleton_method(:state) { @state }
         c.define_singleton_method(:pending_questions) { @pending || [] }
@@ -184,6 +186,7 @@ RSpec.describe Agentic::RubyLlmAdapter do
 
       expect(tool_chat.tools).to eq([tool])
       expect(tool_chat.state).to be_a(Agentic::JournalToolCallState)
+      expect(tool_chat.tool_options).to eq(rounds: 25, calls: 50)
     end
 
     it "returns the reply when nothing waits on a person" do
