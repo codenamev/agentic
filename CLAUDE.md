@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Agentic is a Ruby gem for building and running AI agents in a plan-and-execute fashion. It provides a simple command-line tool and library to build, manage, deploy, and run purpose-driven AI agents, using OpenAI's LLM API.
+Agentic is a Ruby gem for self-assembling AI agents: seeded with a purpose and boundaries, it assembles agents from small, versioned capabilities, runs them as an inspectable plan, records what happened in a journal, and keeps what worked. Providers come through RubyLLM. Direction lives in WORLD.md and ADR-024.
 
 ## Architecture Documentation
 
