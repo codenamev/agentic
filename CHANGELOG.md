@@ -1,5 +1,23 @@
 ## [Unreleased]
 
+### Added
+- **Any RubyLLM provider (ADR-024).** `LlmConfig` gains `provider:` (a RubyLLM provider slug such as `:anthropic`, `:gemini`, `:ollama`; `nil` lets RubyLLM resolve it from the model registry, or means `:openai` behind a custom base URL). Local providers (Ollama, GPUStack) skip the model registry. CLI: `--provider` sets it for `plan` and `execute`
+- `LegacyConfiguration#ruby_llm { |config| ... }` sets any RubyLLM configuration key for agentic's chats only; `#ruby_llm_context` returns that private context (a copy of RubyLLM's global configuration, with agentic's OpenAI overlay and the `ruby_llm` blocks applied), and `#configured_providers` lists the providers it has credentials for
+- `Agentic::ChatTurn`, the value `RubyLlmChat#run` returns: the final `RubyLLM::Message`, the tool results, the turn's input/output tokens (summed over every tool round) and whether a person denied a tool call
+- `LlmConfig#merge(overrides)` (used by `LlmClient#complete(options:)`) and `LlmConfig#provider_options`
+- Integration spec driving `LlmClient#complete` with an output schema through real RubyLLM chats against stubbed Anthropic Messages and OpenAI Responses endpoints
+
+### Changed
+- **Breaking: no OpenAI-shaped hashes in the request/response path.** `RubyLlmAdapter#chat(parameters:)` is replaced by `Agentic::RubyLlmChat#run(messages:, config:, schema:, tool_resume:, tools:)`, which builds a `RubyLLM::Chat` from agentic's inputs and returns a `ChatTurn`. `LlmClient#client` is now `LlmClient#transport`; `LlmClient#complete`'s signature is unchanged. Structured output goes through `Chat#with_schema` (the `StructuredOutputs` DSL is unchanged)
+- **Breaking: `LlmResponse` is built from a `ChatTurn`.** `LlmResponse.new` takes keywords (`content:, turn:, refusal:, refusal_error:, error:`); the factories are `LlmResponse.success(content, turn: nil)`, `.refusal(refusal, refusal_error = nil, turn: nil)` and `.error(error, turn: nil)`. `content`, `stats`, `tool_results`, `tool_denied?`, the predicates and `to_h` behave as before. `#raw_response` is now the RubyLLM message's `to_h` plus `:tool_results`/`:tool_denied` (nil when no reply arrived), not an OpenAI chat-completions hash
+- **Breaking: `GenerationStats.from_response(hash)` is replaced by `GenerationStats.from_turn(turn)`**; `#raw_stats` is the provider's own usage block when RubyLLM kept the response body
+- **Breaking: `LlmConfig` `top_p`, `frequency_penalty` and `presence_penalty` default to `nil`** (were `1.0`, `0.0`, `0.0`) and are sent, through RubyLLM's `with_provider_options`, only when set, because Anthropic and others reject them. `additional_options` are sent the same way, in the provider's own request vocabulary
+- Credentials come from RubyLLM's configuration: a `RubyLLM.configure { |c| c.anthropic_api_key = ... }` now just works. `AGENTIC_API_TOKEN` / `OPENAI_ACCESS_TOKEN` / `AGENTIC_API_BASE_URL` / `OPENAI_BASE_URL` still configure the OpenAI provider (with the rule that an env OpenAI key never goes to another host), and a custom base URL always gets its own OpenAI key so a global one can't ride along. `LegacyConfiguration#validate!` (and the CLI's credential check) also passes when RubyLLM reports any configured provider, and its message names provider keys
+- Streaming (`stream_callback` with an output schema) uses `Chat#complete { |chunk| ... }` directly: the callback gets each text delta with `:token_received` and the final text with `:stream_complete`. No chunk-shape emulation and no second non-streaming request
+- Refusals: RubyLLM 2.2.3 has no refusal field, so `LlmRefusalError` detection is best-effort from the provider's response body, for OpenAI's Chat Completions (`message.refusal`) and Responses (`refusal` content parts) shapes only. Other providers' refusals are not detected as refusals (RubyLLM raises `ContentFilterError`, mapped to `LlmRefusalError`, where it recognizes one)
+- Faraday HTTP errors RubyLLM lets through are typed by status in `RubyLlmErrorMap` (moved from `LlmClient#map_http_error`)
+- `RubyLlmAdapter::DEFAULT_TOOL_ROUNDS`/`DEFAULT_TOOL_CALLS` moved to `RubyLlmChat`
+
 ### Removed
 - `Agentic::Performance` (`Cache`, `CacheManager`, `Optimizer`) and `Agentic.initialize_performance`: nothing in the runtime used it (#98, ADR-024). 1,681 lines removed from `lib/`
 - `Agentic::Configuration` (`Schema`, `SchemaRegistry`, `Builder`, `Schemas`) and `Agentic.initialize_configuration`: seven schemas were registered at boot and nothing read them, and they had drifted from the real config classes. `LegacyConfiguration`, `LlmConfig` and `AgentConfig` are unchanged (#100, ADR-024). 1,298 lines removed from `lib/`
@@ -7,6 +25,11 @@
 - `Learning::CapabilityOptimizer`: nothing constructed it, and it had no specs. Learning that feeds selection is 0.5 work under ADR-024 (#70). 613 lines removed from `lib/`
 - `Verification::CriticFramework` (with `Critic` and `CriticResult`) and `AdaptationEngine`: no callers, no `Critic` subclasses anywhere, and nothing registered adaptations or sent feedback. Verification runs through `VerificationHub` and its strategies; feedback runs through `lifecycle_hooks` and `Learning` (#71, ADR-024). 240 lines removed from `lib/`
 - `PlanOrchestratorConfig`: nothing constructed it, and `PlanOrchestrator` takes its settings as keyword arguments (#69, ADR-024). 57 lines removed from `lib/`
+- **Breaking:** `LlmConfig#to_api_parameters`
+- **Breaking:** `llm_backend` (`LegacyConfiguration#llm_backend`/`=`, `LLM_BACKENDS`, the `:openai` alias), `AGENTIC_LLM_BACKEND`, `llm_backend:` in `.agentic.yml`, and the CLI's `--backend` (ADR-024: removed outright, pre-1.0)
+- **Breaking:** `LlmClient#query_generation_stats` (an OpenRouter-only GET; RubyLLM tracks usage per attempt) and `LlmClient#models` (unused; use `RubyLLM.models`), with the Faraday `provider_get` path behind them
+- **Breaking:** `LlmClient#last_response`, and `LlmClient#with_retry`/`#without_retry` are now private
+- The direct `faraday` gem dependency (still installed through `ruby_llm`; agentic only looks Faraday error classes up by name)
 
 ## [0.3.0] - 2026-12-17
 
