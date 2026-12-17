@@ -288,19 +288,16 @@ RSpec.describe Agentic::Security::SecureErrorMixin do
 
     it "caches sanitized values" do
       error = test_error_class.new("Error with user@example.com")
+      sanitizer = Agentic::Security::Config.sanitizer
+      allow(sanitizer).to receive(:sanitize_error).and_call_original
 
-      # First call
-      start_time = Time.now
       first_result = error.safe_message
-      first_duration = Time.now - start_time
-
-      # Second call (should use cached value)
-      start_time = Time.now
       second_result = error.safe_message
-      second_duration = Time.now - start_time
 
+      # Counting sanitizer calls, not timing them: wall-clock comparisons of
+      # two sub-millisecond calls fail at random on a busy machine
       expect(first_result).to eq(second_result)
-      expect(second_duration).to be < first_duration
+      expect(sanitizer).to have_received(:sanitize_error).once
     end
   end
 end
