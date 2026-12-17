@@ -6,6 +6,7 @@
 - `Agentic::HumanIntervention` (`Portal`, `WorkflowManager`, `AuthenticationSystem`, `MonitoringSystem`) and the `agentic portal` CLI (`CLI::HumanInterventionCommands`), deprecated in 0.3.0. Nothing in the runtime reached them. Use journal-based pause and resume instead (ADR-023): `task_awaiting_human`, `agentic pending JOURNAL`, and `agentic execute --plan PLAN --journal JOURNAL --resume --answer TASK_ID=ANSWER`. Also removes the root-level portal demo scripts and write-ups (#101, ADR-024). 3,967 lines removed from `lib/`
 - `Learning::CapabilityOptimizer`: nothing constructed it, and it had no specs. Learning that feeds selection is 0.5 work under ADR-024 (#70). 613 lines removed from `lib/`
 - `Verification::CriticFramework` (with `Critic` and `CriticResult`) and `AdaptationEngine`: no callers, no `Critic` subclasses anywhere, and nothing registered adaptations or sent feedback. Verification runs through `VerificationHub` and its strategies; feedback runs through `lifecycle_hooks` and `Learning` (#71, ADR-024). 240 lines removed from `lib/`
+- `PlanOrchestratorConfig`: nothing constructed it, and `PlanOrchestrator` takes its settings as keyword arguments (#69, ADR-024). 57 lines removed from `lib/`
 
 ## [0.3.0] - 2026-12-17
 
