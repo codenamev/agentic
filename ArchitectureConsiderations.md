@@ -2,7 +2,7 @@
 
 ## Core Architecture Vision
 
-Agentic aims to be a domain-agnostic, self-improving framework for AI agent orchestration using a plan-and-execute paradigm. This document outlines the architectural considerations for creating a robust, extensible system.
+Agentic aims to be a domain-agnostic, self-improving framework for AI agent orchestration that assembles agents from small, versioned parts and keeps what works (WORLD.md: Seed → Assemble → Operate → Prove → Preserve). Plans are what assembly produces and what the orchestrator runs. This document outlines the architectural considerations for creating a robust, extensible system.
 
 ## System Layers
 
@@ -241,13 +241,8 @@ With verification points at each transition. A task that needs a human pauses in
 17. ✅ Performance validation of all v0.3.0+ improvements achieved (30-50% memory reduction, 20-40% latency improvement)
 18. ✅ Comprehensive integration testing for all standardized interfaces
 
-### v0.4.0 Future Architecture Evolution
-See V0.4.0_ROADMAP.md for planned enhancements including:
-- Advanced AI Governance Framework with policy engine
-- Ecosystem integration (identity providers, cloud platforms, enterprise systems)
-- Web-based management dashboard with React frontend
-- Enhanced agent learning and multi-agent orchestration
-- Distributed architecture for enterprise-scale deployments
+### What comes next
+The roadmap lives in WORLD.md (ROADMAP section). ADR-024 sets the order: 0.4 removes unreached code and uses RubyLLM directly; 0.5 closes the Prove → Preserve → Assemble loop so evidence from past runs drives selection.
 
 For detailed design documentation on specific architectural decisions, see the @.architecture/decisions/adrs directory, which contains in-depth analysis of:
 - Task Input Handling
