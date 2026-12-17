@@ -7,7 +7,7 @@ require "json"
 # that answers with its result. Both are billed. The reply message carries
 # only the second request's usage, so the turn's usage has to come from the
 # chat. Real RubyLLM chat and tool loop; only the HTTP responses are stubbed.
-RSpec.describe Agentic::RubyLlmAdapter, "usage across tool rounds" do
+RSpec.describe Agentic::RubyLlmChat, "usage across tool rounds" do
   include WebMock::API
 
   before(:all) { require "ruby_llm" }
@@ -31,8 +31,9 @@ RSpec.describe Agentic::RubyLlmAdapter, "usage across tool rounds" do
       c.openai_api_base = "https://llm.example.test/v1"
     end
   end
-  let(:adapter) { described_class.new(context: context, provider: :openai, assume_model_exists: true, tools: [lookup_tool]) }
-  let(:parameters) { {model: "test-model", messages: [{role: "user", content: "where is order 7?"}]} }
+  let(:runner) { described_class.new(context: context, custom_openai_base: true, tools: [lookup_tool]) }
+  let(:messages) { [{role: "user", content: "where is order 7?"}] }
+  let(:config) { Agentic::LlmConfig.new(model: "test-model") }
 
   # RubyLLM 2.2's OpenAI provider speaks the Responses API
   def response_body(output, input_tokens:, output_tokens:)
@@ -65,10 +66,11 @@ RSpec.describe Agentic::RubyLlmAdapter, "usage across tool rounds" do
   end
 
   it "reports both requests' tokens, not only the final reply's" do
-    response = adapter.chat(parameters: parameters)
+    response = runner.run(messages: messages, config: config)
 
-    expect(response.dig("choices", 0, "message", "content")).to eq("Order 7 has shipped.")
-    expect(response["tool_results"]).to eq(["order 7: shipped"])
-    expect(response["usage"]).to eq("prompt_tokens" => 230, "completion_tokens" => 30, "total_tokens" => 260)
+    expect(response.content).to eq("Order 7 has shipped.")
+    expect(response.tool_results).to eq(["order 7: shipped"])
+    expect([response.input_tokens, response.output_tokens]).to eq([230, 30])
+    expect(response.stats.total_tokens).to eq(260)
   end
 end

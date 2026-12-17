@@ -2,13 +2,13 @@
 
 require "net/http"
 require "json"
-require "faraday"
 
 module Agentic
-  # Generic wrapper for LLM API clients
+  # Sends chat turns to an LLM through RubyLLM, with retries, a shared rate
+  # limiter, and typed errors, and returns LlmResponse objects
   class LlmClient
-    # @return [RubyLlmAdapter] The underlying LLM transport
-    attr_reader :client, :last_response
+    # @return [RubyLlmChat] Builds and runs each turn's RubyLLM::Chat
+    attr_reader :transport
 
     # @return [RetryHandler] The retry handler for transient errors
     attr_reader :retry_handler
@@ -18,14 +18,15 @@ module Agentic
     # @param retry_config [RetryConfig, Hash] Configuration for the retry handler
     # @param limiter [RateLimit, nil] A credential-scoped concurrency ceiling;
     #   share one limiter across every client using the same API key
+    # @raise [Errors::ConfigurationError] when no provider has credentials
     def initialize(config, retry_config = {}, limiter: nil)
       configuration = Agentic.configuration
       configuration.validate!
       @limiter = limiter
 
-      @client = build_client(configuration)
+      @transport = RubyLlmChat.from_configuration(configuration)
       @config = config
-      @last_response = nil
+      @last_turn = nil
 
       # Convert retry_config to RetryHandler
       @retry_handler = if retry_config.respond_to?(:to_handler)
@@ -42,8 +43,11 @@ module Agentic
     # @param output_schema [Agentic::StructuredOutputs::Schema, nil] Optional schema for structured output
     # @param fail_on_error [Boolean] Whether to raise errors or return them as part of the response
     # @param use_retries [Boolean] Whether to retry on transient errors
-    # @param stream_callback [Proc] Optional callback for streaming tokens/progress
-    # @param options [Hash] Additional options to override the config
+    # @param stream_callback [Proc] Optional callback for streaming tokens/progress;
+    #   called with (:token_received, delta) per streamed chunk and
+    #   (:stream_complete, text) at the end. Streams only with an output_schema
+    # @param options [Hash] Overrides for this call: LlmConfig attributes
+    #   (model:, provider:, temperature:, ...) or extra provider request fields
     # @param tool_resume [Hash, nil] "answers" and "chat_state" from
     #   ToolAnswers.resolve, handed to the transport so a chat a tool paused
     #   (ADR-023 point 7) carries on instead of starting over
@@ -52,43 +56,34 @@ module Agentic
     # @raise [Errors::ToolInputRequiredError] when a tool pauses the chat for
     #   a person; never wrapped, retried, or turned into an error response
     def complete(messages, output_schema: nil, fail_on_error: false, use_retries: true, stream_callback: nil, options: {}, tool_resume: nil, tools: true)
-      # Start with base parameters from the config
-      parameters = @config.to_api_parameters({messages: messages})
-
-      # Add response format if schema is provided
-      if output_schema
-        parameters[:response_format] = {
-          type: "json_schema",
-          json_schema: output_schema.to_hash
-        }
-      end
-
-      # Override with any additional options
-      parameters.merge!(options)
-
-      transport = {}
-      transport[:tool_resume] = tool_resume if tool_resume
-      transport[:tools] = false unless tools
+      request = {
+        messages: messages,
+        config: @config.merge(options),
+        schema: output_schema
+      }
+      request[:tool_resume] = tool_resume if tool_resume
+      request[:tools] = false unless tools
+      stream = (stream_callback && output_schema) ? stream_callback : nil
 
       execution_method = use_retries ? method(:with_retry) : method(:without_retry)
 
       if @limiter
-        @limiter.acquire { execution_method.call(messages, parameters, output_schema, fail_on_error, stream_callback, **transport) }
+        @limiter.acquire { execution_method.call(request, fail_on_error, stream) }
       else
-        execution_method.call(messages, parameters, output_schema, fail_on_error, stream_callback, **transport)
+        execution_method.call(request, fail_on_error, stream)
       end
     end
 
+    private
+
     # Executes the API call with retries for transient errors
-    # @param messages [Array<Hash>] The messages being sent
-    # @param parameters [Hash] The request parameters
-    # @param output_schema [Agentic::StructuredOutputs::Schema, nil] Optional schema for structured output
+    # @param request [Hash] RubyLlmChat#run arguments
     # @param fail_on_error [Boolean] Whether to raise errors or return them as part of the response
-    # @param stream_callback [Proc] Optional callback for streaming tokens/progress
+    # @param stream_callback [Proc, nil] Optional callback for streaming tokens/progress
     # @return [LlmResponse] The structured response from the LLM
-    def with_retry(messages, parameters, output_schema, fail_on_error, stream_callback, **transport)
+    def with_retry(request, fail_on_error, stream_callback)
       retry_handler.with_retry do
-        without_retry(messages, parameters, output_schema, fail_on_error, stream_callback, **transport)
+        without_retry(request, fail_on_error, stream_callback)
       end
     rescue Errors::LlmError => e
       # If we get here, we've exhausted retries or hit a non-retryable error
@@ -102,162 +97,101 @@ module Agentic
     end
 
     # Executes the API call without retries
-    # @param messages [Array<Hash>] The messages being sent
-    # @param parameters [Hash] The request parameters
-    # @param output_schema [Agentic::StructuredOutputs::Schema, nil] Optional schema for structured output
+    # @param request [Hash] RubyLlmChat#run arguments
     # @param fail_on_error [Boolean] Whether to raise errors or return them as part of the response
-    # @param stream_callback [Proc] Optional callback for streaming tokens/progress
+    # @param stream_callback [Proc, nil] Optional callback for streaming tokens/progress
     # @return [LlmResponse] The structured response from the LLM
-    def without_retry(messages, parameters, output_schema, fail_on_error, stream_callback, **transport)
-      @last_response = if stream_callback && output_schema
-        stream_structured_response(parameters, output_schema, stream_callback, **transport)
-      else
-        client.chat(parameters: parameters, **transport)
+    def without_retry(request, fail_on_error, stream_callback)
+      @last_turn = nil
+      @last_turn = run_turn(request, stream_callback)
+
+      if (refusal = @last_turn.refusal)
+        return handle_refusal(refusal, request[:messages], fail_on_error)
       end
 
-      # Check for API-level refusal
-      if (refusal = @last_response.dig("choices", 0, "message", "refusal"))
-        refusal_error = Errors::LlmRefusalError.new(
-          refusal,
-          response: @last_response,
-          context: {input_messages: extract_message_content(messages)}
-        )
+      return LlmResponse.success(@last_turn.content, turn: @last_turn) unless request[:schema]
 
-        # Use secure logging for refusal messages
-        if refusal_error.respond_to?(:log_securely)
-          refusal_error.log_securely(Agentic.logger)
-        else
-          safe_refusal = Security::Config.sanitizer.sanitize_error(refusal)
-          Agentic.logger.warn("LLM refused the request: #{safe_refusal} (Category: #{refusal_error.refusal_category})")
-        end
-
-        if fail_on_error
-          raise refusal_error
-        else
-          return LlmResponse.refusal(@last_response, refusal, refusal_error)
-        end
-      end
-
-      # Process the response based on whether we expect structured output
-      if output_schema
-        begin
-          content_text = @last_response.dig("choices", 0, "message", "content")
-          if content_text.nil? || content_text.empty?
-            error = Errors::LlmParseError.new("Empty content returned from LLM", response: @last_response)
-            error.log_securely(Agentic.logger) if error.respond_to?(:log_securely)
-            return handle_error(error, fail_on_error)
-          end
-
-          content = JSON.parse(content_text)
-          LlmResponse.success(@last_response, content)
-        rescue JSON::ParserError => e
-          error = Errors::LlmParseError.new(
-            "Failed to parse JSON response: #{e.message}",
-            parse_exception: e,
-            response: @last_response
-          )
-          error.log_securely(Agentic.logger) if error.respond_to?(:log_securely)
-          handle_error(error, fail_on_error)
-        end
-      else
-        content = @last_response.dig("choices", 0, "message", "content")
-        LlmResponse.success(@last_response, content)
-      end
+      structured_response(fail_on_error)
     rescue Errors::ToolInputRequiredError
       # A person has to answer before the chat can go on; the orchestrator
       # pauses the task on this, so it must reach it untouched
       raise
-    rescue Faraday::Error => e
-      error = map_http_error(e)
-      Agentic.logger.error("LLM API error: #{error.safe_message}")
-      handle_error(error, fail_on_error)
     rescue Net::ReadTimeout, Net::OpenTimeout => e
       error = Errors::LlmTimeoutError.new("Request to LLM timed out: #{e.message}", context: {timeout_type: e.class.name})
       Agentic.logger.error(error.safe_message)
       handle_error(error, fail_on_error)
-    rescue JSON::ParserError => e
-      error = Errors::LlmParseError.new("Failed to parse JSON response: #{e.message}", parse_exception: e)
-      Agentic.logger.error(error.safe_message)
-      handle_error(error, fail_on_error)
     rescue Errors::LlmError => e
       # Already typed (refusal/parse here, or auth/rate-limit/timeout from
-      # RubyLlmAdapter); rewrapping would hide the type from RetryHandler
+      # RubyLlmChat); rewrapping would hide the type from RetryHandler
       Agentic.logger.error("LLM API error: #{e.safe_message}") unless e.is_a?(Errors::LlmRefusalError) || e.is_a?(Errors::LlmParseError)
       handle_error(e, fail_on_error)
     rescue => e
-      error = Errors::LlmError.new("Unexpected error in LLM request: #{e.message}", context: {error_class: e.class.name})
-      Agentic.logger.error("#{error.safe_message}\n#{e.backtrace.join("\n")}")
-      handle_error(error, fail_on_error)
-    end
-
-    # Fetches available models from the LLM provider (GET {base}/models).
-    # Plain HTTP, so it works the same whichever llm_backend builds `client`.
-    # @param fail_on_error [Boolean] Whether to raise errors or return nil on error
-    # @return [Array<Hash>, nil] The list of available models, or nil if an error occurred and fail_on_error is false
-    # @raise [Agentic::Errors::LlmError] If an error occurred and fail_on_error is true
-    def models(fail_on_error: false)
-      provider_get("models")&.dig("data")
-    rescue Faraday::Error => e
-      error = map_http_error(e)
-      Agentic.logger.error("LLM API error when listing models: #{error.safe_message}")
-      handle_error(error, fail_on_error)
-      nil
-    rescue => e
-      error = Errors::LlmError.new("Unexpected error listing models: #{e.message}")
-      Agentic.logger.error("#{error.safe_message}\n#{e.backtrace.join("\n")}")
-      handle_error(error, fail_on_error)
-      nil
-    end
-
-    # Queries generation stats for a given generation ID
-    # (GET {base}/generation?id=..., an OpenRouter endpoint)
-    # @param generation_id [String] The ID of the generation
-    # @param fail_on_error [Boolean] Whether to raise errors or return nil on error
-    # @return [Hash, nil] The generation stats, or nil if an error occurred and fail_on_error is false
-    # @raise [Agentic::Errors::LlmError] If an error occurred and fail_on_error is true
-    def query_generation_stats(generation_id, fail_on_error: false)
-      provider_get("generation", id: generation_id)
-    rescue Faraday::Error => e
-      error = map_http_error(e)
-      Agentic.logger.error("LLM API error when querying generation stats: #{error.safe_message}")
-      handle_error(error, fail_on_error)
-      nil
-    rescue => e
-      error = Errors::LlmError.new("Unexpected error querying generation stats: #{e.message}")
-      Agentic.logger.error("#{error.safe_message}\n#{e.backtrace.join("\n")}")
-      handle_error(error, fail_on_error)
-      nil
-    end
-
-    private
-
-    DEFAULT_API_BASE = "https://api.openai.com/v1"
-
-    # GETs an OpenAI-compatible JSON endpoint relative to the configured base
-    # URL. Non-2xx responses raise Faraday errors that map_http_error types.
-    # @param path [String] path under the API base, e.g. "models"
-    # @param params [Hash] query parameters
-    # @return [Hash] the parsed JSON body
-    def provider_get(path, **params)
-      configuration = Agentic.configuration
-      base = (configuration.api_base_url || DEFAULT_API_BASE).to_s
-      base = File.join(base, "v1") unless base.match?(%r{/v\d+(/|\z)})
-      headers = {"Accept" => "application/json"}
-      headers["Authorization"] = "Bearer #{configuration.access_token}" if configuration.access_token
-      connection = Faraday.new(url: base.end_with?("/") ? base : "#{base}/", headers: headers) do |f|
-        f.response :raise_error
+      if (typed = RubyLlmErrorMap.translate(e))
+        Agentic.logger.error("LLM API error: #{typed.safe_message}")
+        return handle_error(typed, fail_on_error)
       end
-      response = connection.get(path, params)
-      JSON.parse(response.body)
+
+      error = Errors::LlmError.new("Unexpected error in LLM request: #{e.message}", context: {error_class: e.class.name})
+      Agentic.logger.error("#{error.safe_message}\n#{Array(e.backtrace).join("\n")}")
+      handle_error(error, fail_on_error)
     end
 
-    # Builds the transport behind `chat(parameters:)`. Every llm_backend
-    # now resolves to RubyLlmAdapter; `:openai` is a deprecated alias kept
-    # so existing configs keep working (see LegacyConfiguration#llm_backend=).
-    # @param configuration [LegacyConfiguration]
-    # @return [RubyLlmAdapter]
-    def build_client(configuration)
-      RubyLlmAdapter.from_configuration(configuration)
+    # Runs the turn, streaming text deltas to the callback when there is one
+    # @param request [Hash] RubyLlmChat#run arguments
+    # @param stream_callback [Proc, nil]
+    # @return [ChatTurn]
+    def run_turn(request, stream_callback)
+      return transport.run(**request) unless stream_callback
+
+      turn = transport.run(**request) { |text| stream_callback.call(:token_received, text) }
+      stream_callback.call(:stream_complete, turn.content.to_s)
+      turn
+    end
+
+    # @param fail_on_error [Boolean]
+    # @return [LlmResponse] the parsed structured content, or a parse error
+    def structured_response(fail_on_error)
+      content = @last_turn.parsed_content
+      if content.nil?
+        error = Errors::LlmParseError.new("Empty content returned from LLM", response: @last_turn.to_h)
+        error.log_securely(Agentic.logger) if error.respond_to?(:log_securely)
+        return handle_error(error, fail_on_error)
+      end
+
+      LlmResponse.success(content, turn: @last_turn)
+    rescue JSON::ParserError => e
+      error = Errors::LlmParseError.new(
+        "Failed to parse JSON response: #{e.message}",
+        parse_exception: e,
+        response: @last_turn.to_h
+      )
+      error.log_securely(Agentic.logger) if error.respond_to?(:log_securely)
+      handle_error(error, fail_on_error)
+    end
+
+    # @param refusal [String] the provider's refusal text
+    # @param messages [Array<Hash>] the request's messages, for the error's context
+    # @param fail_on_error [Boolean]
+    # @return [LlmResponse] a refusal response
+    # @raise [Errors::LlmRefusalError] when fail_on_error is true
+    def handle_refusal(refusal, messages, fail_on_error)
+      refusal_error = Errors::LlmRefusalError.new(
+        refusal,
+        response: @last_turn.to_h,
+        context: {input_messages: extract_message_content(messages)}
+      )
+
+      # Use secure logging for refusal messages
+      if refusal_error.respond_to?(:log_securely)
+        refusal_error.log_securely(Agentic.logger)
+      else
+        safe_refusal = Security::Config.sanitizer.sanitize_error(refusal)
+        Agentic.logger.warn("LLM refused the request: #{safe_refusal} (Category: #{refusal_error.refusal_category})")
+      end
+
+      raise refusal_error if fail_on_error
+
+      LlmResponse.refusal(refusal, refusal_error, turn: @last_turn)
     end
 
     # Extracts content from messages for logging purposes with security sanitization
@@ -283,41 +217,6 @@ module Agentic
       end
     end
 
-    # Maps Faraday HTTP errors (from the plain-HTTP model/stats endpoints, or
-    # any Faraday error a transport lets through) to typed LlmErrors so
-    # RetryHandler can tell retryable failures from fatal ones.
-    # @param error [Faraday::Error] The original error
-    # @return [Agentic::Errors::LlmError] A mapped error
-    def map_http_error(error)
-      case error
-      when Faraday::TimeoutError
-        Errors::LlmTimeoutError.new("LLM API request timed out: #{error.message}")
-      when Faraday::ConnectionFailed
-        Errors::LlmNetworkError.new("LLM API connection error: #{error.message}", network_exception: error)
-      else
-        status = error.response_status
-        headers = error.response_headers || {}
-        response = error.response.is_a?(Hash) ? error.response : nil
-
-        case status
-        when 429
-          Errors::LlmRateLimitError.new(
-            "LLM API rate limit exceeded: #{error.message}",
-            retry_after: headers["retry-after"]&.to_i,
-            response: response
-          )
-        when 401, 403
-          Errors::LlmAuthenticationError.new("LLM API authentication error: #{error.message}", response: response)
-        when 400, 404, 422
-          Errors::LlmInvalidRequestError.new("Invalid request to LLM API: #{error.message}", response: response)
-        when 500..599
-          Errors::LlmServerError.new("LLM API server error: #{error.message}", response: response)
-        else
-          Errors::LlmNetworkError.new("LLM API connection error: #{error.message}", network_exception: error)
-        end
-      end
-    end
-
     # Handles an error based on whether to fail or return it in the response
     # @param error [Agentic::Errors::LlmError] The error to handle
     # @param fail_on_error [Boolean] Whether to raise the error
@@ -325,69 +224,7 @@ module Agentic
     # @raise [Agentic::Errors::LlmError] If fail_on_error is true
     def handle_error(error, fail_on_error)
       raise error if fail_on_error
-      LlmResponse.error(error, @last_response)
-    end
-
-    # Streams a structured response using Oj for JSON streaming
-    # @param parameters [Hash] The request parameters
-    # @param output_schema [Agentic::StructuredOutputs::Schema] The expected output schema
-    # @param stream_callback [Proc] Callback for streaming progress updates
-    # @return [Hash] The complete response from the LLM
-    def stream_structured_response(parameters, output_schema, stream_callback, **transport)
-      accumulated_content = ""
-
-      # Stream the response through the RubyLLM adapter
-      response = client.chat(
-        parameters: parameters.merge(
-          stream: proc do |chunk, _bytesize|
-            # Extract content delta from chunk
-            content_delta = chunk.dig("choices", 0, "delta", "content")
-            next unless content_delta
-
-            accumulated_content += content_delta
-
-            # Notify callback with streaming token
-            stream_callback.call(:token_received, content_delta)
-          end
-        ),
-        **transport
-      )
-
-      # Fall back to the complete response body when no stream chunks arrived
-      # (e.g. a provider or test stub that returns a full JSON response
-      # despite the stream parameter)
-      if accumulated_content.empty? && response.is_a?(Hash)
-        fallback_content = response.dig("choices", 0, "message", "content")
-        accumulated_content = fallback_content if fallback_content
-      end
-
-      # If streaming delivered nothing at all, degrade gracefully to a
-      # non-streaming request rather than failing on empty content
-      if accumulated_content.empty?
-        fallback_response = client.chat(parameters: parameters)
-        if fallback_response.is_a?(Hash)
-          content = fallback_response.dig("choices", 0, "message", "content").to_s
-          stream_callback.call(:stream_complete, content)
-          return fallback_response
-        end
-      end
-
-      # Notify callback of completion
-      stream_callback.call(:stream_complete, accumulated_content)
-
-      # Return response in expected format with accumulated content
-      {
-        "choices" => [
-          {
-            "message" => {
-              "content" => accumulated_content,
-              "role" => "assistant"
-            },
-            "finish_reason" => "stop"
-          }
-        ],
-        "usage" => response.is_a?(Hash) ? response["usage"] : nil
-      }
+      LlmResponse.error(error, turn: @last_turn)
     end
   end
 end

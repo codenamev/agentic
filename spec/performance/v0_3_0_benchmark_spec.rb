@@ -12,7 +12,7 @@ RSpec.describe "v0.3.0 Performance Benchmarks", :slow, type: :performance do
 
   before do
     allow(llm_client).to receive(:complete).and_return(
-      Agentic::LlmResponse.new({}, parsed_content: "Benchmark response")
+      Agentic::LlmResponse.success("Benchmark response")
     )
   end
 

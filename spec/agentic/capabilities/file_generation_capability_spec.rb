@@ -89,7 +89,7 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
 
       it "carries the first turn's tool results into the re-ask verbatim" do
         agent = instance_double("Agentic::Agent")
-        turn = Agentic::LlmResponse.success({"tool_results" => ["note saved: \"owls are awake\" #7"]}, "Done.")
+        turn = Agentic::LlmResponse.success("Done.", turn: Agentic::ChatTurn.new(message: RubyLLM::Message.new(role: :assistant, content: "Done."), tool_results: ["note saved: \"owls are awake\" #7"]))
         prompts = []
         allow(agent).to receive(:execute_with_workspace) do |prompt, *_args, **_opts, &on_response|
           prompts << prompt
@@ -105,7 +105,7 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
 
       it "does not re-ask after a person denied a tool call" do
         agent = instance_double("Agentic::Agent")
-        turn = Agentic::LlmResponse.success({"tool_results" => ["denied"], "tool_denied" => true}, "It was denied.")
+        turn = Agentic::LlmResponse.success("It was denied.", turn: Agentic::ChatTurn.new(message: RubyLLM::Message.new(role: :assistant, content: "It was denied."), tool_results: ["denied"], denied: true))
         allow(agent).to receive(:execute_with_workspace) do |*_args, **_opts, &on_response|
           on_response&.call(turn)
           "The call was denied, so I wrote nothing."
@@ -118,7 +118,7 @@ RSpec.describe Agentic::Capabilities::FileGenerationCapability do
 
       it "writes nothing after a denial even when the reply is valid artifact JSON" do
         agent = instance_double("Agentic::Agent")
-        turn = Agentic::LlmResponse.success({"tool_results" => ["denied"], "tool_denied" => true}, "{}")
+        turn = Agentic::LlmResponse.success("{}", turn: Agentic::ChatTurn.new(message: RubyLLM::Message.new(role: :assistant, content: "{}"), tool_results: ["denied"], denied: true))
         allow(agent).to receive(:execute_with_workspace) do |*_args, **_opts, &on_response|
           on_response&.call(turn)
           good

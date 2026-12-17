@@ -3,20 +3,18 @@
 require "json"
 
 module Agentic
-  # Speaks the same `chat(parameters:)` contract LlmClient uses with
-  # ruby-openai, but sends the request through RubyLLM. Takes OpenAI-shaped
-  # parameters and returns an OpenAI-shaped response hash, so LlmClient's
-  # refusal, parse, and LlmResponse handling stay unchanged when the
-  # transport swaps.
+  # Runs one chat turn on RubyLLM: builds a RubyLLM::Chat from agentic's
+  # inputs (messages, an LlmConfig, an optional output schema, tools, and a
+  # paused chat to resume), completes it, and returns a ChatTurn.
+  #
+  # The provider comes from the LlmConfig, so any provider RubyLLM supports
+  # works; credentials come from the RubyLLM context (see
+  # LegacyConfiguration#ruby_llm_context).
   #
   # RubyLLM and Faraday exceptions come back out as agentic's typed errors
   # (via RubyLlmErrorMap), which RetryHandler and the intervention pause
   # already branch on.
-  class RubyLlmAdapter
-    # Parameters with a dedicated RubyLLM setter. Everything else non-nil
-    # rides through `with_provider_options`.
-    HANDLED = %i[model messages temperature max_tokens response_format stream].freeze
-
+  class RubyLlmChat
     # Default limit on tool-asking model responses in one turn. RubyLLM
     # leaves this off; agentic sets one so a model looping on a tool fails
     # the task instead of running up a bill.
@@ -26,34 +24,27 @@ module Agentic
     # get an error telling the model to ask for fewer at a time.
     DEFAULT_TOOL_CALLS = 50
 
-    # Builds an adapter from agentic's runtime configuration: the access
-    # token and base URL go into a private RubyLLM context (never the global
-    # RubyLLM config), and a custom base URL means a local or proxy endpoint
-    # whose model names RubyLLM's registry won't know.
+    # Builds a runner from agentic's runtime configuration.
     # @param configuration [LegacyConfiguration]
-    # @return [RubyLlmAdapter]
+    # @return [RubyLlmChat]
     def self.from_configuration(configuration)
-      require "ruby_llm"
-
-      base_url = configuration.api_base_url
-      context = RubyLLM.context do |c|
-        # Local endpoints ignore the key but RubyLLM requires one
-        c.openai_api_key = configuration.access_token || "local"
-        c.openai_api_base = base_url if base_url
-      end
-
-      new(context: context, provider: :openai, assume_model_exists: !base_url.nil?,
-        tools: Array(configuration.respond_to?(:tools) ? configuration.tools : nil),
-        tool_rounds: configuration.respond_to?(:tool_rounds) ? configuration.tool_rounds : DEFAULT_TOOL_ROUNDS,
-        tool_calls: configuration.respond_to?(:tool_calls) ? configuration.tool_calls : DEFAULT_TOOL_CALLS)
+      new(context: configuration.ruby_llm_context,
+        custom_openai_base: !configuration.api_base_url.nil?,
+        tools: Array(configuration.tools),
+        tool_rounds: configuration.tool_rounds,
+        tool_calls: configuration.tool_calls)
     end
 
+    # @return [RubyLLM::Context, #chat] where chats are built
+    attr_reader :context
+
     # @param context [RubyLLM::Context, #chat] where chats are built; a
-    #   context keeps per-client keys and base URLs off the global config
-    #   (the chat it builds must answer #tokens, which reports the turn's usage)
-    # @param provider [Symbol, nil] force a provider (e.g. :ollama, :openai)
-    # @param assume_model_exists [Boolean] skip RubyLLM's model registry
-    #   lookup, needed for local and custom model names
+    #   context keeps agentic's keys and base URLs off the global config (the
+    #   chat it builds must answer #tokens, which reports the turn's usage)
+    # @param custom_openai_base [Boolean] whether the OpenAI provider points
+    #   at a custom (OpenAI-compatible or local) base URL. Then a config with
+    #   no provider means :openai, and OpenAI model names skip RubyLLM's
+    #   registry, which won't know them
     # @param tools [Array<RubyLLM::Tool, Class>] tools the chat may call. A
     #   tool declared with requires_approval, or one that calls Tool#ask,
     #   can pause the chat for a person (ADR-023 point 7)
@@ -62,47 +53,48 @@ module Agentic
     #   removes the limit
     # @param tool_calls [Integer, nil] most tool calls run from one model
     #   response; nil removes the limit
-    def initialize(context:, provider: nil, assume_model_exists: false, tools: [],
+    def initialize(context:, custom_openai_base: false, tools: [],
       tool_rounds: DEFAULT_TOOL_ROUNDS, tool_calls: DEFAULT_TOOL_CALLS)
       @context = context
-      @provider = provider
-      @assume_model_exists = assume_model_exists
+      @custom_openai_base = custom_openai_base
       @tools = Array(tools)
       @tool_rounds = tool_rounds
       @tool_calls = tool_calls
     end
 
-    # @param parameters [Hash] OpenAI chat-completions parameters
+    # Runs one turn.
+    # @param messages [Array<Hash>] role/content hashes (symbol or string keys)
+    # @param config [LlmConfig] model, provider and sampling settings
+    # @param schema [StructuredOutputs::Schema, Hash, nil] structured output
+    #   schema; anything RubyLLM's Chat#with_schema accepts
     # @param tool_resume [Hash, nil] "answers" and "chat_state" from
     #   ToolAnswers.resolve. When given, the chat is the paused one rebuilt
-    #   from chat_state (its messages replace parameters[:messages]), the
-    #   answers settle its open questions, and the turn carries on
-    # @param tools [Boolean] false leaves this adapter's tools off the chat,
+    #   from chat_state (its messages replace `messages`), the answers settle
+    #   its open questions, and the turn carries on
+    # @param tools [Boolean] false leaves this runner's tools off the chat,
     #   so the turn can neither call one nor pause on one
-    # @return [Hash] OpenAI chat-completions response shape, plus
-    #   "tool_results" (each tool's output, verbatim) when tools ran and
-    #   "tool_denied" when a person denied one of the calls
+    # @yieldparam text [String] each non-empty streamed content delta; when
+    #   a block is given the request streams
+    # @return [ChatTurn]
     # @raise [Errors::LlmError] typed error for any RubyLLM/Faraday failure
     # @raise [Errors::ToolInputRequiredError] when the turn (again) waits on a person
     # @raise [Errors::ToolRoundLimitError] when the turn used up its tool rounds
-    # @raise [ArgumentError] for a tool_resume on an adapter with no tools, or with tools off
-    def chat(parameters:, tool_resume: nil, tools: true)
+    # @raise [ArgumentError] for a tool_resume on a runner with no tools, or with tools off
+    def run(messages:, config:, schema: nil, tool_resume: nil, tools: true, &on_text)
       raise ArgumentError, "a tool-level pause can't resume with tools off" if tool_resume && !tools
 
-      params = parameters.transform_keys(&:to_sym)
       resume = resume_hash(tool_resume)
       state = tools ? tool_call_state(resume) : nil
-      chat = build_chat(params, state, resume)
-      stream = params[:stream]
+      chat = build_chat(messages, config, schema, state, resume)
 
-      message = if stream.respond_to?(:call)
-        chat.complete { |chunk| forward_chunk(chunk, stream) }
+      message = if on_text
+        chat.complete { |chunk| forward_chunk(chunk, on_text) }
       else
         chat.complete
       end
 
       raise_if_waiting_on_person(chat, state)
-      to_openai_response(message, tool_results(chat), usage: chat_usage(chat, message), denied: state&.denials? || false)
+      turn(chat, message, denied: state&.denials? || false)
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
     rescue => e
@@ -115,7 +107,7 @@ module Agentic
     def resume_hash(tool_resume)
       return nil unless tool_resume
 
-      raise ArgumentError, "a tool-level pause can't resume on an adapter with no tools" if @tools.empty?
+      raise ArgumentError, "a tool-level pause can't resume on a runner with no tools" if @tools.empty?
 
       tool_resume.to_h { |k, v| [k.to_s, v] }
     end
@@ -132,34 +124,68 @@ module Agentic
       chat_state[key] || chat_state[key.to_sym]
     end
 
-    def build_chat(params, state, resume)
+    def build_chat(messages, config, schema, state, resume)
+      provider = provider_for(config)
       chat = @context.chat(
-        model: params[:model],
-        provider: @provider,
-        assume_model_exists: @assume_model_exists
+        model: config.model,
+        provider: provider,
+        assume_model_exists: assume_model_exists?(provider)
       )
 
       if resume
         restore_messages(chat, resume)
       else
-        Array(params[:messages]).each do |msg|
-          msg = msg.transform_keys(&:to_sym)
-          chat.add_message(role: msg[:role].to_sym, content: msg[:content])
-        end
+        add_messages(chat, messages)
       end
 
-      chat.with_temperature(params[:temperature]) unless params[:temperature].nil?
-      chat.with_max_output_tokens(params[:max_tokens]) if params[:max_tokens]
-
-      schema = json_schema(params[:response_format])
-      chat.with_schema(schema) if schema
-
-      extra = params.except(*HANDLED).compact
-      chat.with_provider_options(extra) unless extra.empty?
-
+      apply_settings(chat, config, schema)
       attach_tools(chat, state)
       apply_answers(chat, resume) if resume
       chat
+    end
+
+    # A config naming no provider leaves the choice to RubyLLM's registry,
+    # except behind a custom base URL, which is an OpenAI-compatible endpoint
+    def provider_for(config)
+      config.provider || (@custom_openai_base ? :openai : nil)
+    end
+
+    # Model names behind a custom OpenAI base URL, or on a local provider
+    # (Ollama, GPUStack), are not in RubyLLM's registry
+    def assume_model_exists?(provider)
+      return false unless provider
+      return true if provider == :openai && @custom_openai_base
+
+      local_provider?(provider)
+    end
+
+    def local_provider?(provider)
+      return false unless defined?(RubyLLM::Provider)
+
+      klass = RubyLLM::Provider.providers[provider]
+      klass.respond_to?(:local?) && klass.local?
+    end
+
+    def add_messages(chat, messages)
+      Array(messages).each do |msg|
+        msg = msg.transform_keys(&:to_sym)
+        chat.add_message(role: msg[:role].to_sym, content: msg[:content])
+      end
+    end
+
+    def apply_settings(chat, config, schema)
+      chat.with_temperature(config.temperature) unless config.temperature.nil?
+      chat.with_max_output_tokens(config.max_tokens) if config.max_tokens
+      chat.with_schema(schema_payload(schema)) if schema
+
+      extra = config.provider_options
+      chat.with_provider_options(extra) unless extra.empty?
+    end
+
+    # StructuredOutputs::Schema#to_hash is a {name:, description:, schema:}
+    # envelope, which Chat#with_schema unwraps (strict included)
+    def schema_payload(schema)
+      schema.respond_to?(:to_hash) ? schema.to_hash : schema
     end
 
     # The paused conversation, tool calls and results included, as
@@ -208,19 +234,27 @@ module Agentic
       }
     end
 
-    def json_schema(response_format)
-      return nil unless response_format.is_a?(Hash)
-
-      format = response_format.transform_keys(&:to_sym)
-      (format[:type].to_s == "json_schema") ? format[:json_schema] : nil
-    end
-
-    # ruby-openai's stream proc receives (chunk_hash, bytesize)
-    def forward_chunk(chunk, stream)
+    def forward_chunk(chunk, on_text)
       content = chunk.respond_to?(:content) ? chunk.content : nil
       return if content.nil? || content == ""
 
-      stream.call({"choices" => [{"delta" => {"content" => content}}]}, nil)
+      on_text.call(content)
+    end
+
+    # Usage for the whole turn. A turn that ran tools made one provider
+    # request per round, and the final message's tokens cover only the last
+    # one; Chat#tokens sums every request the chat made. Falls back to the
+    # message when the chat recorded no counts, so unknown stays nil.
+    def turn(chat, message, denied:)
+      input, output = token_counts(chat.tokens)
+      input, output = token_counts(message.tokens) if input.nil? && output.nil?
+
+      ChatTurn.new(message: message, tool_results: tool_results(chat),
+        input_tokens: input, output_tokens: output, denied: denied)
+    end
+
+    def token_counts(tokens)
+      tokens ? [tokens.input, tokens.output] : [nil, nil]
     end
 
     # What each tool returned, in order. The final reply may only
@@ -229,49 +263,6 @@ module Agentic
       return [] if @tools.empty?
 
       chat.messages.select(&:tool_result?).map { |m| m.content.to_s }
-    end
-
-    # Usage for the whole turn. A turn that ran tools made one provider
-    # request per round, and the final message's tokens cover only the last
-    # one; Chat#tokens sums every request the chat made. Falls back to the
-    # message when the chat recorded no counts, so unknown stays nil.
-    def chat_usage(chat, message)
-      usage(chat.tokens) || usage(message.tokens)
-    end
-
-    def to_openai_response(message, tool_results, usage:, denied: false)
-      response = {
-        "model" => message.model,
-        "choices" => [{
-          "index" => 0,
-          "message" => {"role" => "assistant", "content" => serialize(message.content)},
-          "finish_reason" => message.finish_reason&.to_s
-        }],
-        "usage" => usage
-      }
-      response["tool_results"] = tool_results if tool_results.any?
-      response["tool_denied"] = true if denied
-      response
-    end
-
-    # ruby_llm 2.2.3 keeps Message#content a String (structured data lives on
-    # #parsed); guard anyway, since LlmClient JSON-parses the content itself.
-    def serialize(content)
-      (content.is_a?(Hash) || content.is_a?(Array)) ? JSON.generate(content) : content
-    end
-
-    def usage(tokens)
-      return nil unless tokens
-
-      input = tokens.input
-      output = tokens.output
-      return nil if input.nil? && output.nil?
-
-      {
-        "prompt_tokens" => input,
-        "completion_tokens" => output,
-        "total_tokens" => input.to_i + output.to_i
-      }.compact
     end
   end
 end

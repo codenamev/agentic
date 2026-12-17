@@ -34,14 +34,14 @@ RSpec.describe Agentic::Tools do
       ENV["AGENTIC_TOOLS"] = old
     end
 
-    it "reads AGENTIC_TOOLS and hands the tools to the adapter" do
+    it "reads AGENTIC_TOOLS and hands the tools to RubyLlmChat" do
       ENV["AGENTIC_TOOLS"] = "approval_demo"
       config = Agentic::LegacyConfiguration.new
       config.access_token = "test"
       expect(config.tools).to eq([Agentic::Tools::ApprovalDemo])
 
-      adapter = Agentic::RubyLlmAdapter.from_configuration(config)
-      expect(adapter.instance_variable_get(:@tools)).to eq([Agentic::Tools::ApprovalDemo])
+      runner = Agentic::RubyLlmChat.from_configuration(config)
+      expect(runner.instance_variable_get(:@tools)).to eq([Agentic::Tools::ApprovalDemo])
     end
 
     it "defaults to no tools" do

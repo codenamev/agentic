@@ -2,135 +2,129 @@
 
 require "spec_helper"
 
-RSpec.describe Agentic::LlmClient, :vcr do
-  let(:config) { double("LlmConfig") }
+RSpec.describe Agentic::LlmClient do
+  let(:config) { Agentic::LlmConfig.new(model: "gpt-4", temperature: 0.7) }
   let(:access_token) { "test-token" }
   let(:messages) { [{role: "user", content: "Test message"}] }
-  let(:api_parameters) { {model: "gpt-4", messages: messages, temperature: 0.7} }
+
+  before(:all) { require "ruby_llm" }
 
   before do
     allow(Agentic.configuration).to receive(:access_token).and_return(access_token)
-    allow(Agentic.configuration).to receive(:llm_backend).and_return(:openai) # deprecated alias, still resolves to RubyLlmAdapter
     allow(Agentic.configuration).to receive(:api_base_url).and_return(nil)
-    allow(config).to receive(:to_api_parameters).and_return(api_parameters)
     allow(Agentic.logger).to receive(:error)
     allow(Agentic.logger).to receive(:warn)
     # Exercise retry logic without real backoff waits
     allow_any_instance_of(Agentic::RetryHandler).to receive(:sleep)
   end
 
+  # A turn as RubyLlmChat returns it, around a real RubyLLM::Message
+  def turn(content, raw: nil, tool_results: [], denied: false, input: 10, output: 5, model: "gpt-4")
+    message = RubyLLM::Message.new(role: :assistant, content: content, model: model, raw: raw,
+      input_tokens: input, output_tokens: output)
+    Agentic::ChatTurn.new(message: message, tool_results: tool_results, input_tokens: input,
+      output_tokens: output, denied: denied)
+  end
+
   describe ".new" do
-    it "routes the deprecated :openai backend through RubyLlmAdapter" do
+    it "runs turns through RubyLlmChat on a private RubyLLM context" do
       client = described_class.new(config)
 
-      expect(client.client).to be_a(Agentic::RubyLlmAdapter)
-      expect(client.client.instance_variable_get(:@context).config.openai_api_key).to eq(access_token)
+      expect(client.transport).to be_a(Agentic::RubyLlmChat)
+      expect(client.transport.context.config.openai_api_key).to eq(access_token)
+      expect(RubyLLM.config.openai_api_key).not_to eq(access_token)
+      expect(client.transport.instance_variable_get(:@custom_openai_base)).to be(false)
     end
 
-    context "with custom API base URL on the :openai backend" do
-      before do
-        allow(Agentic.configuration).to receive(:api_base_url).and_return("http://localhost:11434")
-      end
+    it "points the context at a custom base URL and treats it as OpenAI-compatible" do
+      allow(Agentic.configuration).to receive(:api_base_url).and_return("http://localhost:11434/v1")
 
-      it "points the RubyLLM context at the base URL" do
-        adapter = described_class.new(config).client
+      transport = described_class.new(config).transport
 
-        expect(adapter.instance_variable_get(:@context).config.openai_api_base).to eq("http://localhost:11434")
-        expect(adapter.instance_variable_get(:@assume_model_exists)).to be(true)
-      end
+      expect(transport.context.config.openai_api_base).to eq("http://localhost:11434/v1")
+      expect(transport.instance_variable_get(:@custom_openai_base)).to be(true)
     end
 
-    context "with llm_backend :ruby_llm" do
-      before do
-        require "ruby_llm"
-        allow(Agentic.configuration).to receive(:llm_backend).and_return(:ruby_llm)
-      end
+    it "fails fast when no provider has credentials" do
+      allow(Agentic.configuration).to receive(:access_token).and_return(nil)
+      allow(Agentic.configuration).to receive(:configured_providers).and_return([])
 
-      it "uses a RubyLlmAdapter on a private context instead of ruby-openai" do
-        client = described_class.new(config)
+      expect { described_class.new(config) }.to raise_error(Agentic::Errors::ConfigurationError)
+    end
 
-        expect(client.client).to be_a(Agentic::RubyLlmAdapter)
-        context = client.client.instance_variable_get(:@context)
-        expect(context.config.openai_api_key).to eq(access_token)
-        expect(RubyLLM.config.openai_api_key).not_to eq(access_token)
-        expect(client.client.instance_variable_get(:@assume_model_exists)).to be(false)
-      end
+    it "sends complete() through a real RubyLLM chat and keeps the LlmResponse contract" do
+      chat = double("RubyLLM::Chat")
+      allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
+      allow(chat).to receive(:with_temperature).and_return(chat)
+      allow(chat).to receive(:add_message)
+      allow(chat).to receive(:tokens).and_return(nil)
+      allow(chat).to receive(:complete).and_return(RubyLLM::Message.new(role: :assistant, content: "hi back", model: "gpt-4"))
 
-      it "points the context at a custom base URL and skips the model registry" do
-        allow(Agentic.configuration).to receive(:api_base_url).and_return("http://localhost:11434/v1")
+      response = described_class.new(config).complete(messages)
 
-        adapter = described_class.new(config).client
+      expect(response).to be_successful
+      expect(response.content).to eq("hi back")
+      expect(response.stats.model).to eq("gpt-4")
+    end
 
-        expect(adapter.instance_variable_get(:@context).config.openai_api_base).to eq("http://localhost:11434/v1")
-        expect(adapter.instance_variable_get(:@assume_model_exists)).to be(true)
-      end
+    it "keeps RubyLLM's typed error instead of rewrapping it as a generic LlmError" do
+      chat = double("RubyLLM::Chat")
+      allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
+      allow(chat).to receive(:with_temperature).and_return(chat)
+      allow(chat).to receive(:add_message)
+      allow(chat).to receive(:complete).and_raise(RubyLLM::UnauthorizedError.new("Invalid API key"))
 
-      it "sends complete() through RubyLLM and keeps the LlmResponse contract" do
-        chat = double("RubyLLM::Chat")
-        allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
-        allow(chat).to receive(:with_temperature).and_return(chat)
-        allow(chat).to receive(:add_message)
-        allow(chat).to receive(:tokens).and_return(nil)
-        message = double("RubyLLM::Message", content: "hi back", tokens: nil, model: "gpt-4", finish_reason: :stop)
-        allow(chat).to receive(:complete).and_return(message)
-
-        response = described_class.new(config).complete(messages)
-
-        expect(response).to be_successful
-        expect(response.content).to eq("hi back")
-      end
-
-      it "keeps the adapter's typed error instead of rewrapping it as a generic LlmError" do
-        chat = double("RubyLLM::Chat")
-        allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
-        allow(chat).to receive(:with_temperature).and_return(chat)
-        allow(chat).to receive(:add_message)
-        allow(chat).to receive(:complete).and_raise(RubyLLM::UnauthorizedError.new("Invalid API key"))
-
-        expect {
-          described_class.new(config).complete(messages, fail_on_error: true, use_retries: false)
-        }.to raise_error(Agentic::Errors::LlmAuthenticationError)
-      end
+      expect {
+        described_class.new(config).complete(messages, fail_on_error: true, use_retries: false)
+      }.to raise_error(Agentic::Errors::LlmAuthenticationError)
     end
 
     context "when a tool pauses or resumes the chat (ADR-023 point 7)" do
-      let(:adapter) { double("RubyLlmAdapter") }
-      let(:llm_client) { described_class.new(config).tap { |c| allow(c).to receive(:client).and_return(adapter) } }
+      let(:transport) { double("RubyLlmChat") }
+      let(:llm_client) { described_class.new(config).tap { |c| allow(c).to receive(:transport).and_return(transport) } }
       let(:pause) do
         Agentic::Errors::ToolInputRequiredError.new(
           [{"id" => "q1", "kind" => "approval", "message" => "Run it?"}],
           chat_state: {"messages" => []}
         )
       end
-      let(:ok) { {"choices" => [{"message" => {"content" => "done"}}]} }
 
       it "hands tool_resume to the transport" do
         resume = {"answers" => {"q1" => true}, "chat_state" => {"messages" => []}}
-        expect(adapter).to receive(:chat).with(parameters: kind_of(Hash), tool_resume: resume).and_return(ok)
+        expect(transport).to receive(:run).with(hash_including(tool_resume: resume)).and_return(turn("done"))
 
         expect(llm_client.complete(messages, tool_resume: resume).content).to eq("done")
       end
 
       it "leaves tool_resume off the call when there is none" do
-        expect(adapter).to receive(:chat).with(parameters: kind_of(Hash)).and_return(ok)
+        expect(transport).to receive(:run).with(hash_excluding(:tool_resume, :tools)).and_return(turn("done"))
 
         llm_client.complete(messages)
       end
 
       it "tells the transport when tools are off" do
-        expect(adapter).to receive(:chat).with(parameters: kind_of(Hash), tools: false).and_return(ok)
+        expect(transport).to receive(:run).with(hash_including(tools: false)).and_return(turn("done"))
 
         expect(llm_client.complete(messages, tools: false).content).to eq("done")
       end
 
+      it "carries the turn's tool results and denial onto the response" do
+        allow(transport).to receive(:run).and_return(turn("done", tool_results: ["denied"], denied: true))
+
+        response = llm_client.complete(messages)
+
+        expect(response.tool_results).to eq(["denied"])
+        expect(response).to be_tool_denied
+      end
+
       it "lets the pause through the retry path untouched, with no retry" do
-        expect(adapter).to receive(:chat).once.and_raise(pause)
+        expect(transport).to receive(:run).once.and_raise(pause)
 
         expect { llm_client.complete(messages) }.to raise_error(pause)
       end
 
       it "raises the pause even when fail_on_error is false" do
-        allow(adapter).to receive(:chat).and_raise(pause)
+        allow(transport).to receive(:run).and_raise(pause)
 
         expect { llm_client.complete(messages, use_retries: false) }.to raise_error(Agentic::Errors::ToolInputRequiredError)
       end
@@ -162,24 +156,14 @@ RSpec.describe Agentic::LlmClient, :vcr do
   end
 
   describe "#complete" do
-    let(:openai_client) { instance_double(Agentic::RubyLlmAdapter) }
-    let(:success_response) do
-      {
-        "choices" => [
-          {
-            "message" => {
-              "content" => "Test response"
-            }
-          }
-        ]
-      }
-    end
+    let(:openai_client) { instance_double(Agentic::RubyLlmChat) }
+    let(:success_response) { turn("Test response") }
 
     subject { described_class.new(config) }
 
     before do
-      allow(Agentic::RubyLlmAdapter).to receive(:from_configuration).and_return(openai_client)
-      allow(openai_client).to receive(:chat).and_return(success_response)
+      allow(Agentic::RubyLlmChat).to receive(:from_configuration).and_return(openai_client)
+      allow(openai_client).to receive(:run).and_return(success_response)
     end
 
     context "with successful response" do
@@ -191,47 +175,34 @@ RSpec.describe Agentic::LlmClient, :vcr do
         expect(result.content).to eq("Test response")
       end
 
-      it "calls the chat client with correct parameters" do
-        expect(openai_client).to receive(:chat).with(parameters: api_parameters)
+      it "runs the turn with the messages and config" do
+        expect(openai_client).to receive(:run).with(messages: messages, config: config, schema: nil)
 
         subject.complete(messages)
       end
 
-      it "stores last response" do
-        subject.complete(messages)
-        expect(subject.last_response).to eq(success_response)
+      it "reports the turn's usage and model" do
+        stats = subject.complete(messages).stats
+
+        expect([stats.prompt_tokens, stats.completion_tokens, stats.total_tokens]).to eq([10, 5, 15])
+        expect(stats.model).to eq("gpt-4")
+      end
+
+      it "keeps the RubyLLM message's hash as raw_response" do
+        expect(subject.complete(messages).raw_response).to include(role: :assistant, content: "Test response")
       end
     end
 
     context "with structured output schema" do
-      let(:schema) { double("Schema") }
-      let(:schema_hash) { {"type" => "object", "properties" => {}} }
-      let(:json_response) do
-        {
-          "choices" => [
-            {
-              "message" => {
-                "content" => '{"result": "success"}'
-              }
-            }
-          ]
-        }
-      end
+      let(:schema) { Agentic::StructuredOutputs::Schema.new("result") { |s| s.string(:result) } }
+      let(:json_response) { turn('{"result": "success"}') }
 
       before do
-        allow(schema).to receive(:to_hash).and_return(schema_hash)
-        allow(openai_client).to receive(:chat).and_return(json_response)
+        allow(openai_client).to receive(:run).and_return(json_response)
       end
 
-      it "adds response format to parameters" do
-        expected_params = api_parameters.merge(
-          response_format: {
-            type: "json_schema",
-            json_schema: schema_hash
-          }
-        )
-
-        expect(openai_client).to receive(:chat).with(parameters: expected_params)
+      it "hands the schema to the transport" do
+        expect(openai_client).to receive(:run).with(messages: messages, config: config, schema: schema)
 
         subject.complete(messages, output_schema: schema)
       end
@@ -244,20 +215,10 @@ RSpec.describe Agentic::LlmClient, :vcr do
       end
 
       context "with invalid JSON" do
-        let(:invalid_json_response) do
-          {
-            "choices" => [
-              {
-                "message" => {
-                  "content" => "invalid json"
-                }
-              }
-            ]
-          }
-        end
+        let(:invalid_json_response) { turn("invalid json") }
 
         before do
-          allow(openai_client).to receive(:chat).and_return(invalid_json_response)
+          allow(openai_client).to receive(:run).and_return(invalid_json_response)
         end
 
         it "handles JSON parse error gracefully" do
@@ -277,20 +238,10 @@ RSpec.describe Agentic::LlmClient, :vcr do
       end
 
       context "with empty content" do
-        let(:empty_response) do
-          {
-            "choices" => [
-              {
-                "message" => {
-                  "content" => nil
-                }
-              }
-            ]
-          }
-        end
+        let(:empty_response) { turn(nil) }
 
         before do
-          allow(openai_client).to receive(:chat).and_return(empty_response)
+          allow(openai_client).to receive(:run).and_return(empty_response)
         end
 
         it "handles empty content error" do
@@ -303,21 +254,14 @@ RSpec.describe Agentic::LlmClient, :vcr do
       end
     end
 
-    context "with LLM refusal" do
+    context "with an OpenAI Chat Completions refusal" do
       let(:refusal_response) do
-        {
-          "choices" => [
-            {
-              "message" => {
-                "refusal" => "I cannot help with that request"
-              }
-            }
-          ]
-        }
+        turn("I cannot help with that request",
+          raw: {"choices" => [{"message" => {"content" => nil, "refusal" => "I cannot help with that request"}}]})
       end
 
       before do
-        allow(openai_client).to receive(:chat).and_return(refusal_response)
+        allow(openai_client).to receive(:run).and_return(refusal_response)
       end
 
       it "handles refusal gracefully" do
@@ -337,14 +281,61 @@ RSpec.describe Agentic::LlmClient, :vcr do
       end
     end
 
-    context "with options override" do
-      let(:override_options) { {temperature: 1.0, max_tokens: 100} }
+    context "with an OpenAI Responses refusal" do
+      before do
+        raw = Struct.new(:body).new({"output" => [{"type" => "message",
+                                                   "content" => [{"type" => "refusal", "refusal" => "Not doing that"}]}]})
+        allow(openai_client).to receive(:run).and_return(turn("Not doing that", raw: raw))
+      end
 
-      it "merges options with config parameters" do
-        expected_params = api_parameters.merge(override_options)
-        expect(openai_client).to receive(:chat).with(parameters: expected_params)
+      it "reads the refusal from the provider's response body" do
+        result = subject.complete(messages)
+
+        expect(result).to be_refused
+        expect(result.refusal_reason).to eq("Not doing that")
+        expect(result.content).to be_nil
+      end
+    end
+
+    context "with options override" do
+      let(:override_options) { {temperature: 1.0, max_tokens: 100, service_tier: "flex"} }
+
+      it "runs the turn on a copy of the config with the overrides" do
+        expect(openai_client).to receive(:run) do |messages:, config:, schema:|
+          expect([config.model, config.temperature, config.max_tokens]).to eq(["gpt-4", 1.0, 100])
+          expect(config.additional_options).to eq(service_tier: "flex")
+          success_response
+        end
 
         subject.complete(messages, options: override_options)
+        expect(config.temperature).to eq(0.7)
+      end
+    end
+
+    context "with a stream callback and a schema" do
+      let(:schema) { Agentic::StructuredOutputs::Schema.new("result") { |s| s.string(:result) } }
+
+      it "forwards each streamed delta, then the complete text" do
+        allow(openai_client).to receive(:run) do |**_request, &block|
+          block.call('{"result": ')
+          block.call('"ok"}')
+          turn('{"result": "ok"}')
+        end
+        events = []
+
+        result = subject.complete(messages, output_schema: schema, stream_callback: ->(event, data) { events << [event, data] })
+
+        expect(result.content).to eq("result" => "ok")
+        expect(events).to eq([[:token_received, '{"result": '], [:token_received, '"ok"}'], [:stream_complete, '{"result": "ok"}']])
+      end
+
+      it "doesn't stream without a schema" do
+        expect(openai_client).to receive(:run) { |**_request, &block|
+          expect(block).to be_nil
+          success_response
+        }
+
+        subject.complete(messages, stream_callback: ->(*) {})
       end
     end
 
@@ -355,7 +346,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
 
       context "when timeout error occurs" do
         before do
-          allow(openai_client).to receive(:chat).and_raise(timeout_error)
+          allow(openai_client).to receive(:run).and_raise(timeout_error)
         end
 
         it "maps to LlmTimeoutError" do
@@ -380,7 +371,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
         end
 
         it "maps to LlmRateLimitError rather than a generic LlmError" do
-          allow(openai_client).to receive(:chat).and_raise(faraday_429)
+          allow(openai_client).to receive(:run).and_raise(faraday_429)
 
           result = subject.complete(messages, use_retries: false)
 
@@ -391,7 +382,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
 
         it "is retried by RetryHandler and succeeds on the next attempt" do
           calls = 0
-          allow(openai_client).to receive(:chat) do
+          allow(openai_client).to receive(:run) do
             calls += 1
             raise faraday_429 if calls == 1
             success_response
@@ -406,7 +397,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
 
       context "when rate limit error occurs" do
         before do
-          allow(openai_client).to receive(:chat).and_raise(rate_limit_error)
+          allow(openai_client).to receive(:run).and_raise(rate_limit_error)
         end
 
         it "maps to LlmRateLimitError" do
@@ -419,7 +410,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
 
       context "when authentication error occurs" do
         before do
-          allow(openai_client).to receive(:chat).and_raise(auth_error)
+          allow(openai_client).to receive(:run).and_raise(auth_error)
         end
 
         it "maps to LlmAuthenticationError" do
@@ -436,7 +427,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
 
       before do
         Agentic::Security::Config.configure(enable_pii_detection: true)
-        allow(openai_client).to receive(:chat).and_raise(leaky_error)
+        allow(openai_client).to receive(:run).and_raise(leaky_error)
       end
 
       after { Agentic::Security::Config.reset! }
@@ -461,7 +452,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
 
       before do
         Agentic::Security::Config.configure(enable_pii_detection: true)
-        allow(openai_client).to receive(:chat).and_raise(leaky_error)
+        allow(openai_client).to receive(:run).and_raise(leaky_error)
       end
 
       after { Agentic::Security::Config.reset! }
@@ -480,7 +471,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
       let(:timeout_error) { Net::ReadTimeout.new("Read timeout") }
 
       before do
-        allow(openai_client).to receive(:chat).and_raise(timeout_error)
+        allow(openai_client).to receive(:run).and_raise(timeout_error)
       end
 
       it "maps to LlmTimeoutError" do
@@ -495,7 +486,7 @@ RSpec.describe Agentic::LlmClient, :vcr do
       let(:unexpected_error) { StandardError.new("Unexpected error") }
 
       before do
-        allow(openai_client).to receive(:chat).and_raise(unexpected_error)
+        allow(openai_client).to receive(:run).and_raise(unexpected_error)
       end
 
       it "maps to generic LlmError" do
@@ -551,100 +542,6 @@ RSpec.describe Agentic::LlmClient, :vcr do
     end
   end
 
-  describe "provider metadata endpoints (plain HTTP, any backend)", vcr: false do
-    include WebMock::API
-
-    subject { described_class.new(config) }
-
-    after { WebMock.reset! }
-
-    [:openai, :ruby_llm].each do |backend|
-      context "with llm_backend #{backend.inspect}" do
-        before { allow(Agentic.configuration).to receive(:llm_backend).and_return(backend) }
-
-        describe "#models" do
-          it "GETs /v1/models with the bearer token and returns data" do
-            stub_request(:get, "https://api.openai.com/v1/models")
-              .with(headers: {"Authorization" => "Bearer test-token"})
-              .to_return(status: 200, body: {data: [{id: "gpt-4"}, {id: "gpt-3.5-turbo"}]}.to_json)
-
-            expect(subject.models).to eq([{"id" => "gpt-4"}, {"id" => "gpt-3.5-turbo"}])
-          end
-
-          it "returns nil on a 500" do
-            stub_request(:get, "https://api.openai.com/v1/models").to_return(status: 500, body: "{}")
-
-            expect(subject.models).to be_nil
-          end
-
-          it "raises a typed server error on a 500 with fail_on_error" do
-            stub_request(:get, "https://api.openai.com/v1/models").to_return(status: 500, body: "{}")
-
-            expect { subject.models(fail_on_error: true) }.to raise_error(Agentic::Errors::LlmServerError)
-          end
-
-          it "raises a typed auth error on a 401 with fail_on_error" do
-            stub_request(:get, "https://api.openai.com/v1/models").to_return(status: 401, body: "{}")
-
-            expect { subject.models(fail_on_error: true) }.to raise_error(Agentic::Errors::LlmAuthenticationError)
-          end
-        end
-
-        describe "#query_generation_stats" do
-          let(:stats) { {"data" => {"id" => "gen_123", "total_cost" => 0.001}} }
-
-          it "GETs /generation?id= and returns the parsed body" do
-            stub_request(:get, "https://api.openai.com/v1/generation")
-              .with(query: {id: "gen_123"})
-              .to_return(status: 200, body: stats.to_json)
-
-            expect(subject.query_generation_stats("gen_123")).to eq(stats)
-          end
-
-          it "returns nil on a 404" do
-            stub_request(:get, "https://api.openai.com/v1/generation").with(query: {id: "nope"}).to_return(status: 404, body: "{}")
-
-            expect(subject.query_generation_stats("nope")).to be_nil
-          end
-
-          it "raises a typed invalid-request error on a 404 with fail_on_error" do
-            stub_request(:get, "https://api.openai.com/v1/generation").with(query: {id: "nope"}).to_return(status: 404, body: "{}")
-
-            expect { subject.query_generation_stats("nope", fail_on_error: true) }
-              .to raise_error(Agentic::Errors::LlmInvalidRequestError)
-          end
-        end
-      end
-    end
-
-    describe "base URL handling" do
-      before { allow(Agentic.configuration).to receive(:llm_backend).and_return(:ruby_llm) }
-
-      {
-        "https://openrouter.ai/api/v1" => "https://openrouter.ai/api/v1/models",
-        "https://openrouter.ai/api/v1/" => "https://openrouter.ai/api/v1/models",
-        "http://localhost:11434" => "http://localhost:11434/v1/models"
-      }.each do |base, expected|
-        it "resolves #{base} to #{expected}" do
-          allow(Agentic.configuration).to receive(:api_base_url).and_return(base)
-          stub_request(:get, expected).to_return(status: 200, body: {data: []}.to_json)
-
-          expect(subject.models).to eq([])
-        end
-      end
-
-      it "sends no Authorization header when there is no token" do
-        allow(Agentic.configuration).to receive(:api_base_url).and_return("http://localhost:11434/v1")
-        allow(Agentic.configuration).to receive(:access_token).and_return(nil)
-        stub_request(:get, "http://localhost:11434/v1/models")
-          .with { |req| !req.headers.key?("Authorization") }
-          .to_return(status: 200, body: {data: []}.to_json)
-
-        expect(subject.models).to eq([])
-      end
-    end
-  end
-
   describe "private methods" do
     subject { described_class.new(config) }
 
@@ -665,55 +562,6 @@ RSpec.describe Agentic::LlmClient, :vcr do
         expect(result[1]).to end_with("...")
         expect(result[1].length).to be <= 115  # role + ": " + 100 chars + "..."
         expect(result[2]).to eq("system: [no content]")
-      end
-    end
-
-    describe "#map_http_error" do
-      context "with Faraday errors" do
-        def faraday_error(klass, status, headers: {}, body: nil)
-          klass.new(nil, {status: status, headers: headers, body: body})
-        end
-
-        it "maps 429 to LlmRateLimitError with retry-after" do
-          error = faraday_error(Faraday::TooManyRequestsError, 429, headers: {"retry-after" => "7"}, body: "slow down")
-          mapped = subject.send(:map_http_error, error)
-          expect(mapped).to be_a(Agentic::Errors::LlmRateLimitError)
-          expect(mapped.retry_after).to eq(7)
-        end
-
-        it "maps 401 and 403 to LlmAuthenticationError" do
-          expect(subject.send(:map_http_error, faraday_error(Faraday::UnauthorizedError, 401)))
-            .to be_a(Agentic::Errors::LlmAuthenticationError)
-          expect(subject.send(:map_http_error, faraday_error(Faraday::ForbiddenError, 403)))
-            .to be_a(Agentic::Errors::LlmAuthenticationError)
-        end
-
-        it "maps 400, 404 and 422 to LlmInvalidRequestError" do
-          [[Faraday::BadRequestError, 400], [Faraday::ResourceNotFound, 404], [Faraday::UnprocessableEntityError, 422]].each do |klass, status|
-            expect(subject.send(:map_http_error, faraday_error(klass, status)))
-              .to be_a(Agentic::Errors::LlmInvalidRequestError)
-          end
-        end
-
-        it "maps 5xx to LlmServerError" do
-          mapped = subject.send(:map_http_error, faraday_error(Faraday::ServerError, 503, body: "upstream down"))
-          expect(mapped).to be_a(Agentic::Errors::LlmServerError)
-        end
-
-        it "maps a Faraday::Error with no HTTP status to LlmNetworkError" do
-          mapped = subject.send(:map_http_error, Faraday::Error.new("socket reset"))
-          expect(mapped).to be_a(Agentic::Errors::LlmNetworkError)
-        end
-
-        it "still maps Faraday::TimeoutError to LlmTimeoutError" do
-          mapped = subject.send(:map_http_error, Faraday::TimeoutError.new("execution expired"))
-          expect(mapped).to be_a(Agentic::Errors::LlmTimeoutError)
-        end
-
-        it "maps Faraday::ConnectionFailed to LlmNetworkError" do
-          mapped = subject.send(:map_http_error, Faraday::ConnectionFailed.new("connection refused"))
-          expect(mapped).to be_a(Agentic::Errors::LlmNetworkError)
-        end
       end
     end
 

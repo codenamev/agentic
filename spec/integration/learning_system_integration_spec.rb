@@ -444,7 +444,7 @@ RSpec.describe "Learning System Integration" do
     end
 
     it "records no token metrics when the provider reported no usage" do
-      allow(agent).to receive(:last_stats).and_return(Agentic::GenerationStats.from_response({"id" => "gen-2", "choices" => []}))
+      allow(agent).to receive(:last_stats).and_return(Agentic::GenerationStats.new(id: "gen-2", prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, usage_reported: false))
       run_task_with_id("unmetered-1")
 
       record = history_store.get_history(agent_type: "CostedAgent").first

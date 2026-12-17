@@ -3,22 +3,29 @@
 require "spec_helper"
 require "stringio"
 
-RSpec.describe "CLI plan command integration", :vcr do
+RSpec.describe "CLI plan command integration" do
   let(:output) { StringIO.new }
 
   # The cassette was recorded against /v1/chat/completions by ruby-openai;
   # RubyLLM's OpenAI provider calls /v1/responses, so HTTP replay can't
-  # match. Feed the recorded completion bodies through the adapter instead:
-  # the CLI, planner and LlmClient still run end to end on real model output.
+  # match. Feed the recorded completions through RubyLlmChat as chat turns
+  # instead: the CLI, planner and LlmClient still run end to end on real
+  # model output.
   before do
     cassette = YAML.safe_load_file(
       File.expand_path("../vcr_cassettes/plan_ruby_coding_agent.yml", __dir__),
       permitted_classes: [Symbol], aliases: true
     )
     # ruby-openai recorded each step twice (stream attempt, then the
-    # non-streaming fallback); the adapter answers in one call, so dedupe.
+    # non-streaming fallback); RubyLLM answers in one call, so dedupe.
     bodies = cassette.fetch("http_interactions").map { |i| JSON.parse(i.dig("response", "body", "string")) }.uniq
-    allow_any_instance_of(Agentic::RubyLlmAdapter).to receive(:chat) { bodies.shift || raise("cassette exhausted") }
+    turns = bodies.map do |body|
+      usage = body["usage"] || {}
+      message = RubyLLM::Message.new(role: :assistant, content: body.dig("choices", 0, "message", "content"),
+        model: body["model"], raw: body)
+      Agentic::ChatTurn.new(message: message, input_tokens: usage["prompt_tokens"], output_tokens: usage["completion_tokens"])
+    end
+    allow_any_instance_of(Agentic::RubyLlmChat).to receive(:run) { turns.shift || raise("cassette exhausted") }
   end
 
   # Capture stdout for testing CLI output

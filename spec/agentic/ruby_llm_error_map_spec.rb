@@ -84,6 +84,47 @@ RSpec.describe Agentic::RubyLlmErrorMap do
     expect(network.retryable?).to be(true)
   end
 
+  describe "Faraday HTTP errors RubyLLM lets through" do
+    require "faraday"
+
+    def faraday_error(klass, status, headers: {}, body: nil)
+      klass.new(nil, {status: status, headers: headers, body: body})
+    end
+
+    it "maps 429 to LlmRateLimitError with retry-after" do
+      mapped = described_class.translate(faraday_error(Faraday::TooManyRequestsError, 429, headers: {"retry-after" => "7"}, body: "slow down"))
+
+      expect(mapped).to be_a(Agentic::Errors::LlmRateLimitError)
+      expect(mapped.retry_after).to eq(7)
+    end
+
+    it "maps 401 and 403 to LlmAuthenticationError" do
+      expect(described_class.translate(faraday_error(Faraday::UnauthorizedError, 401))).to be_a(Agentic::Errors::LlmAuthenticationError)
+      expect(described_class.translate(faraday_error(Faraday::ForbiddenError, 403))).to be_a(Agentic::Errors::LlmAuthenticationError)
+    end
+
+    it "maps 400, 404 and 422 to LlmInvalidRequestError" do
+      [[Faraday::BadRequestError, 400], [Faraday::ResourceNotFound, 404], [Faraday::UnprocessableEntityError, 422]].each do |klass, status|
+        expect(described_class.translate(faraday_error(klass, status))).to be_a(Agentic::Errors::LlmInvalidRequestError)
+      end
+    end
+
+    it "maps 5xx to LlmServerError and keeps a Hash body" do
+      mapped = described_class.translate(faraday_error(Faraday::ServerError, 503, body: {"error" => "down"}))
+
+      expect(mapped).to be_a(Agentic::Errors::LlmServerError)
+      expect(mapped.response).to eq({"error" => "down"})
+    end
+
+    it "maps a Faraday::Error with no HTTP status to LlmNetworkError" do
+      expect(described_class.translate(Faraday::Error.new("socket reset"))).to be_a(Agentic::Errors::LlmNetworkError)
+    end
+
+    it "still maps the real Faraday::TimeoutError (a ServerError subclass) to LlmTimeoutError" do
+      expect(described_class.translate(Faraday::TimeoutError.new("execution expired"))).to be_a(Agentic::Errors::LlmTimeoutError)
+    end
+  end
+
   it "passes agentic errors through untouched" do
     original = Agentic::Errors::LlmServerError.new("already typed")
 

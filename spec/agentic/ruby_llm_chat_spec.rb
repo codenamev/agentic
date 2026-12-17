@@ -2,9 +2,9 @@
 
 require "spec_helper"
 
-RSpec.describe Agentic::RubyLlmAdapter do
+RSpec.describe Agentic::RubyLlmChat do
   # Records every setter call so specs can assert the translation without
-  # loading ruby_llm or touching the network.
+  # touching the network.
   let(:fake_chat_class) do
     Class.new do
       attr_reader :calls, :reply, :chunks
@@ -37,103 +37,138 @@ RSpec.describe Agentic::RubyLlmAdapter do
   end
   let(:chat) { fake_chat_class.new(reply) }
   let(:context) { double("RubyLLM::Context", chat: chat) }
-  let(:adapter) { described_class.new(context: context, provider: :openai, assume_model_exists: true) }
+  let(:runner) { described_class.new(context: context) }
+  let(:config) { Agentic::LlmConfig.new(model: "gpt-4o-mini", temperature: 0.2, max_tokens: 50) }
+  let(:messages) { [{role: "system", content: "be terse"}, {"role" => "user", "content" => "hello"}] }
 
-  let(:parameters) do
-    {
-      model: "gpt-4o-mini",
-      messages: [{role: "system", content: "be terse"}, {"role" => "user", "content" => "hello"}],
-      temperature: 0.2,
-      top_p: nil,
-      max_tokens: 50
-    }
+  def run(**overrides, &block)
+    runner.run(messages: messages, config: config, **overrides, &block)
   end
 
-  it "builds the chat with model, provider, and registry bypass" do
-    adapter.chat(parameters: parameters)
+  describe "choosing the model and provider" do
+    it "leaves the provider to RubyLLM's registry when the config names none" do
+      run
 
-    expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: :openai, assume_model_exists: true)
+      expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: nil, assume_model_exists: false)
+    end
+
+    it "uses the config's provider" do
+      config.model = "claude-sonnet-4-5"
+      config.provider = :anthropic
+
+      run
+
+      expect(context).to have_received(:chat).with(model: "claude-sonnet-4-5", provider: :anthropic, assume_model_exists: false)
+    end
+
+    it "means :openai and skips the registry behind a custom OpenAI base URL" do
+      described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: config)
+
+      expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: :openai, assume_model_exists: true)
+    end
+
+    it "keeps an explicit non-OpenAI provider in the registry behind a custom OpenAI base URL" do
+      config.provider = :anthropic
+
+      described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: config)
+
+      expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: :anthropic, assume_model_exists: false)
+    end
+
+    it "skips the registry for local providers such as Ollama" do
+      require "ruby_llm"
+      config.model = "llama3.2"
+      config.provider = :ollama
+
+      run
+
+      expect(context).to have_received(:chat).with(model: "llama3.2", provider: :ollama, assume_model_exists: true)
+    end
   end
 
   it "adds every message in order, with symbol roles" do
-    adapter.chat(parameters: parameters)
+    run
 
     added = chat.calls.filter_map { |name, arg| arg if name == :add_message }
     expect(added).to eq([{role: :system, content: "be terse"}, {role: :user, content: "hello"}])
   end
 
-  it "maps temperature and max_tokens onto RubyLLM setters and drops nil extras" do
-    adapter.chat(parameters: parameters)
+  it "maps temperature and max_tokens onto RubyLLM setters and sends no unset penalties" do
+    run
 
     expect(chat.calls).to include([:with_temperature, 0.2], [:with_max_output_tokens, 50])
     expect(chat.calls.map(&:first)).not_to include(:with_provider_options)
   end
 
-  it "passes unmapped parameters through provider options" do
-    adapter.chat(parameters: parameters.merge(top_p: 0.9, presence_penalty: 0.1))
+  it "leaves temperature to the model when the config's is nil" do
+    config.temperature = nil
 
-    expect(chat.calls).to include([:with_provider_options, {top_p: 0.9, presence_penalty: 0.1}])
+    run
+
+    expect(chat.calls.map(&:first)).not_to include(:with_temperature)
   end
 
-  it "hands a json_schema response_format to with_schema" do
-    schema = {name: "answer", schema: {type: "object", properties: {}}}
-    adapter.chat(parameters: parameters.merge(response_format: {type: "json_schema", json_schema: schema}))
+  it "passes penalties, top_p and additional options through provider options when set" do
+    config.top_p = 0.9
+    config.presence_penalty = 0.1
+    config.additional_options = {service_tier: "flex"}
 
-    expect(chat.calls).to include([:with_schema, schema])
+    run
+
+    expect(chat.calls).to include([:with_provider_options, {top_p: 0.9, presence_penalty: 0.1, service_tier: "flex"}])
   end
 
-  it "returns an OpenAI-shaped response LlmClient already reads" do
-    response = adapter.chat(parameters: parameters)
+  it "hands a schema's envelope to with_schema" do
+    schema = Agentic::StructuredOutputs::Schema.new("answer") { |s| s.string(:text) }
 
-    expect(response.dig("choices", 0, "message", "content")).to eq("hi there")
-    expect(response.dig("choices", 0, "message", "refusal")).to be_nil
-    expect(response.dig("choices", 0, "finish_reason")).to eq("stop")
-    expect(response["model"]).to eq("gpt-4o-mini")
-    expect(response["usage"]).to eq("prompt_tokens" => 12, "completion_tokens" => 5, "total_tokens" => 17)
+    run(schema: schema)
+
+    expect(chat.calls).to include([:with_schema, schema.to_hash])
   end
 
-  it "reports usage summed over every request the chat made, not just the last" do
-    chat.tokens = Struct.new(:input, :output).new(40, 9)
+  describe "the returned turn" do
+    it "carries the message, model and the chat's usage" do
+      turn = run
 
-    response = adapter.chat(parameters: parameters)
+      expect(turn).to be_a(Agentic::ChatTurn)
+      expect(turn.content).to eq("hi there")
+      expect(turn.model).to eq("gpt-4o-mini")
+      expect([turn.input_tokens, turn.output_tokens]).to eq([12, 5])
+      expect(turn.tool_results).to eq([])
+      expect(turn).not_to be_denied
+    end
 
-    expect(response["usage"]).to eq("prompt_tokens" => 40, "completion_tokens" => 9, "total_tokens" => 49)
+    it "reports usage summed over every request the chat made, not just the last" do
+      chat.tokens = Struct.new(:input, :output).new(40, 9)
+
+      expect(run.then { |t| [t.input_tokens, t.output_tokens] }).to eq([40, 9])
+    end
+
+    it "falls back to the message's usage when the chat recorded none" do
+      chat.tokens = Struct.new(:input, :output).new(nil, nil)
+
+      expect(run.then { |t| [t.input_tokens, t.output_tokens] }).to eq([12, 5])
+    end
+
+    it "leaves usage unknown when neither the chat nor the message knows it" do
+      reply.tokens = nil
+
+      turn = run
+
+      expect(turn).not_to be_usage_reported
+      expect(turn.stats).not_to be_usage_reported
+    end
   end
 
-  it "falls back to the message's usage when the chat recorded none" do
-    chat.tokens = Struct.new(:input, :output).new(nil, nil)
-
-    response = adapter.chat(parameters: parameters)
-
-    expect(response["usage"]).to eq("prompt_tokens" => 12, "completion_tokens" => 5, "total_tokens" => 17)
-  end
-
-  it "leaves usage nil when neither the chat nor the message knows it" do
-    reply.tokens = nil
-
-    response = adapter.chat(parameters: parameters)
-
-    expect(response["usage"]).to be_nil
-  end
-
-  it "re-serializes parsed structured content to a JSON string" do
-    reply.content = {"answer" => 42}
-
-    response = adapter.chat(parameters: parameters)
-
-    expect(JSON.parse(response.dig("choices", 0, "message", "content"))).to eq("answer" => 42)
-  end
-
-  it "forwards streamed chunks in ruby-openai's delta shape, skipping empty ones" do
+  it "streams each non-empty content delta to the block" do
     chunk = Struct.new(:content)
-    streaming_chat = fake_chat_class.new(reply, [chunk.new("hi "), chunk.new(nil), chunk.new("there")])
+    streaming_chat = fake_chat_class.new(reply, [chunk.new("hi "), chunk.new(nil), chunk.new(""), chunk.new("there")])
     allow(context).to receive(:chat).and_return(streaming_chat)
     seen = []
 
-    adapter.chat(parameters: parameters.merge(stream: proc { |c, _bytes| seen << c.dig("choices", 0, "delta", "content") }))
+    run { |text| seen << text }
 
     expect(seen).to eq(["hi ", "there"])
-    expect(streaming_chat.calls.map(&:first)).not_to include(:with_provider_options)
   end
 
   context "when RubyLLM raises" do
@@ -145,14 +180,35 @@ RSpec.describe Agentic::RubyLlmAdapter do
     it "raises the typed agentic error" do
       chat.error = RubyLLM::UnauthorizedError.new("bad key")
 
-      expect { adapter.chat(parameters: parameters) }
-        .to raise_error(Agentic::Errors::LlmAuthenticationError, /bad key/)
+      expect { run }.to raise_error(Agentic::Errors::LlmAuthenticationError, /bad key/)
     end
 
     it "lets unknown exceptions through unchanged" do
       chat.error = ArgumentError.new("nope")
 
-      expect { adapter.chat(parameters: parameters) }.to raise_error(ArgumentError, "nope")
+      expect { run }.to raise_error(ArgumentError, "nope")
+    end
+  end
+
+  describe ".from_configuration" do
+    let(:configuration) do
+      Agentic::LegacyConfiguration.new.tap do |c|
+        c.access_token = "test"
+        c.tools = []
+      end
+    end
+
+    it "builds on the configuration's private RubyLLM context" do
+      built = described_class.from_configuration(configuration)
+
+      expect(built.context.config.openai_api_key).to eq("test")
+      expect(built.instance_variable_get(:@custom_openai_base)).to be(false)
+    end
+
+    it "flags a custom base URL" do
+      configuration.api_base_url = "http://localhost:11434/v1"
+
+      expect(described_class.from_configuration(configuration).instance_variable_get(:@custom_openai_base)).to be(true)
     end
   end
 
@@ -179,10 +235,10 @@ RSpec.describe Agentic::RubyLlmAdapter do
       end
     end
     let(:tool_context) { double("RubyLLM::Context", chat: tool_chat) }
-    let(:tool_adapter) { described_class.new(context: tool_context, tools: [tool]) }
+    let(:tool_runner) { described_class.new(context: tool_context, tools: [tool]) }
 
     it "registers the tools and swaps in a journal-backed tool-call state" do
-      tool_adapter.chat(parameters: parameters)
+      tool_runner.run(messages: messages, config: config)
 
       expect(tool_chat.tools).to eq([tool])
       expect(tool_chat.state).to be_a(Agentic::JournalToolCallState)
@@ -190,15 +246,13 @@ RSpec.describe Agentic::RubyLlmAdapter do
     end
 
     it "returns the reply when nothing waits on a person" do
-      result = tool_adapter.chat(parameters: parameters)
-
-      expect(result.dig("choices", 0, "message", "content")).to eq("hi there")
+      expect(tool_runner.run(messages: messages, config: config).content).to eq("hi there")
     end
 
     it "raises ToolInputRequiredError with the questions and chat_state when the turn pauses" do
       tool_chat.pending = [RubyLLM::Question.asked(0, "Which colour?", choices: %w[red blue])]
 
-      expect { tool_adapter.chat(parameters: parameters) }.to raise_error(Agentic::Errors::ToolInputRequiredError) { |error|
+      expect { tool_runner.run(messages: messages, config: config) }.to raise_error(Agentic::Errors::ToolInputRequiredError) { |error|
         expect(error.questions.first).to include("kind" => "input", "message" => "Which colour?", "choices" => %w[red blue])
         expect(error.chat_state["messages"]).to eq([{"role" => "user", "content" => "paint it"}])
         expect(error.chat_state["tool_call_state"]).to include("version" => 1)
@@ -207,7 +261,7 @@ RSpec.describe Agentic::RubyLlmAdapter do
     end
 
     it "leaves chats without tools alone" do
-      adapter.chat(parameters: parameters)
+      run
 
       expect(chat).not_to respond_to(:with_tools)
     end

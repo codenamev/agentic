@@ -2,9 +2,9 @@
 
 module Agentic
   # Translates RubyLLM (and Faraday transport) exceptions into agentic's typed
-  # LLM errors, so callers that branch on Errors::LlmAuthenticationError,
-  # Errors::LlmRateLimitError, etc. keep working once LlmClient talks to
-  # RubyLLM instead of ruby-openai.
+  # LLM errors, so RetryHandler and callers can branch on
+  # Errors::LlmAuthenticationError, Errors::LlmRateLimitError, etc. whichever
+  # provider answered.
   #
   # Classes are looked up by name at call time so this file loads (and its
   # specs run) whether or not ruby_llm has been required yet.
@@ -30,8 +30,20 @@ module Agentic
       ["RubyLLM::ConfigurationError", :authentication],
       ["Faraday::TimeoutError", :timeout],
       ["Faraday::ConnectionFailed", :network],
-      ["RubyLLM::Error", :server]
+      ["RubyLLM::Error", :server],
+      # Any other Faraday error RubyLLM lets through: typed by HTTP status
+      ["Faraday::Error", :http]
     ].freeze
+
+    # HTTP status to error kind, for Faraday errors that carry a response
+    HTTP_STATUS_KINDS = {
+      429 => :rate_limit,
+      401 => :authentication,
+      403 => :authentication,
+      400 => :invalid_request,
+      404 => :invalid_request,
+      422 => :invalid_request
+    }.freeze
 
     module_function
 
@@ -57,7 +69,18 @@ module Agentic
       nil
     end
 
+    # @param error [Exception]
+    # @return [Symbol] the kind for an HTTP error's status; :network without one
+    def http_kind(error)
+      status = error.respond_to?(:response_status) ? error.response_status : nil
+      return :network unless status
+      return :server if (500..599).cover?(status)
+
+      HTTP_STATUS_KINDS.fetch(status, :network)
+    end
+
     def build(kind, error)
+      kind = http_kind(error) if kind == :http
       message = error.message.to_s
       context = {source: error.class.name}
       response = response_body(error)
@@ -88,18 +111,31 @@ module Agentic
       nil
     end
 
+    # RubyLLM errors carry a Faraday::Response; Faraday's own errors carry a
+    # Hash with :status, :headers and :body
     def response_body(error)
       return nil unless error.respond_to?(:response) && error.response
 
-      body = error.response.respond_to?(:body) ? error.response.body : nil
+      response = error.response
+      body = if response.is_a?(Hash)
+        response[:body] || response["body"]
+      elsif response.respond_to?(:body)
+        response.body
+      end
       body.is_a?(Hash) ? body : nil
     end
 
     def retry_after(error)
-      return nil unless error.respond_to?(:response) && error.response.respond_to?(:headers)
+      headers = response_headers(error)
+      value = headers&.[]("retry-after")
+      Integer(value.to_s, exception: false) if value
+    end
 
-      value = error.response.headers&.[]("retry-after")
-      Integer(value, exception: false) if value
+    def response_headers(error)
+      return error.response_headers if error.respond_to?(:response_headers)
+      return nil unless error.respond_to?(:response)
+
+      error.response.headers if error.response.respond_to?(:headers)
     end
   end
 end

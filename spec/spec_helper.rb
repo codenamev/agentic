@@ -20,6 +20,11 @@ end
 
 require "agentic"
 
+# Agentic requires RubyLLM lazily; load it up front so specs that stub_const
+# RubyLLM::* replace single classes instead of creating (and later removing)
+# the whole RubyLLM namespace
+require "ruby_llm"
+
 require "vcr"
 
 # Give the test environment a credential so fail-fast configuration
