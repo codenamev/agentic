@@ -397,5 +397,17 @@ module Agentic
         false
       end
     end
+
+    # Raised when a task's chat used up its tool rounds (RubyLLM's
+    # ToolRoundLimitError, see LegacyConfiguration#tool_rounds). Every tool
+    # call that ran has its result, but the model never gave a final reply.
+    class ToolRoundLimitError < LlmError
+      # A retry would replay the rounds that were already paid for and hit
+      # the same limit.
+      # @return [Boolean]
+      def retryable?
+        false
+      end
+    end
   end
 end

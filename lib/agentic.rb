@@ -41,6 +41,15 @@ module Agentic
     #   (comma-separated Agentic::Tools::REGISTRY names) sets the default
     attr_accessor :tools
 
+    # @return [Integer, nil] Most tool-asking model responses one task's chat
+    #   may run (default 25, AGENTIC_TOOL_ROUNDS); past it the task fails with
+    #   Errors::ToolRoundLimitError and is not retried. nil removes the limit
+    attr_accessor :tool_rounds
+
+    # @return [Integer, nil] Most tool calls run from one model response
+    #   (default 50, AGENTIC_TOOL_CALLS); nil removes the limit
+    attr_accessor :tool_calls
+
     # @return [Symbol] LLM transport: :ruby_llm (RubyLlmAdapter, the default) or
     #   :openai (deprecated alias that also builds RubyLlmAdapter and warns).
     #   The alias goes away in a later release.
@@ -53,6 +62,8 @@ module Agentic
       @agent_store_path = ENV["AGENTIC_AGENT_STORE_PATH"] || File.join(Dir.home, ".agentic", "agents")
       self.llm_backend = ENV["AGENTIC_LLM_BACKEND"] || :ruby_llm
       @tools = Tools.resolve(ENV["AGENTIC_TOOLS"])
+      @tool_rounds = tool_limit_from_env("AGENTIC_TOOL_ROUNDS", RubyLlmAdapter::DEFAULT_TOOL_ROUNDS)
+      @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmAdapter::DEFAULT_TOOL_CALLS)
     end
 
     # @param value [Symbol, String] one of LLM_BACKENDS
@@ -107,6 +118,21 @@ module Agentic
     end
 
     private
+
+    # @param name [String] environment variable holding the limit
+    # @param default [Integer] limit when the variable is unset or blank
+    # @return [Integer, nil] the limit; nil for "off"
+    # @raise [Errors::ConfigurationError] for anything but a positive integer or "off"
+    def tool_limit_from_env(name, default)
+      value = ENV[name].to_s.strip
+      return default if value.empty?
+      return nil if value.casecmp?("off")
+
+      limit = Integer(value, exception: false)
+      return limit if limit&.positive?
+
+      raise Errors::ConfigurationError, "#{name} must be a positive integer or \"off\", got #{value.inspect}"
+    end
 
     # Resolves token and base URL together, so the rule pairing them lives in
     # one place. AGENTIC_API_TOKEN is provider-neutral and goes wherever the

@@ -12,6 +12,8 @@ module Agentic
     # Ordered: more specific RubyLLM classes first. UnsupportedParameterError
     # subclasses BadRequestError, so it must precede it.
     MAPPING = [
+      # A plain StandardError in ruby_llm 2.2, raised by the tool loop itself
+      ["RubyLLM::ToolRoundLimitError", :tool_round_limit],
       ["RubyLLM::UnauthorizedError", :authentication],
       ["RubyLLM::ForbiddenError", :authentication],
       ["RubyLLM::PaymentRequiredError", :authentication],
@@ -75,6 +77,8 @@ module Agentic
         Errors::LlmTimeoutError.new(message, context: context)
       when :network
         Errors::LlmNetworkError.new(message, network_exception: error, context: context)
+      when :tool_round_limit
+        Errors::ToolRoundLimitError.new(message, context: context)
       end
     end
 
