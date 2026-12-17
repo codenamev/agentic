@@ -55,8 +55,6 @@ Agentic aims to be a domain-agnostic, self-improving framework for AI agent orch
 - **VerificationHub**: Coordinates verification strategies with confidence scoring
 - **StrategyFactory**: Standardized factory for creating verification strategies
 - **VerificationHelpers**: Convenience methods for common verification patterns
-- **CriticFramework**: Provides multi-perspective evaluation
-- **AdaptationEngine**: Implements feedback-driven adjustments
 - **Verification Strategies**:
   - Schema validation with configurable strictness
   - LLM-based evaluation with retry logic
@@ -228,7 +226,7 @@ With verification points at each transition. A task that needs a human pauses in
 3. ✅ Add Observable pattern for task state notification
 4. ✅ Create PlanOrchestrator for task execution with Async
 5. ✅ Implement verification hub and basic verification strategies
-6. ✅ Implement AdaptationEngine for feedback-driven adjustments
+6. ~~Implement AdaptationEngine for feedback-driven adjustments~~: Removed in 0.4 with `CriticFramework` (ADR-024, #71). Neither had a caller; the live feedback seam is `lifecycle_hooks` plus `Learning`
 7. ✅ Implement Extension System components (PluginManager, DomainAdapter, ProtocolHandler)
 8. ✅ Implement Learning System components (ExecutionHistoryStore, PatternRecognizer, StrategyOptimizer)
 9. ✅ Implement metrics collection
@@ -257,7 +255,7 @@ For detailed design documentation on specific architectural decisions, see the @
 - Task Failure Handling
 - Prompt Generation
 - Task Observable Pattern
-- Adaptation Engine
+- Adaptation Engine (removed in 0.4, see ADR-024)
 - Extension System
 - Learning System
 - Streaming Observability
