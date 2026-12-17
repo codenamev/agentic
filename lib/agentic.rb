@@ -31,8 +31,7 @@ module Agentic
   # interactive use; library consumers opt in via Agentic.logger.level=
   self.logger ||= Logger.new($stdout, level: :warn)
 
-  # Runtime configuration object (named to avoid colliding with the
-  # Agentic::Configuration schema module)
+  # Runtime configuration object, returned by Agentic.configuration
   class LegacyConfiguration
     attr_accessor :agent_store_path
     attr_reader :access_token, :api_base_url
@@ -240,10 +239,7 @@ module Agentic
       # Register standard capabilities
       Capabilities.register_standard_capabilities
 
-      # Initialize the security and configuration subsystems. Performance
-      # initializes lazily on first use (Performance.ensure_initialized!)
       initialize_security
-      initialize_configuration
 
       # Assigned last: this ivar doubles as the initialized flag, so it must
       # only become visible once the store and engine are fully built
@@ -262,25 +258,6 @@ module Agentic
     logger&.warn("Failed to initialize security: #{e.message}")
     # Fallback to basic security configuration
     Security::Config.configure(sanitization_level: :basic)
-  end
-
-  # Initialize configuration system
-  def self.initialize_configuration
-    Configuration.initialize!
-    logger&.debug("Configuration system initialized with #{Configuration.list_schemas.size} schemas")
-  rescue => e
-    logger&.warn("Failed to initialize configuration system: #{e.message}")
-  end
-
-  # Initialize performance optimization system
-  #
-  # Not called at boot: Performance builds itself with the environment
-  # preset the first time it is used. Call this to build it eagerly.
-  def self.initialize_performance
-    Performance.ensure_initialized!
-    logger&.debug("Performance system initialized (#{Performance.optimizer.config[:strategy]} strategy)")
-  rescue => e
-    logger&.warn("Failed to initialize performance system: #{e.message}")
   end
 
   # Register a capability with the system

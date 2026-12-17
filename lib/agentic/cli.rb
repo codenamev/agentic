@@ -683,9 +683,6 @@ module Agentic
       end
     end
 
-    desc "portal", "Manage human intervention portal"
-    subcommand "portal", HumanInterventionCommands
-
     private
 
     # Asks the user if they want to adjust the plan

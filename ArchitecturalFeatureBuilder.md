@@ -95,7 +95,7 @@ The Task class exemplifies the architectural approach:
    - Agent execution interface
    - Verification hub integration
    - Metrics collection system
-   - Human intervention portal
+   - Journal-based pause and resume (`task_awaiting_human`, ADR-023)
 
 3. **Separation of Concerns**:
    - Task should focus on state and lifecycle
