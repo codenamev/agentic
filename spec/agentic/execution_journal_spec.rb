@@ -107,6 +107,66 @@ RSpec.describe Agentic::ExecutionJournal do
       expect(described_class.replay(path: path).total_tokens).to be_nil
     end
 
+    it "records the task's cost next to its tokens and replays it" do
+      stats = Agentic::GenerationStats.new(id: "gen-1", prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, cost: 0.00045, cost_complete: true)
+      allow(agent).to receive(:last_stats).and_return(stats)
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      task = Agentic::Task.new(description: "Priced", agent_spec: {"instructions" => "test"}, input: {})
+      orchestrator.add_task(task)
+
+      orchestrator.execute_plan(provider)
+
+      line = File.readlines(path).map { |l| JSON.parse(l) }.find { |e| e["event"] == "task_succeeded" }
+      expect(line).to include("cost" => 0.00045, "cost_complete" => true, "total_tokens" => 150)
+      state = described_class.replay(path: path)
+      expect(state.costs[task.id]).to eq(cost: 0.00045, cost_complete: true)
+      expect(state.total_cost).to eq(0.00045)
+      expect(state.total_cost_complete?).to be(true)
+    end
+
+    it "flags a partially priced cost as a lower bound on replay" do
+      stats = Agentic::GenerationStats.new(id: "gen-1", prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, cost: 0.0001, cost_complete: false)
+      allow(agent).to receive(:last_stats).and_return(stats)
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      orchestrator.add_task(Agentic::Task.new(description: "Half priced", agent_spec: {"instructions" => "test"}, input: {}))
+
+      orchestrator.execute_plan(provider)
+
+      line = File.readlines(path).map { |l| JSON.parse(l) }.find { |e| e["event"] == "task_succeeded" }
+      expect(line).to include("cost" => 0.0001, "cost_complete" => false)
+      state = described_class.replay(path: path)
+      expect(state.total_cost).to eq(0.0001)
+      expect(state.total_cost_complete?).to be(false)
+    end
+
+    it "omits cost when nothing could be priced, and the total is unknown rather than zero" do
+      stats = Agentic::GenerationStats.new(id: "gen-1", prompt_tokens: 10, completion_tokens: 5, total_tokens: 15)
+      allow(agent).to receive(:last_stats).and_return(stats)
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      orchestrator.add_task(Agentic::Task.new(description: "Unpriced", agent_spec: {"instructions" => "test"}, input: {}))
+
+      orchestrator.execute_plan(provider)
+
+      line = File.readlines(path).map { |l| JSON.parse(l) }.find { |e| e["event"] == "task_succeeded" }
+      expect(line.keys).not_to include("cost", "cost_complete")
+      state = described_class.replay(path: path)
+      expect(state.costs).to be_empty
+      expect(state.total_cost).to be_nil
+      expect(state.total_cost_complete?).to be(false)
+    end
+
+    it "treats the total as incomplete when a metered task carried no cost" do
+      File.write(path, [
+        {event: "task_succeeded", task_id: "a", total_tokens: 15, cost: 0.0002, cost_complete: true},
+        {event: "task_succeeded", task_id: "b", total_tokens: 30}
+      ].map { |e| JSON.generate(e) }.join("\n") + "\n")
+
+      state = described_class.replay(path: path)
+
+      expect(state.total_cost).to eq(0.0002)
+      expect(state.total_cost_complete?).to be(false)
+    end
+
     it "records the model that answered on task_succeeded and replays it" do
       stats = Agentic::GenerationStats.new(id: "gen-1", prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, model: "gpt-4o-mini-2024-07-18")
       allow(agent).to receive(:last_stats).and_return(stats)

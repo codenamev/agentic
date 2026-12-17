@@ -25,7 +25,7 @@ module Agentic
     # Replayed journal state: everything a resuming process needs to know
     ReplayedState = Struct.new(
       :plan_id, :status, :completed_task_ids, :failed_task_ids, :outputs, :failures, :events, :descriptions, :durations, :duration_samples, :damage,
-      :tokens, :awaiting_human, :human_answers, :declined, :path, :models
+      :tokens, :awaiting_human, :human_answers, :declined, :path, :models, :costs
     ) do
       # @param task_id [String] A task id from this journal
       # @return [Boolean] True if the task is paused on an unanswered
@@ -48,6 +48,26 @@ module Agentic
       def total_tokens
         totals = tokens.values.map { |t| t[:total_tokens] }.compact
         totals.empty? ? nil : totals.sum
+      end
+
+      # Dollar cost summed over every task_succeeded line that carried one.
+      # nil when no line did - unknown is not zero. Check
+      # {#total_cost_complete?} before treating it as the whole bill.
+      # @return [Float, nil] Total cost across recorded tasks
+      def total_cost
+        totals = costs.values.map { |c| c[:cost] }.compact
+        totals.empty? ? nil : totals.sum
+      end
+
+      # Whether {#total_cost} is the whole bill: every task that reported
+      # token usage also reported a cost, and every cost priced all of its
+      # requests. False means {#total_cost} is a lower bound.
+      # @return [Boolean]
+      def total_cost_complete?
+        return false if costs.empty?
+        return false unless (tokens.keys - costs.keys).empty?
+
+        costs.values.all? { |c| c[:cost_complete] == true }
       end
 
       # Whether any lines were torn, mis-encoded, or shape-broken.
@@ -137,7 +157,7 @@ module Agentic
         end,
         after_task_success: chain(hooks[:after_task_success]) do |task_id:, task:, result:, duration:|
           record(:task_succeeded, task_id: task_id, description: task.description, duration: duration, output: result.output,
-            **token_fields(result), **model_fields(result))
+            **token_fields(result), **cost_fields(result), **model_fields(result))
         end,
         after_task_failure: chain(hooks[:after_task_failure]) do |task_id:, task:, failure:, duration:|
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
@@ -256,7 +276,8 @@ module Agentic
         human_answers: {},
         declined: {},
         path: File.expand_path(path),
-        models: {}
+        models: {},
+        costs: {}
       )
 
       return state unless File.exist?(path)
@@ -300,6 +321,7 @@ module Agentic
           state.outputs[task_id] = entry[:output]
           state.tokens[task_id] = entry.slice(:prompt_tokens, :completion_tokens, :total_tokens) if entry.key?(:total_tokens)
           state.models[task_id] = entry[:model] if entry[:model]
+          state.costs[task_id] = entry.slice(:cost, :cost_complete) if entry.key?(:cost)
           if entry[:description] && entry[:duration]
             state.durations[entry[:description]] = entry[:duration]
             state.duration_samples[entry[:description]] << entry[:duration]
@@ -362,6 +384,19 @@ module Agentic
       return {} unless stats&.usage_reported?
 
       {prompt_tokens: stats.prompt_tokens, completion_tokens: stats.completion_tokens, total_tokens: stats.total_tokens}
+    end
+
+    # Dollar cost fields for a task_succeeded line, next to the tokens.
+    # Absent (not zero) when the result carries no stats or nothing could
+    # be priced, so a replay can tell "unknown" from "free". cost_complete
+    # false marks the cost as a lower bound (some requests went unpriced).
+    # @param result [TaskResult] The task's result
+    # @return [Hash] cost: and cost_complete:, or empty
+    def cost_fields(result)
+      stats = result.respond_to?(:stats) ? result.stats : nil
+      return {} if stats&.cost.nil?
+
+      {cost: stats.cost, cost_complete: stats.cost_complete?}
     end
 
     # The model that answered, for a task_succeeded line. Absent when the
