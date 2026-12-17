@@ -96,7 +96,7 @@ RSpec.describe Agentic::ExecutionJournal do
     end
 
     it "omits token fields when the provider reported no usage" do
-      allow(agent).to receive(:last_stats).and_return(Agentic::GenerationStats.from_response({"id" => "gen-2", "choices" => []}))
+      allow(agent).to receive(:last_stats).and_return(Agentic::GenerationStats.new(id: "gen-2", prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, usage_reported: false))
       orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
       orchestrator.add_task(Agentic::Task.new(description: "Unmetered", agent_spec: {"instructions" => "test"}, input: {}))
 

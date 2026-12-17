@@ -1,6 +1,6 @@
 # Agentic
 
-A Ruby gem, library and CLI, for agents that assemble themselves from small, reusable, composable parts. You seed it with a purpose and constraints; it picks capabilities (and other agents) from a versioned store, composes them, runs, observes what happened, and keeps what worked for next time. Plans, parts, and history stay readable and editable, inside boundaries you set. LLM calls currently go through OpenAI's API.
+A Ruby gem, library and CLI, for agents that assemble themselves from small, reusable, composable parts. You seed it with a purpose and constraints; it picks capabilities (and other agents) from a versioned store, composes them, runs, observes what happened, and keeps what worked for next time. Plans, parts, and history stay readable and editable, inside boundaries you set. LLM calls go through [RubyLLM](https://rubyllm.com), so any provider it supports (OpenAI, Anthropic, Gemini, Ollama, OpenRouter, ...) works.
 
 ## What's New in v0.2.0
 
@@ -94,7 +94,7 @@ To use Agentic in your Ruby code:
 ```ruby
 require 'agentic'
 
-# Configure your OpenAI API key
+# Configure an OpenAI API key (see Configuration for other providers)
 Agentic.configure do |config|
   config.access_token = 'your_openai_api_key'
 end
@@ -762,13 +762,58 @@ learning_system[:history_store].get_history.size # => 1
 
 ## Configuration
 
-### Setting up the OpenAI API Key
+### Choosing a provider
 
-You can configure the OpenAI API key in several ways:
+Agentic sends every LLM call through [RubyLLM](https://rubyllm.com). The
+provider is part of each `LlmConfig`; leave it out and RubyLLM picks it from
+the model name using its model registry:
+
+<!-- doctest: illustrative (constructing a client requires credentials) -->
+```ruby
+claude = Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic)
+gemini = Agentic::LlmConfig.new(model: "gemini-2.5-flash") # provider resolved from the registry
+local  = Agentic::LlmConfig.new(model: "llama3.2", provider: :ollama)
+
+Agentic::TaskPlanner.new("Write a blog post", claude).plan
+```
+
+From the CLI, `agentic plan --model claude-sonnet-4-5 --provider anthropic "..."`.
+
+### Credentials
+
+Provider keys come from RubyLLM's configuration. Agentic's chats run in a
+private copy of it, so whatever you set with `RubyLLM.configure` applies:
+
+```ruby
+RubyLLM.configure do |config|
+  config.anthropic_api_key = ENV["ANTHROPIC_API_KEY"]
+  config.gemini_api_key = ENV["GEMINI_API_KEY"]
+end
+```
+
+To set RubyLLM keys (or any other RubyLLM setting) for agentic only, without
+touching the global configuration, use `ruby_llm`:
+
+```ruby
+Agentic.configure do |config|
+  config.ruby_llm do |ruby_llm|
+    ruby_llm.anthropic_api_key = ENV["ANTHROPIC_API_KEY"]
+    ruby_llm.request_timeout = 180
+  end
+end
+```
+
+`Agentic::LlmClient.new` fails fast with `Agentic::Errors::ConfigurationError`
+when no provider has credentials.
+
+#### OpenAI and OpenAI-compatible endpoints
+
+The OpenAI key can also come from agentic's own settings, which are laid over
+RubyLLM's OpenAI settings:
 
 1. Environment variable:
    ```bash
-   export OPENAI_ACCESS_TOKEN="your_api_key"
+   export OPENAI_ACCESS_TOKEN="your_api_key"   # or AGENTIC_API_TOKEN
    ```
 
 2. In your Ruby code:
@@ -778,8 +823,10 @@ You can configure the OpenAI API key in several ways:
    end
    ```
 
-For another OpenAI-compatible provider (OpenRouter) or a local endpoint, set
-`AGENTIC_API_BASE_URL` and, if the endpoint needs one, `AGENTIC_API_TOKEN`.
+For another OpenAI-compatible host (OpenRouter, a proxy) or a local endpoint,
+set `AGENTIC_API_BASE_URL` and, if the endpoint needs one, `AGENTIC_API_TOKEN`.
+Behind a custom base URL, a config with no `provider:` means `:openai`, and
+model names skip RubyLLM's registry (it won't know local model names).
 `OPENAI_ACCESS_TOKEN` from the environment goes only to OpenAI or
 `OPENAI_BASE_URL`, never to an `AGENTIC_API_BASE_URL` host or to a host you set
 with `config.api_base_url =`, so an OpenAI key in your shell stays with OpenAI.
@@ -797,11 +844,11 @@ You can customize the LLM behavior:
 ```ruby
 config = Agentic::LlmConfig.new(
   model: "gpt-4o-mini",
+  provider: :openai,  # optional; nil lets RubyLLM resolve it from the model
   max_tokens: 500,
   temperature: 0.7,
-  top_p: 1.0,
-  frequency_penalty: 0,
-  presence_penalty: 0
+  top_p: 0.9,         # top_p and the penalties default to nil and are sent
+  presence_penalty: 0 # only when set (Anthropic and others reject them)
 )
 
 # Use in TaskPlanner

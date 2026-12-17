@@ -13,8 +13,8 @@ module Agentic
     class_option :no_color, type: :boolean, desc: "Disable colored output"
     class_option :no_file_logging, type: :boolean, desc: "Disable file logging"
     class_option :log_path, type: :string, desc: "Custom path for observability logs"
-    class_option :backend, type: :string,
-      desc: "LLM transport: openai or ruby_llm (overrides AGENTIC_LLM_BACKEND and llm_backend in .agentic.yml)"
+    class_option :provider, type: :string,
+      desc: "RubyLLM provider for --model (openai, anthropic, gemini, ollama, ...); defaults to the model's provider"
 
     def self.exit_on_failure?
       true
@@ -68,7 +68,6 @@ module Agentic
     option :workspace, type: :string, aliases: "-w",
       desc: "Workspace path for file generation tasks"
     def plan(goal)
-      apply_llm_backend!
       check_api_token!
 
       say UI.colorize("Creating plan for goal: #{goal}", :green) unless options[:quiet]
@@ -76,6 +75,7 @@ module Agentic
       # Configure the LLM
       config = LlmConfig.new
       config.model = options[:model] if options[:model]
+      config.provider = options[:provider] if options[:provider]
 
       # Create and run the task planner with progress tracking
       execution_plan = begin
@@ -156,7 +156,6 @@ module Agentic
     option :workspace, type: :string, aliases: "-w",
       desc: "Workspace path for file generation tasks"
     def execute
-      apply_llm_backend!
       check_api_token!
 
       # Validate resume flags before spending anything on the plan
@@ -896,6 +895,7 @@ module Agentic
       # Configure LLM for agent execution
       llm_config = LlmConfig.new
       llm_config.model = options[:model] if options[:model]
+      llm_config.provider = options[:provider] if options[:provider]
 
       # Setup signal handler for graceful cancellation
       setup_cancellation_handler(orchestrator, observer)
@@ -1061,50 +1061,26 @@ module Agentic
       end
     end
 
-    # Selects the LLM transport. Precedence: --backend, then the
-    # AGENTIC_LLM_BACKEND env var (already read by the configuration),
-    # then llm_backend in .agentic.yml (project over user), then :ruby_llm.
-    #
-    # @raise [Thor::Error] for an unknown backend name
-    def apply_llm_backend!
-      value = options[:backend]
-      value ||= llm_backend_from_config_file unless ENV["AGENTIC_LLM_BACKEND"]
-      return unless value
-
-      Agentic.configuration.llm_backend = value
-    rescue Errors::ConfigurationError => e
-      raise Thor::Error, e.message
-    end
-
-    # @return [String, nil] llm_backend from the merged user + project config
-    def llm_backend_from_config_file
-      [ConfigCommands::PROJECT_CONFIG_PATH, ConfigCommands::USER_CONFIG_PATH].each do |path|
-        next unless File.exist?(path)
-
-        config = YAML.load_file(path)
-        return config["llm_backend"].to_s if config.is_a?(Hash) && config["llm_backend"]
-      end
-      nil
-    end
-
-    # Checks for API token and raises error if not configured
+    # Checks that some provider has credentials (see
+    # LegacyConfiguration#validate!) and raises a readable error if not
     def check_api_token!
-      unless Agentic.configuration.access_token || Agentic.configuration.api_base_url
-        error_box = UI.box(
-          "Configuration Error",
-          "No LLM credentials configured.\n\n" \
-          "agentic speaks the OpenAI-compatible chat API. Set one of:\n" \
-          "- Environment variable: AGENTIC_API_TOKEN (or OPENAI_ACCESS_TOKEN)\n" \
-          "- Another provider (e.g. OpenRouter): AGENTIC_API_TOKEN plus AGENTIC_API_BASE_URL\n" \
-          "  (OPENAI_ACCESS_TOKEN is never sent to an AGENTIC_API_BASE_URL host)\n" \
-          "- In code: Agentic.configure { |c| c.access_token = \"...\" }\n" \
-          "- Local endpoint: AGENTIC_API_BASE_URL, which needs no token",
-          style: {border: {fg: :red}},
-          padding: [1, 2, 1, 2]
-        )
+      Agentic.configuration.validate!
+    rescue Errors::ConfigurationError
+      error_box = UI.box(
+        "Configuration Error",
+        "No LLM credentials configured.\n\n" \
+        "agentic reaches providers through RubyLLM. Set one of:\n" \
+        "- A provider key in RubyLLM: RubyLLM.configure { |c| c.anthropic_api_key = \"...\" }\n" \
+        "  (or Agentic.configure { |c| c.ruby_llm { |r| r.anthropic_api_key = \"...\" } })\n" \
+        "- OpenAI: AGENTIC_API_TOKEN (or OPENAI_ACCESS_TOKEN)\n" \
+        "- An OpenAI-compatible host (e.g. OpenRouter): AGENTIC_API_TOKEN plus AGENTIC_API_BASE_URL\n" \
+        "  (OPENAI_ACCESS_TOKEN is never sent to an AGENTIC_API_BASE_URL host)\n" \
+        "- Local endpoint: AGENTIC_API_BASE_URL, which needs no token",
+        style: {border: {fg: :red}},
+        padding: [1, 2, 1, 2]
+      )
 
-        raise Thor::Error, error_box
-      end
+      raise Thor::Error, error_box
     end
 
     # Outputs plan based on format options

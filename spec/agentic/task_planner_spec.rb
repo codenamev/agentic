@@ -24,7 +24,7 @@ RSpec.describe Agentic::TaskPlanner do
 
   describe "#analyze_goal" do
     let(:client) { instance_double(Agentic::LlmClient) }
-    let(:response) { Agentic::LlmResponse.success({}, {"tasks" => tasks_payload}) }
+    let(:response) { Agentic::LlmResponse.success({"tasks" => tasks_payload}) }
 
     def task_payload(id, description, depends_on: [], needs: [], on_failure: "skip_dependents")
       {

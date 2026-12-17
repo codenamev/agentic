@@ -1,16 +1,22 @@
 # frozen_string_literal: true
 
 module Agentic
-  # Value object representing a response from an LLM
+  # Value object representing a response from an LLM: the content, or why
+  # there is none (a refusal or an error), plus the turn's token usage and
+  # tool activity.
   class LlmResponse
-    # @return [Hash, String, nil] The parsed content from the LLM response
+    # @return [Hash, Array, String, nil] The content: parsed JSON when the
+    #   call asked for structured output, the reply text otherwise
     attr_reader :content
 
     # @return [String, nil] The refusal message, if the LLM refused the request
     attr_reader :refusal
     alias_method :refusal_reason, :refusal
 
-    # @return [Hash] The raw response from the LLM API
+    # @return [Hash, nil] The final RubyLLM message as RubyLLM serializes it
+    #   (RubyLLM::Message#to_h), plus :tool_results and :tool_denied; nil
+    #   when the call failed before a reply arrived. For debugging; read
+    #   {#content}, {#stats} and {#tool_results} instead
     attr_reader :raw_response
 
     # @return [Agentic::Errors::LlmError, nil] The error object, if an error occurred
@@ -19,61 +25,58 @@ module Agentic
     # @return [Agentic::Errors::LlmRefusalError, nil] The refusal error object, if the LLM refused the request
     attr_reader :refusal_error
 
-    # @return [GenerationStats, nil] Statistics about the generation
+    # @return [GenerationStats, nil] Token usage and model; nil when no reply arrived
     attr_reader :stats
 
+    # @return [Array<String>] Tool output from the turn, verbatim and in call order
+    attr_reader :tool_results
+
     # Initializes a new LlmResponse
-    # @param raw_response [Hash] The raw response from the LLM API
-    # @param parsed_content [Hash, String, nil] Optional pre-parsed content
-    # @param error [Agentic::Errors::LlmError, nil] Optional error object
-    def initialize(raw_response, parsed_content: nil, error: nil, refusal_error: nil)
-      @raw_response = raw_response
-      @refusal = raw_response&.dig("choices", 0, "message", "refusal")
-      @content = parsed_content || parse_content(raw_response)
-      @error = error
+    # @param content [Hash, Array, String, nil] The content
+    # @param turn [ChatTurn, nil] The chat turn the content came from
+    # @param refusal [String, nil] The refusal message
+    # @param refusal_error [Agentic::Errors::LlmRefusalError, nil] The refusal error object
+    # @param error [Agentic::Errors::LlmError, nil] The error object
+    def initialize(content: nil, turn: nil, refusal: nil, refusal_error: nil, error: nil)
+      @content = content
+      @refusal = refusal
       @refusal_error = refusal_error
-      @stats = raw_response ? GenerationStats.from_response(raw_response) : nil
+      @error = error
+      @raw_response = turn&.to_h
+      @stats = turn&.stats
+      @tool_results = turn ? Array(turn.tool_results) : []
+      @tool_denied = turn ? turn.denied? : false
     end
 
     # Creates a successful response
-    # @param raw_response [Hash] The raw response from the LLM API
-    # @param content [Hash, String] The parsed content
+    # @param content [Hash, Array, String, nil] The content
+    # @param turn [ChatTurn, nil] The chat turn the content came from
     # @return [LlmResponse] A successful response
-    def self.success(raw_response, content)
-      new(raw_response, parsed_content: content)
+    def self.success(content, turn: nil)
+      new(content: content, turn: turn)
     end
 
     # Creates a refusal response
-    # @param raw_response [Hash] The raw response from the LLM API
     # @param refusal [String] The refusal message
     # @param refusal_error [Agentic::Errors::LlmRefusalError, nil] The refusal error object
+    # @param turn [ChatTurn, nil] The chat turn that was refused
     # @return [LlmResponse] A refusal response
-    def self.refusal(raw_response, refusal, refusal_error = nil)
-      new(
-        raw_response,
-        parsed_content: nil,
-        refusal_error: refusal_error
-      )
+    def self.refusal(refusal, refusal_error = nil, turn: nil)
+      new(refusal: refusal, refusal_error: refusal_error, turn: turn)
     end
 
     # Creates an error response
     # @param error [Agentic::Errors::LlmError] The error that occurred
-    # @param raw_response [Hash, nil] The raw response from the LLM API, if available
+    # @param turn [ChatTurn, nil] The chat turn, if a reply arrived before the error
     # @return [LlmResponse] An error response
-    def self.error(error, raw_response = nil)
-      new(raw_response, error: error)
-    end
-
-    # Tool output from the turn, verbatim and in call order
-    # @return [Array<String>] Empty when no tool ran or the backend doesn't report them
-    def tool_results
-      @raw_response&.dig("tool_results") || []
+    def self.error(error, turn: nil)
+      new(error: error, turn: turn)
     end
 
     # Whether a person denied one of the turn's tool calls
-    # @return [Boolean] False when the backend doesn't report it
+    # @return [Boolean]
     def tool_denied?
-      @raw_response&.dig("tool_denied") == true
+      @tool_denied
     end
 
     # Checks if the response was successful
@@ -151,24 +154,6 @@ module Agentic
           error: nil,
           refusal_category: nil
         })
-      end
-    end
-
-    private
-
-    # Parses the content from the raw response
-    # @param response [Hash] The raw response from the LLM API
-    # @return [Hash, String, nil] The parsed content
-    def parse_content(response)
-      return nil if response.nil?
-
-      content_text = response.dig("choices", 0, "message", "content")
-      return nil if content_text.nil?
-
-      begin
-        JSON.parse(content_text)
-      rescue JSON::ParserError
-        content_text
       end
     end
   end

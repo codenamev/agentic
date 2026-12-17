@@ -49,37 +49,62 @@ module Agentic
     #   (default 50, AGENTIC_TOOL_CALLS); nil removes the limit
     attr_accessor :tool_calls
 
-    # @return [Symbol] LLM transport: :ruby_llm (RubyLlmAdapter, the default) or
-    #   :openai (deprecated alias that also builds RubyLlmAdapter and warns).
-    #   The alias goes away in a later release.
-    attr_reader :llm_backend
-
-    LLM_BACKENDS = %i[openai ruby_llm].freeze
-
     def initialize
       load_connection_from_env
       @agent_store_path = ENV["AGENTIC_AGENT_STORE_PATH"] || File.join(Dir.home, ".agentic", "agents")
-      self.llm_backend = ENV["AGENTIC_LLM_BACKEND"] || :ruby_llm
       @tools = Tools.resolve(ENV["AGENTIC_TOOLS"])
-      @tool_rounds = tool_limit_from_env("AGENTIC_TOOL_ROUNDS", RubyLlmAdapter::DEFAULT_TOOL_ROUNDS)
-      @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmAdapter::DEFAULT_TOOL_CALLS)
+      @tool_rounds = tool_limit_from_env("AGENTIC_TOOL_ROUNDS", RubyLlmChat::DEFAULT_TOOL_ROUNDS)
+      @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmChat::DEFAULT_TOOL_CALLS)
+      @ruby_llm_settings = []
     end
 
-    # @param value [Symbol, String] one of LLM_BACKENDS
-    # @raise [Errors::ConfigurationError] for an unknown backend
-    def llm_backend=(value)
-      backend = value.to_s.strip.downcase.to_sym
-      unless LLM_BACKENDS.include?(backend)
-        raise Errors::ConfigurationError,
-          "Unknown llm_backend #{value.inspect}; expected one of #{LLM_BACKENDS.join(", ")}"
+    # Sets RubyLLM configuration for agentic's chats only. The block gets the
+    # RubyLLM::Configuration agentic's context copies from the global one
+    # (so `RubyLLM.configure` still applies), after the AGENTIC_* / OPENAI_*
+    # overlay, so anything set here wins. Blocks accumulate in call order.
+    #
+    # @example An Anthropic key for agentic, not the whole process
+    #   Agentic.configure do |c|
+    #     c.ruby_llm { |r| r.anthropic_api_key = ENV["ANTHROPIC_API_KEY"] }
+    #   end
+    #
+    # @yieldparam config [RubyLLM::Configuration] agentic's copy
+    # @return [LegacyConfiguration] self, for chaining
+    # @raise [ArgumentError] without a block
+    def ruby_llm(&block)
+      raise ArgumentError, "ruby_llm needs a block: c.ruby_llm { |config| ... }" unless block
+
+      @ruby_llm_settings << block
+      self
+    end
+
+    # A private RubyLLM context for agentic's chats: a copy of RubyLLM's
+    # global configuration with agentic's OpenAI credentials laid over it,
+    # then every {#ruby_llm} block. The global configuration is untouched.
+    #
+    # A custom base URL always gets its own OpenAI key (the agentic token, or
+    # a placeholder local endpoints ignore), so a key from RubyLLM's global
+    # configuration is never sent to another host.
+    #
+    # @return [RubyLLM::Context]
+    def ruby_llm_context
+      require "ruby_llm"
+
+      RubyLLM.context do |config|
+        config.openai_api_key = access_token if access_token
+        if api_base_url
+          config.openai_api_base = api_base_url
+          config.openai_api_key = access_token || "local"
+        end
+        @ruby_llm_settings.each { |settings| settings.call(config) }
       end
-      if backend == :openai
-        Agentic.logger&.warn(
-          "llm_backend :openai is deprecated and now uses the RubyLLM transport; " \
-          "set llm_backend to :ruby_llm (or drop the setting) to silence this"
-        )
-      end
-      @llm_backend = backend
+    end
+
+    # Names of the RubyLLM providers agentic's context has credentials for
+    # @return [Array<Symbol>]
+    def configured_providers
+      config = ruby_llm_context.config
+      RubyLLM::Provider.providers.filter_map { |slug, klass| slug.to_sym if klass.configured?(config) }
     end
 
     # An explicitly assigned token is the caller's choice and goes wherever
@@ -100,20 +125,23 @@ module Agentic
       warn_dropped_openai_token("api_base_url")
     end
 
-    # Verifies that the configuration can reach an LLM: either an access
-    # token (hosted APIs) or a custom base URL (local endpoints such as
-    # Ollama, which accept any token).
+    # Verifies that the configuration can reach an LLM: an access token or a
+    # custom base URL (local endpoints such as Ollama accept any token), or
+    # at least one provider RubyLLM has credentials for (an Anthropic,
+    # Gemini, ... key set through RubyLLM.configure or {#ruby_llm}).
     #
     # @return [LegacyConfiguration] self, for chaining
     # @raise [Errors::ConfigurationError] when no credentials are configured
     def validate!
-      return self if access_token || api_base_url
+      return self if access_token || api_base_url || configured_providers.any?
 
       raise Errors::ConfigurationError,
-        "No LLM credentials configured. Set AGENTIC_API_TOKEN (or " \
-        "OPENAI_ACCESS_TOKEN for OpenAI), pair AGENTIC_API_TOKEN with " \
-        "AGENTIC_API_BASE_URL for another provider or a local endpoint, " \
-        "or use Agentic.configure { |c| c.access_token = ... }"
+        "No LLM credentials configured. Set a provider key through RubyLLM " \
+        "(RubyLLM.configure { |c| c.anthropic_api_key = ... }, or " \
+        "Agentic.configure { |c| c.ruby_llm { |r| r.gemini_api_key = ... } }), " \
+        "set AGENTIC_API_TOKEN (or OPENAI_ACCESS_TOKEN for OpenAI), or pair " \
+        "AGENTIC_API_TOKEN with AGENTIC_API_BASE_URL for an OpenAI-compatible " \
+        "or local endpoint"
     end
 
     private

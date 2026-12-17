@@ -21,9 +21,10 @@ RSpec.describe Agentic::LlmConfig do
       expect(default_config.model).to eq("gpt-4o-2024-08-06")
       expect(default_config.max_tokens).to be_nil
       expect(default_config.temperature).to eq(0.7)
-      expect(default_config.top_p).to eq(1.0)
-      expect(default_config.frequency_penalty).to eq(0.0)
-      expect(default_config.presence_penalty).to eq(0.0)
+      expect(default_config.provider).to be_nil
+      expect(default_config.top_p).to be_nil
+      expect(default_config.frequency_penalty).to be_nil
+      expect(default_config.presence_penalty).to be_nil
       expect(default_config.additional_options).to eq({})
     end
 
@@ -65,43 +66,52 @@ RSpec.describe Agentic::LlmConfig do
     end
   end
 
-  describe "#to_api_parameters" do
-    it "returns a hash with all parameters for API calls" do
-      base_params = {messages: [{role: "user", content: "Hello"}]}
-      params = custom_config.to_api_parameters(base_params)
+  describe "#provider" do
+    it "normalizes a String or Symbol to a lowercase Symbol" do
+      expect(described_class.new(provider: " Anthropic ").provider).to eq(:anthropic)
 
-      expect(params).to include(
-        messages: [{role: "user", content: "Hello"}],
-        model: "gpt-4",
-        max_tokens: 500,
-        temperature: 0.8,
-        top_p: 0.9,
-        frequency_penalty: 0.1,
-        presence_penalty: 0.2,
-        stop: ["END"]
-      )
+      config = described_class.new
+      config.provider = "gemini"
+      expect(config.provider).to eq(:gemini)
+      config.provider = nil
+      expect(config.provider).to be_nil
+    end
+  end
+
+  describe "#provider_options" do
+    it "is empty by default, so providers that reject penalties never see them" do
+      expect(default_config.provider_options).to eq({})
     end
 
-    it "omits max_tokens if not specified" do
-      params = default_config.to_api_parameters({})
-      expect(params).not_to include(:max_tokens)
+    it "carries the sampling settings that were set, plus additional options" do
+      expect(custom_config.provider_options).to eq(top_p: 0.9, frequency_penalty: 0.1, presence_penalty: 0.2, stop: ["END"])
     end
 
-    it "merges with base parameters" do
-      base_params = {stream: true}
-      params = default_config.to_api_parameters(base_params)
-      expect(params[:stream]).to be true
-      expect(params[:model]).to eq("gpt-4o-2024-08-06")
+    it "symbolizes additional option keys" do
+      config = described_class.new(additional_options: {"service_tier" => "flex"})
+
+      expect(config.provider_options).to eq(service_tier: "flex")
+    end
+  end
+
+  describe "#merge" do
+    it "returns self when there is nothing to override" do
+      expect(default_config.merge({})).to be(default_config)
+      expect(default_config.merge(nil)).to be(default_config)
     end
 
-    it "allows additional options to override default parameters" do
-      config = described_class.new(
-        model: "gpt-4",
-        additional_options: {model: "custom-model"}
-      )
+    it "overrides attributes on a copy" do
+      merged = custom_config.merge("temperature" => 0.1, "provider" => "anthropic", "model" => "claude-sonnet-4-5")
 
-      params = config.to_api_parameters({})
-      expect(params[:model]).to eq("custom-model")
+      expect([merged.model, merged.provider, merged.temperature, merged.max_tokens]).to eq(["claude-sonnet-4-5", :anthropic, 0.1, 500])
+      expect([custom_config.model, custom_config.provider, custom_config.temperature]).to eq(["gpt-4", nil, 0.8])
+    end
+
+    it "adds unknown keys to the copy's additional options" do
+      merged = custom_config.merge(seed: 7)
+
+      expect(merged.additional_options).to eq(stop: ["END"], seed: 7)
+      expect(custom_config.additional_options).to eq(stop: ["END"])
     end
   end
 end

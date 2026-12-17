@@ -15,7 +15,8 @@ module Agentic
     # @return [Integer] The total number of tokens
     attr_reader :total_tokens
 
-    # @return [Hash] The raw statistics from the API
+    # @return [Hash] The provider's own usage block, when its response body
+    #   was available ({} otherwise)
     attr_reader :raw_stats
 
     # @return [String, nil] The model that produced the generation, as the
@@ -28,7 +29,7 @@ module Agentic
     # @param prompt_tokens [Integer] The number of prompt tokens
     # @param completion_tokens [Integer] The number of completion tokens
     # @param total_tokens [Integer] The total number of tokens
-    # @param raw_stats [Hash] The raw statistics from the API
+    # @param raw_stats [Hash] The provider's own usage block
     # @param usage_reported [Boolean] Whether the provider reported token usage;
     #   false when the counts are zero-filled placeholders
     # @param model [String, nil] The model that produced the generation
@@ -61,22 +62,24 @@ module Agentic
       }.compact
     end
 
-    # Creates a GenerationStats object from an API response. A response with no
-    # usage block yields zero counts and {#usage_reported?} false.
-    # @param response [Hash] The API response
+    # Creates a GenerationStats object from a chat turn. A turn whose
+    # provider reported no usage yields zero counts and {#usage_reported?}
+    # false.
+    # @param turn [ChatTurn] the turn RubyLlmChat ran
     # @return [GenerationStats] A new generation statistics object
-    def self.from_response(response)
-      reported = response&.dig("usage").is_a?(Hash)
-      usage = reported ? response["usage"] : {}
+    def self.from_turn(turn)
+      input = turn.input_tokens
+      output = turn.output_tokens
+      body = turn.provider_body
 
       new(
-        id: response&.dig("id") || "",
-        prompt_tokens: usage["prompt_tokens"] || 0,
-        completion_tokens: usage["completion_tokens"] || 0,
-        total_tokens: usage["total_tokens"] || 0,
-        raw_stats: response || {},
-        usage_reported: reported,
-        model: response&.dig("model")
+        id: body&.fetch("id", nil).to_s,
+        prompt_tokens: input || 0,
+        completion_tokens: output || 0,
+        total_tokens: input.to_i + output.to_i,
+        raw_stats: body&.fetch("usage", nil) || {},
+        usage_reported: turn.usage_reported?,
+        model: turn.model
       )
     end
   end

@@ -159,7 +159,7 @@ RSpec.describe "Component Performance", :slow, type: :performance do
 
     before do
       allow(llm_client).to receive(:complete).and_return(
-        Agentic::LlmResponse.new({}, parsed_content: "Valid")
+        Agentic::LlmResponse.success("Valid")
       )
     end
 

@@ -3,10 +3,10 @@
 require "spec_helper"
 require "json"
 
-# A model that keeps asking for a tool never stops on its own. The adapter
+# A model that keeps asking for a tool never stops on its own. RubyLlmChat
 # caps tool rounds per turn by default, and RubyLLM enforces the cap. Real
 # RubyLLM chat and tool loop; only the HTTP responses are stubbed.
-RSpec.describe Agentic::RubyLlmAdapter, "tool-loop limits" do
+RSpec.describe Agentic::RubyLlmChat, "tool-loop limits" do
   include WebMock::API
 
   before(:all) { require "ruby_llm" }
@@ -30,11 +30,12 @@ RSpec.describe Agentic::RubyLlmAdapter, "tool-loop limits" do
       c.openai_api_base = "https://llm.example.test/v1"
     end
   end
-  let(:parameters) { {model: "test-model", messages: [{role: "user", content: "where is order 7?"}]} }
+  let(:messages) { [{role: "user", content: "where is order 7?"}] }
+  let(:config) { Agentic::LlmConfig.new(model: "test-model") }
   let(:endpoint) { "https://llm.example.test/v1/responses" }
 
-  def adapter(**limits)
-    described_class.new(context: context, provider: :openai, assume_model_exists: true, tools: [lookup_tool], **limits)
+  def runner(**limits)
+    described_class.new(context: context, custom_openai_base: true, tools: [lookup_tool], **limits)
   end
 
   # Every response asks for the tool again
@@ -50,7 +51,7 @@ RSpec.describe Agentic::RubyLlmAdapter, "tool-loop limits" do
   end
 
   it "stops a looping model at the round limit with a typed, non-retryable error" do
-    expect { adapter(tool_rounds: 2).chat(parameters: parameters) }
+    expect { runner(tool_rounds: 2).run(messages: messages, config: config) }
       .to raise_error(Agentic::Errors::ToolRoundLimitError) { |e| expect(e.retryable?).to be(false) }
     assert_requested(:post, endpoint, times: 2)
   end
@@ -59,7 +60,7 @@ RSpec.describe Agentic::RubyLlmAdapter, "tool-loop limits" do
     expect_any_instance_of(RubyLLM::Chat).to receive(:with_tool_options)
       .with(rounds: 25, calls: 50).and_call_original
 
-    expect { adapter.chat(parameters: parameters) }.to raise_error(Agentic::Errors::ToolRoundLimitError)
+    expect { runner.run(messages: messages, config: config) }.to raise_error(Agentic::Errors::ToolRoundLimitError)
     assert_requested(:post, endpoint, times: 25)
   end
 
@@ -84,7 +85,7 @@ RSpec.describe Agentic::RubyLlmAdapter, "tool-loop limits" do
       usage: {input_tokens: 1, output_tokens: 1, total_tokens: 2}
     }.to_json)
 
-    described_class.new(context: context, provider: :openai, assume_model_exists: true).chat(parameters: parameters)
+    described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: config)
   end
 
   describe "LegacyConfiguration limits from the environment" do

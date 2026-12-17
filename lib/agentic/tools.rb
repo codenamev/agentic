@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Agentic
-  # Built-in RubyLLM tools a chat may call (see RubyLlmAdapter's tools:).
+  # Built-in RubyLLM tools a chat may call (see RubyLlmChat's tools:).
   module Tools
     # Tools the CLI can switch on by name through AGENTIC_TOOLS.
     REGISTRY = {"approval_demo" => "Agentic::Tools::ApprovalDemo"}.freeze

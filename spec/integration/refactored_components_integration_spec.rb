@@ -7,7 +7,7 @@ RSpec.describe "Refactored Components Integration", type: :integration do
   before do
     allow(Agentic::LlmClient).to receive(:new).and_return(llm_client)
     allow(llm_client).to receive(:complete).and_return(
-      Agentic::LlmResponse.new({}, parsed_content: "Test response")
+      Agentic::LlmResponse.success("Test response")
     )
   end
 

@@ -49,64 +49,47 @@ RSpec.describe Agentic::GenerationStats do
     end
   end
 
-  describe ".from_response" do
-    let(:response) do
-      {
-        "id" => "gen-123",
-        "usage" => {
-          "prompt_tokens" => 50,
-          "completion_tokens" => 150,
-          "total_tokens" => 200
-        }
-      }
+  describe ".from_turn" do
+    def turn(input: 50, output: 150, model: "gpt-4o-2024-08-06", raw: nil)
+      message = RubyLLM::Message.new(role: :assistant, content: "hi", model: model, raw: raw)
+      Agentic::ChatTurn.new(message: message, input_tokens: input, output_tokens: output)
     end
 
-    it "creates a GenerationStats from an API response" do
-      stats = described_class.from_response(response)
+    it "creates a GenerationStats from a chat turn" do
+      stats = described_class.from_turn(turn(raw: {"id" => "gen-123", "usage" => {"input_tokens" => 50}}))
+
       expect(stats).to be_a(described_class)
       expect(stats.id).to eq("gen-123")
-      expect(stats.prompt_tokens).to eq(50)
-      expect(stats.completion_tokens).to eq(150)
-      expect(stats.total_tokens).to eq(200)
-      expect(stats.raw_stats).to eq(response)
+      expect([stats.prompt_tokens, stats.completion_tokens, stats.total_tokens]).to eq([50, 150, 200])
+      expect(stats.raw_stats).to eq("input_tokens" => 50)
+      expect(stats).to be_usage_reported
     end
 
-    it "reads the model the provider reported" do
-      stats = described_class.from_response(response.merge("model" => "gpt-4o-2024-08-06"))
+    it "reads the model that answered" do
+      stats = described_class.from_turn(turn)
+
       expect(stats.model).to eq("gpt-4o-2024-08-06")
       expect(stats.to_h).to include(model: "gpt-4o-2024-08-06")
     end
 
-    it "leaves the model nil when the response doesn't name one" do
-      expect(described_class.from_response(response).model).to be_nil
-      expect(described_class.from_response(nil).model).to be_nil
+    it "leaves the model nil when the provider didn't name one" do
+      expect(described_class.from_turn(turn(model: nil)).model).to be_nil
     end
 
-    it "handles missing or incomplete data gracefully" do
-      incomplete_response = {"id" => "gen-123"}
-      stats = described_class.from_response(incomplete_response)
-      expect(stats).to be_a(described_class)
-      expect(stats.id).to eq("gen-123")
-      expect(stats.prompt_tokens).to eq(0)
-      expect(stats.completion_tokens).to eq(0)
-      expect(stats.total_tokens).to eq(0)
-      expect(stats.raw_stats).to eq(incomplete_response)
+    it "counts a half-known usage as reported" do
+      stats = described_class.from_turn(turn(output: nil))
+
+      expect([stats.prompt_tokens, stats.completion_tokens, stats.total_tokens]).to eq([50, 0, 50])
+      expect(stats).to be_usage_reported
     end
 
-    it "reports usage only when the response carries a usage block" do
-      expect(described_class.from_response(response)).to be_usage_reported
-      expect(described_class.from_response({"id" => "x", "choices" => []})).not_to be_usage_reported
-      expect(described_class.from_response(nil)).not_to be_usage_reported
-    end
+    it "zero-fills unknown usage and says it wasn't reported" do
+      stats = described_class.from_turn(turn(input: nil, output: nil))
 
-    it "handles nil response gracefully" do
-      stats = described_class.from_response(nil)
-      expect(stats).to be_a(described_class)
       expect(stats.id).to eq("")
-      expect(stats.prompt_tokens).to eq(0)
-      expect(stats.completion_tokens).to eq(0)
-      expect(stats.total_tokens).to eq(0)
+      expect([stats.prompt_tokens, stats.completion_tokens, stats.total_tokens]).to eq([0, 0, 0])
       expect(stats.raw_stats).to eq({})
+      expect(stats).not_to be_usage_reported
     end
   end
 end
