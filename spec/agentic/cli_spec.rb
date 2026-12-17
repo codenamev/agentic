@@ -30,84 +30,37 @@ RSpec.describe Agentic::CLI do
 
   describe "#check_api_token!" do
     it "names the configuration paths that work, not .agentic.yml" do
-      allow(Agentic).to receive(:configuration).and_return(
-        instance_double(Agentic::LegacyConfiguration, access_token: nil, api_base_url: nil)
-      )
+      configuration = instance_double(Agentic::LegacyConfiguration)
+      allow(configuration).to receive(:validate!).and_raise(Agentic::Errors::ConfigurationError, "none")
+      allow(Agentic).to receive(:configuration).and_return(configuration)
       allow(Agentic::UI).to receive(:box) { |title, content, _| "#{title}:\n#{content}" }
 
       expect { described_class.new.send(:check_api_token!) }.to raise_error(Thor::Error) do |error|
-        expect(error.message).to include("OPENAI_ACCESS_TOKEN", "Agentic.configure")
+        expect(error.message).to include("OPENAI_ACCESS_TOKEN", "Agentic.configure", "RubyLLM.configure", "anthropic_api_key")
         expect(error.message).not_to include(".agentic.yml", "config set api_token")
       end
     end
+
+    it "passes when any provider is configured" do
+      configuration = instance_double(Agentic::LegacyConfiguration, validate!: nil)
+      allow(Agentic).to receive(:configuration).and_return(configuration)
+
+      expect { described_class.new.send(:check_api_token!) }.not_to raise_error
+    end
   end
 
-  describe "#apply_llm_backend!" do
-    let(:configuration) { Agentic::LegacyConfiguration.new }
-    let(:dir) { Dir.mktmpdir }
-    let(:project_path) { File.join(dir, "project.yml") }
-    let(:user_path) { File.join(dir, "user.yml") }
+  describe "--provider" do
+    it "sets the provider on the plan's LlmConfig" do
+      cli = described_class.new([], provider: "anthropic", model: "claude-sonnet-4-5", quiet: true)
+      allow(cli).to receive(:check_api_token!)
+      seen = nil
+      allow(Agentic::TaskPlanner).to receive(:new) do |_goal, config, **|
+        seen = config
+        raise Thor::Error, "stop"
+      end
 
-    before do
-      allow(ENV).to receive(:[]).and_call_original
-      allow(ENV).to receive(:[]).with("AGENTIC_LLM_BACKEND").and_return(nil)
-      configuration.llm_backend = :openai
-      allow(Agentic).to receive(:configuration).and_return(configuration)
-      stub_const("Agentic::CLI::ConfigCommands::PROJECT_CONFIG_PATH", project_path)
-      stub_const("Agentic::CLI::ConfigCommands::USER_CONFIG_PATH", user_path)
-    end
-
-    after { FileUtils.remove_entry(dir) }
-
-    def apply(options = {})
-      described_class.new([], options).send(:apply_llm_backend!)
-    end
-
-    it "leaves the default alone with no flag, env, or config" do
-      apply
-      expect(configuration.llm_backend).to eq(:openai)
-    end
-
-    it "takes --backend" do
-      apply(backend: "ruby_llm")
-      expect(configuration.llm_backend).to eq(:ruby_llm)
-    end
-
-    it "reads llm_backend from the config file, project over user" do
-      File.write(user_path, YAML.dump("llm_backend" => "openai"))
-      File.write(project_path, YAML.dump("llm_backend" => "ruby_llm"))
-      apply
-      expect(configuration.llm_backend).to eq(:ruby_llm)
-    end
-
-    it "falls back to the user config file" do
-      File.write(user_path, YAML.dump("llm_backend" => "ruby_llm"))
-      apply
-      expect(configuration.llm_backend).to eq(:ruby_llm)
-    end
-
-    it "lets the env var beat the config file" do
-      allow(ENV).to receive(:[]).with("AGENTIC_LLM_BACKEND").and_return("openai")
-      File.write(project_path, YAML.dump("llm_backend" => "ruby_llm"))
-      apply
-      expect(configuration.llm_backend).to eq(:openai)
-    end
-
-    it "lets --backend beat the config file" do
-      File.write(project_path, YAML.dump("llm_backend" => "ruby_llm"))
-      apply(backend: "openai")
-      expect(configuration.llm_backend).to eq(:openai)
-    end
-
-    it "turns an unknown backend into a Thor::Error" do
-      expect { apply(backend: "bogus") }.to raise_error(Thor::Error, /Unknown llm_backend "bogus"/)
-    end
-
-    it "is applied by plan before the token check" do
-      cli = described_class.new([], backend: "ruby_llm")
-      allow(cli).to receive(:check_api_token!).and_raise(Thor::Error, "stop")
       expect { cli.plan("goal") }.to raise_error(Thor::Error, "stop")
-      expect(configuration.llm_backend).to eq(:ruby_llm)
+      expect([seen.model, seen.provider]).to eq(["claude-sonnet-4-5", :anthropic])
     end
   end
 

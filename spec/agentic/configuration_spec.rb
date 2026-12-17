@@ -45,6 +45,26 @@ RSpec.describe Agentic::LegacyConfiguration do
       config = fresh_configuration(base_url: "http://localhost:11434/v1")
       expect(config.validate!).to eq(config)
     end
+
+    it "passes with another provider's key set for agentic through RubyLLM" do
+      config = fresh_configuration.ruby_llm { |r| r.anthropic_api_key = "sk-ant-test" }
+
+      expect(config.validate!).to eq(config)
+    end
+
+    it "passes with a provider key from RubyLLM's global configuration" do
+      config = fresh_configuration
+      original = RubyLLM.config.gemini_api_key
+      RubyLLM.config.gemini_api_key = "gm-test"
+
+      expect(config.validate!).to eq(config)
+    ensure
+      RubyLLM.config.gemini_api_key = original
+    end
+
+    it "mentions provider keys in the error" do
+      expect { fresh_configuration.validate! }.to raise_error(Agentic::Errors::ConfigurationError, /RubyLLM\.configure/)
+    end
   end
 
   describe "defaults" do
@@ -141,30 +161,58 @@ RSpec.describe Agentic::LegacyConfiguration do
     end
   end
 
-  describe "#llm_backend" do
-    it "defaults to :ruby_llm" do
-      config = nil
-      without_env("AGENTIC_LLM_BACKEND") { config = described_class.new }
-      expect(config.llm_backend).to eq(:ruby_llm)
+  describe "#ruby_llm_context" do
+    it "copies RubyLLM's global configuration without changing it" do
+      original = RubyLLM.config.anthropic_api_key
+      RubyLLM.config.anthropic_api_key = "sk-ant-global"
+      config = fresh_configuration(token: "sk-agentic")
+
+      context = config.ruby_llm_context
+
+      expect(context.config.anthropic_api_key).to eq("sk-ant-global")
+      expect(context.config.openai_api_key).to eq("sk-agentic")
+      expect(RubyLLM.config.openai_api_key).not_to eq("sk-agentic")
+    ensure
+      RubyLLM.config.anthropic_api_key = original
     end
 
-    it "accepts :ruby_llm as a string or symbol" do
-      config = fresh_configuration
-      config.llm_backend = " Ruby_LLM "
-      expect(config.llm_backend).to eq(:ruby_llm)
+    it "applies ruby_llm blocks in order, after agentic's OpenAI overlay, to agentic's copy only" do
+      config = fresh_configuration(token: "sk-agentic")
+      config.ruby_llm { |r| r.openai_api_key = "sk-from-block" }
+      config.ruby_llm { |r| r.request_timeout = 42 }
+
+      context = config.ruby_llm_context
+
+      expect(context.config.openai_api_key).to eq("sk-from-block")
+      expect(context.config.request_timeout).to eq(42)
+      expect(RubyLLM.config.request_timeout).not_to eq(42)
     end
 
-    it "rejects unknown backends" do
-      config = fresh_configuration
-      expect { config.llm_backend = "anthropic" }
-        .to raise_error(Agentic::Errors::ConfigurationError, /Unknown llm_backend/)
+    it "never lets a global OpenAI key ride along to a custom base URL" do
+      original = RubyLLM.config.openai_api_key
+      RubyLLM.config.openai_api_key = "sk-global-openai"
+      config = fresh_configuration(base_url: "http://lan-box:11434/v1")
+
+      context = config.ruby_llm_context
+
+      expect(context.config.openai_api_base).to eq("http://lan-box:11434/v1")
+      expect(context.config.openai_api_key).to eq("local")
+    ensure
+      RubyLLM.config.openai_api_key = original
     end
 
-    it "still accepts :openai but warns that it is deprecated" do
-      config = fresh_configuration
-      expect(Agentic.logger).to receive(:warn).with(/llm_backend :openai is deprecated/)
-      config.llm_backend = :openai
-      expect(config.llm_backend).to eq(:openai)
+    it "leaves RubyLLM's OpenAI key alone when agentic has no token or base URL" do
+      original = RubyLLM.config.openai_api_key
+      RubyLLM.config.openai_api_key = "sk-global-openai"
+
+      expect(fresh_configuration.ruby_llm_context.config.openai_api_key).to eq("sk-global-openai")
+      expect(fresh_configuration.configured_providers).to include(:openai)
+    ensure
+      RubyLLM.config.openai_api_key = original
+    end
+
+    it "needs a block" do
+      expect { fresh_configuration.ruby_llm }.to raise_error(ArgumentError, /needs a block/)
     end
   end
 
@@ -184,8 +232,8 @@ RSpec.describe Agentic::LegacyConfiguration do
       )
 
       client = Agentic::LlmClient.new(Agentic::LlmConfig.new)
-      expect(client.client).to be_a(Agentic::RubyLlmAdapter)
-      expect(client.client.instance_variable_get(:@context).config.openai_api_key).to eq("local")
+      expect(client.transport).to be_a(Agentic::RubyLlmChat)
+      expect(client.transport.context.config.openai_api_key).to eq("local")
     end
   end
 end
