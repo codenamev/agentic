@@ -275,7 +275,7 @@ With verification points at each transition, comprehensive human oversight throu
     - ✅ Authentication and authorization system with RBAC
     - ✅ Real-time monitoring and alerting with SLA tracking
     - ✅ CLI interface with interactive dashboard and real-time monitoring
-14. ✅ **Configuration System Enhancement**: Unified schema validation with type checking and constraint validation
+14. ~~**Configuration System Enhancement**~~: Removed in 0.4 (ADR-024, #100). The schemas were registered at boot and read by nothing; runtime config is `LegacyConfiguration`, `LlmConfig` and `AgentConfig`
 15. ~~**Performance Framework**~~: Removed in 0.4 (ADR-024, #98). Nothing in the runtime reached it
 16. ✅ **Security System Enhancement**: Environment-aware sanitization and structured error handling
 17. ✅ Performance validation of all v0.3.0+ improvements achieved (30-50% memory reduction, 20-40% latency improvement)
@@ -301,7 +301,7 @@ For detailed design documentation on specific architectural decisions, see the @
 - Streaming Observability
 - v0.3.0 Architectural Refactoring (unified interfaces, component separation, factory patterns)
 - Human Intervention Portal (comprehensive governance system with workflows, authentication, monitoring)
-- Configuration System (unified schema validation with type checking and constraint validation)
+- Configuration System (removed in 0.4, see ADR-024)
 - Performance Framework (removed in 0.4, see ADR-024)
 - Security System (environment-aware sanitization and structured error handling)
 

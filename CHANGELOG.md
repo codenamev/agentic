@@ -2,6 +2,7 @@
 
 ### Removed
 - `Agentic::Performance` (`Cache`, `CacheManager`, `Optimizer`) and `Agentic.initialize_performance`: nothing in the runtime used it (#98, ADR-024). 1,681 lines removed from `lib/`
+- `Agentic::Configuration` (`Schema`, `SchemaRegistry`, `Builder`, `Schemas`) and `Agentic.initialize_configuration`: seven schemas were registered at boot and nothing read them, and they had drifted from the real config classes. `LegacyConfiguration`, `LlmConfig` and `AgentConfig` are unchanged (#100, ADR-024). 1,298 lines removed from `lib/`
 
 ## [0.3.0] - 2026-12-17
 
