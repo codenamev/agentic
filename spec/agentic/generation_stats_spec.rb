@@ -109,4 +109,32 @@ RSpec.describe Agentic::GenerationStats do
       expect(stats.raw_stats).to eq({})
     end
   end
+
+  describe "cost" do
+    let(:base) { {"id" => "r1", "usage" => {"prompt_tokens" => 3, "completion_tokens" => 2, "total_tokens" => 5}} }
+
+    it "reads a complete cost from the response" do
+      stats = described_class.from_response(base.merge("cost" => {"total" => 0.0012, "complete" => true}))
+
+      expect(stats.cost).to eq(0.0012)
+      expect(stats.cost_complete?).to be(true)
+      expect(stats.to_h).to include(cost: 0.0012, cost_complete: true)
+    end
+
+    it "keeps a partial cost as a lower bound flagged incomplete" do
+      stats = described_class.from_response(base.merge("cost" => {"total" => 0.0004, "complete" => false}))
+
+      expect(stats.cost).to eq(0.0004)
+      expect(stats.cost_complete?).to be(false)
+      expect(stats.to_h).to include(cost: 0.0004, cost_complete: false)
+    end
+
+    it "is nil and incomplete when the response carries no cost" do
+      stats = described_class.from_response(base)
+
+      expect(stats.cost).to be_nil
+      expect(stats.cost_complete?).to be(false)
+      expect(stats.to_h).not_to include(:cost, :cost_complete)
+    end
+  end
 end

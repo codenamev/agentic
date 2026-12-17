@@ -102,7 +102,8 @@ module Agentic
       end
 
       raise_if_waiting_on_person(chat, state)
-      to_openai_response(message, tool_results(chat), usage: chat_usage(chat, message), denied: state&.denials? || false)
+      to_openai_response(message, tool_results(chat), usage: chat_usage(chat, message), cost: chat_cost(chat),
+        denied: state&.denials? || false)
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
     rescue => e
@@ -239,7 +240,21 @@ module Agentic
       usage(chat.tokens) || usage(message.tokens)
     end
 
-    def to_openai_response(message, tool_results, usage:, denied: false)
+    # Dollar cost of every request the chat made, priced by RubyLLM from its
+    # model registry (or the provider's reported amount). "complete" is false
+    # when any request couldn't be priced; "total" then sums only the priced
+    # ones, a lower bound, and is nil when none were. Unknown is not free.
+    def chat_cost(chat)
+      entries = chat.respond_to?(:usage_entries) ? Array(chat.usage_entries) : []
+      return nil if entries.empty?
+
+      totals = entries.map { |entry| entry.cost&.total }
+      complete = totals.none?(&:nil?)
+      priced = totals.compact
+      {"total" => (priced.sum if priced.any?), "complete" => complete}
+    end
+
+    def to_openai_response(message, tool_results, usage:, cost: nil, denied: false)
       response = {
         "model" => message.model,
         "choices" => [{
@@ -249,6 +264,7 @@ module Agentic
         }],
         "usage" => usage
       }
+      response["cost"] = cost if cost
       response["tool_results"] = tool_results if tool_results.any?
       response["tool_denied"] = true if denied
       response

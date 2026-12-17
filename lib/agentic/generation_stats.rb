@@ -23,6 +23,12 @@ module Agentic
     #   the response didn't say
     attr_reader :model
 
+    # @return [Float, nil] Dollar cost of the generation across every request
+    #   it made. When {#cost_complete?} is false this is a lower bound (the
+    #   requests that could be priced); nil when none could be or the
+    #   adapter doesn't report cost
+    attr_reader :cost
+
     # Initializes a new generation statistics object
     # @param id [String] The ID of the generation
     # @param prompt_tokens [Integer] The number of prompt tokens
@@ -32,9 +38,14 @@ module Agentic
     # @param usage_reported [Boolean] Whether the provider reported token usage;
     #   false when the counts are zero-filled placeholders
     # @param model [String, nil] The model that produced the generation
-    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true, model: nil)
+    # @param cost [Float, nil] Dollar cost, see {#cost}
+    # @param cost_complete [Boolean] Whether every request was priced
+    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true, model: nil,
+      cost: nil, cost_complete: false)
       @id = id
       @model = model
+      @cost = cost
+      @cost_complete = cost_complete
       @prompt_tokens = prompt_tokens
       @completion_tokens = completion_tokens
       @total_tokens = total_tokens
@@ -49,6 +60,13 @@ module Agentic
       @usage_reported
     end
 
+    # Whether {#cost} covers every request the generation made. False when
+    # any request lacked pricing, or when no cost was reported at all.
+    # @return [Boolean]
+    def cost_complete?
+      @cost_complete
+    end
+
     # Returns a hash representation of the generation statistics
     # @return [Hash] The generation statistics as a hash
     def to_h
@@ -57,7 +75,9 @@ module Agentic
         prompt_tokens: @prompt_tokens,
         completion_tokens: @completion_tokens,
         total_tokens: @total_tokens,
-        model: @model
+        model: @model,
+        cost: @cost,
+        cost_complete: (@cost_complete unless @cost.nil?)
       }.compact
     end
 
@@ -68,6 +88,8 @@ module Agentic
     def self.from_response(response)
       reported = response&.dig("usage").is_a?(Hash)
       usage = reported ? response["usage"] : {}
+      cost = response&.dig("cost")
+      cost = {} unless cost.is_a?(Hash)
 
       new(
         id: response&.dig("id") || "",
@@ -76,7 +98,9 @@ module Agentic
         total_tokens: usage["total_tokens"] || 0,
         raw_stats: response || {},
         usage_reported: reported,
-        model: response&.dig("model")
+        model: response&.dig("model"),
+        cost: cost["total"],
+        cost_complete: cost["complete"] == true
       )
     end
   end

@@ -71,4 +71,32 @@ RSpec.describe Agentic::RubyLlmAdapter, "usage across tool rounds" do
     expect(response["tool_results"]).to eq(["order 7: shipped"])
     expect(response["usage"]).to eq("prompt_tokens" => 230, "completion_tokens" => 30, "total_tokens" => 260)
   end
+
+  it "reports nil-total, incomplete cost when the model has no registry pricing" do
+    response = adapter.chat(parameters: parameters)
+
+    expect(response["cost"]).to eq("total" => nil, "complete" => false)
+    stats = Agentic::GenerationStats.from_response(response)
+    expect(stats.cost).to be_nil
+    expect(stats.cost_complete?).to be(false)
+  end
+
+  context "with a model the registry prices" do
+    let(:parameters) { {model: "gpt-4o-mini", messages: [{role: "user", content: "where is order 7?"}]} }
+
+    it "sums both requests' cost and marks it complete" do
+      model = RubyLLM.models.find("gpt-4o-mini", provider: :openai)
+      expected = model.cost_for(RubyLLM::Tokens.new(input: 230, output: 30)).total
+      expect(expected).to be_positive
+
+      response = adapter.chat(parameters: parameters)
+
+      expect(response["cost"]["complete"]).to be(true)
+      expect(response["cost"]["total"]).to be_within(1e-12).of(expected)
+      stats = Agentic::GenerationStats.from_response(response)
+      expect(stats.cost).to be_within(1e-12).of(expected)
+      expect(stats.cost_complete?).to be(true)
+      expect(stats.to_h).to include(cost: stats.cost, cost_complete: true)
+    end
+  end
 end
