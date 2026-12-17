@@ -32,6 +32,12 @@ RSpec.describe Agentic::GenerationStats do
     end
   end
 
+  describe "#usage_reported?" do
+    it "defaults to true for directly constructed stats" do
+      expect(generation_stats).to be_usage_reported
+    end
+  end
+
   describe "#to_h" do
     it "returns a hash representation of the generation statistics" do
       expect(generation_stats.to_h).to eq({
@@ -74,6 +80,12 @@ RSpec.describe Agentic::GenerationStats do
       expect(stats.completion_tokens).to eq(0)
       expect(stats.total_tokens).to eq(0)
       expect(stats.raw_stats).to eq(incomplete_response)
+    end
+
+    it "reports usage only when the response carries a usage block" do
+      expect(described_class.from_response(response)).to be_usage_reported
+      expect(described_class.from_response({"id" => "x", "choices" => []})).not_to be_usage_reported
+      expect(described_class.from_response(nil)).not_to be_usage_reported
     end
 
     it "handles nil response gracefully" do

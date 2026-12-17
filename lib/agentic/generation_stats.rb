@@ -24,12 +24,22 @@ module Agentic
     # @param completion_tokens [Integer] The number of completion tokens
     # @param total_tokens [Integer] The total number of tokens
     # @param raw_stats [Hash] The raw statistics from the API
-    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {})
+    # @param usage_reported [Boolean] Whether the provider reported token usage;
+    #   false when the counts are zero-filled placeholders
+    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true)
       @id = id
       @prompt_tokens = prompt_tokens
       @completion_tokens = completion_tokens
       @total_tokens = total_tokens
       @raw_stats = raw_stats
+      @usage_reported = usage_reported
+    end
+
+    # Whether the provider reported token usage. When false, the token readers
+    # return 0 as a placeholder, not a measurement: unknown is not free.
+    # @return [Boolean]
+    def usage_reported?
+      @usage_reported
     end
 
     # Returns a hash representation of the generation statistics
@@ -43,18 +53,21 @@ module Agentic
       }
     end
 
-    # Creates a GenerationStats object from an API response
+    # Creates a GenerationStats object from an API response. A response with no
+    # usage block yields zero counts and {#usage_reported?} false.
     # @param response [Hash] The API response
     # @return [GenerationStats] A new generation statistics object
     def self.from_response(response)
-      usage = response&.dig("usage") || {}
+      reported = response&.dig("usage").is_a?(Hash)
+      usage = reported ? response["usage"] : {}
 
       new(
         id: response&.dig("id") || "",
         prompt_tokens: usage["prompt_tokens"] || 0,
         completion_tokens: usage["completion_tokens"] || 0,
         total_tokens: usage["total_tokens"] || 0,
-        raw_stats: response || {}
+        raw_stats: response || {},
+        usage_reported: reported
       )
     end
   end

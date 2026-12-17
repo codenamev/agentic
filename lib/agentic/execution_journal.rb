@@ -351,12 +351,13 @@ module Agentic
     private
 
     # Token usage fields for a task_succeeded line. Absent (not zero) when
-    # the result carries no stats, so a replay can tell "unknown" from "free".
+    # the result carries no stats or the provider reported no usage, so a
+    # replay can tell "unknown" from "free".
     # @param result [TaskResult] The task's result
     # @return [Hash] prompt/completion/total token counts, or empty
     def token_fields(result)
       stats = result.respond_to?(:stats) ? result.stats : nil
-      return {} unless stats
+      return {} unless stats&.usage_reported?
 
       {prompt_tokens: stats.prompt_tokens, completion_tokens: stats.completion_tokens, total_tokens: stats.total_tokens}
     end
