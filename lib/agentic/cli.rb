@@ -660,6 +660,9 @@ module Agentic
     desc "capabilities", "Manage capability registry"
     subcommand "capabilities", Capabilities
 
+    desc "ledger", "Inspect, fold into, or erase the composition ledger"
+    subcommand "ledger", LedgerCommands
+
     desc "pending JOURNAL", "List tasks in a journaled run that are waiting for a human answer"
     long_desc <<-LONGDESC
       Reads an execution journal and lists the tasks paused for a person
