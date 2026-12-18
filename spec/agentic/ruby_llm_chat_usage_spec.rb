@@ -92,12 +92,11 @@ RSpec.describe Agentic::RubyLlmChat, "cost" do
     context = RubyLLM.context { |c| c.openai_api_key = "test" }
     runner = described_class.new(context: context)
     body = {
-      id: "chatcmpl-1", object: "chat.completion", model: "gpt-4o-mini",
-      choices: [{index: 0, message: {role: "assistant", content: "hi"}, finish_reason: "stop"}],
-      usage: {prompt_tokens: 1_000_000, completion_tokens: 0, total_tokens: 1_000_000}
+      id: "resp_1", object: "response", model: "gpt-4o-mini", status: "completed",
+      output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: "hi"}]}],
+      usage: {input_tokens: 1_000_000, output_tokens: 0, total_tokens: 1_000_000}
     }.to_json
-    # gpt-4o-mini is not a reasoning model, so RubyLlmChat uses Chat Completions
-    stub_request(:post, "https://api.openai.com/v1/chat/completions")
+    stub_request(:post, "https://api.openai.com/v1/responses")
       .to_return(status: 200, body: body, headers: {"Content-Type" => "application/json"})
 
     turn = runner.run(messages: [{role: "user", content: "hi"}], config: Agentic::LlmConfig.new(model: "gpt-4o-mini", provider: :openai))
