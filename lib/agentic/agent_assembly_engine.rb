@@ -271,33 +271,6 @@ module Agentic
       weighted_score
     end
 
-    # Calculate a score for how well an agent matches requirements
-    # @param agent_config [Hash] The agent configuration
-    # @param requirements [Hash] The capability requirements
-    # @return [Float] The match score (0.0 to 1.0)
-    def calculate_agent_match_score(agent_config, requirements)
-      # Start with a base score
-      score = 0.0
-      max_score = 0.0
-
-      # Get the agent's capabilities
-      agent_capabilities = agent_config[:capabilities].map { |c| c[:name] }
-
-      # Score each requirement
-      requirements.each do |capability_name, info|
-        # Add the importance to the max possible score
-        max_score += info[:importance]
-
-        # If the agent has the capability, add its importance to the score
-        if agent_capabilities.include?(capability_name)
-          score += info[:importance]
-        end
-      end
-
-      # Normalize the score (0.0 to 1.0)
-      (max_score > 0) ? score / max_score : 0.0
-    end
-
     # Generate a name for an agent based on a task
     # @param task [Task] The task the agent is for
     # @return [String] A name for the agent
