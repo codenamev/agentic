@@ -133,3 +133,45 @@ RSpec.describe Agentic::ExecutionJournal, "assembly evidence" do
     expect(state.models).to be_empty
   end
 end
+
+RSpec.describe Agentic::ExecutionJournal, "folding at plan_completed" do
+  let(:dir) { Dir.mktmpdir("agentic_journal_fold") }
+  let(:journal) { described_class.new(path: File.join(dir, "run.jsonl")) }
+  let(:ledger) { Agentic::CompositionLedger.new(path: File.join(dir, "ledger.json")) }
+  let(:choice) do
+    Agentic::AssemblyChoice.new(composition: Agentic::Composition.new(model: "m"), signature: "agent:a",
+      chosen_by: "default", reason: "r")
+  end
+
+  after { FileUtils.remove_entry(dir) }
+
+  def run(hooks)
+    agent = Agentic::Agent.build.tap { |a| a.assembly = choice }
+    allow(agent).to receive(:execute).and_return("done")
+    orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: hooks)
+    orchestrator.add_task(Agentic::Task.new(description: "Do", agent_spec: {"instructions" => "x"}, input: {}))
+    orchestrator.execute_plan(->(_task) { agent })
+  end
+
+  it "folds the finished plan into the ledger" do
+    run(journal.lifecycle_hooks(ledger: ledger))
+
+    expect(ledger.lookup("agent:a")[choice.composition.id].successes).to eq(1)
+  end
+
+  it "does not fold without a ledger" do
+    run(journal.lifecycle_hooks)
+
+    expect(File).not_to exist(ledger.path)
+  end
+
+  it "logs a failed fold instead of failing the run" do
+    File.write(ledger.path, "{damaged")
+    allow(Agentic.logger).to receive(:warn)
+
+    result = run(journal.lifecycle_hooks(ledger: ledger))
+
+    expect(result.status).to eq(:completed)
+    expect(Agentic.logger).to have_received(:warn).with(/Could not fold .* damaged/)
+  end
+end

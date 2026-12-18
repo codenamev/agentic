@@ -152,8 +152,11 @@ module Agentic
 
     # Lifecycle hooks for PlanOrchestrator, optionally chaining existing hooks
     # @param hooks [Hash] Hooks to invoke after journaling (e.g. a CLI observer's)
+    # @param ledger [CompositionLedger, nil] When given, the journal is
+    #   replayed and folded into it at plan_completed (ADR-025 point 4). A
+    #   fold that fails is logged, never raised: the run already happened.
     # @return [Hash] Hooks that journal each event, then delegate
-    def lifecycle_hooks(hooks = {})
+    def lifecycle_hooks(hooks = {}, ledger: nil)
       {
         after_agent_build: chain(hooks[:after_agent_build]) do |task_id:, task:, agent:, build_duration:|
           choice = agent.assembly if agent.is_a?(Agent)
@@ -186,6 +189,7 @@ module Agentic
         end,
         plan_completed: chain(hooks[:plan_completed]) do |plan_id:, status:, execution_time:, tasks:, results:|
           record(:plan_completed, plan_id: plan_id, status: status, execution_time: execution_time)
+          fold_into(ledger) if ledger
         end
       }
     end
@@ -393,6 +397,17 @@ module Agentic
       end
 
       state
+    end
+
+    # Replays this journal and folds it into a ledger
+    # @param ledger [CompositionLedger]
+    # @return [Array<String>] plan ids folded; empty when the fold failed
+    def fold_into(ledger)
+      sync
+      ledger.fold(self.class.replay(path: @path))
+    rescue => e
+      Agentic.logger.warn("Could not fold #{@path} into the ledger: #{e.message}")
+      []
     end
 
     private
