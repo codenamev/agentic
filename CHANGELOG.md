@@ -21,6 +21,7 @@
 
 ### Fixed
 - OpenAI models that RubyLLM doesn't mark as reasoning models (gpt-4o, gpt-4o-mini, gpt-4.1, ..., including agentic's default `gpt-4o-2024-08-06`) now use the Chat Completions protocol. Over RubyLLM 2.2.3's default Responses protocol, every such call failed against the real API with a 400 ("Encrypted content is not supported with this model"), because its payload always asks for `include: ["reasoning.encrypted_content"]`. Reasoning models, other providers, unknown models and custom base URLs keep RubyLLM's default. The new `LlmConfig#protocol` (`:responses`, `:chat_completions`) overrides the choice
+- The test suite no longer writes to the real `~/.agentic`: `spec_helper` points `HOME` at a scratch directory before agentic loads (observability events had been appending to `~/.agentic/observability/events.jsonl` on every run)
 - The test suite always uses a fake OpenAI token, so a real `OPENAI_ACCESS_TOKEN` in the shell can no longer appear in requests or failure messages
 
 ### Removed
