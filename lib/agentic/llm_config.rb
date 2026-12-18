@@ -19,9 +19,8 @@ module Agentic
     attr_accessor :model
 
     # @return [Symbol, nil] The RubyLLM wire protocol (:responses,
-    #   :chat_completions, ...); nil lets RubyLlmChat choose: Chat Completions
-    #   for OpenAI models RubyLLM doesn't mark as reasoning models, RubyLLM's
-    #   default otherwise
+    #   :chat_completions, ...); nil keeps RubyLLM's default (Responses, for
+    #   OpenAI)
     attr_reader :protocol
 
     # @return [Symbol, nil] The RubyLLM provider slug (:openai, :anthropic,

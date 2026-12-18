@@ -56,6 +56,7 @@ RSpec.describe Agentic::LlmClient do
       chat = double("RubyLLM::Chat")
       allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
       allow(chat).to receive(:with_temperature).and_return(chat)
+      allow(chat).to receive(:with_provider_options).and_return(chat) # the Responses include workaround
       allow(chat).to receive(:add_message)
       allow(chat).to receive(:tokens).and_return(nil)
       allow(chat).to receive(:complete).and_return(RubyLLM::Message.new(role: :assistant, content: "hi back", model: "gpt-4"))
@@ -71,6 +72,7 @@ RSpec.describe Agentic::LlmClient do
       chat = double("RubyLLM::Chat")
       allow_any_instance_of(RubyLLM::Context).to receive(:chat).and_return(chat)
       allow(chat).to receive(:with_temperature).and_return(chat)
+      allow(chat).to receive(:with_provider_options).and_return(chat) # the Responses include workaround
       allow(chat).to receive(:add_message)
       allow(chat).to receive(:complete).and_raise(RubyLLM::UnauthorizedError.new("Invalid API key"))
 

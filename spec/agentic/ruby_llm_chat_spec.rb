@@ -45,48 +45,61 @@ RSpec.describe Agentic::RubyLlmChat do
     runner.run(messages: messages, config: config, **overrides, &block)
   end
 
-  describe "choosing the wire protocol" do
+  describe "the Responses include workaround" do
     # ruby_llm 2.2.3's Responses payload always asks for
     # include: ["reasoning.encrypted_content"], which OpenAI rejects for
-    # non-reasoning models with a 400
-    it "uses Chat Completions for an OpenAI model RubyLLM doesn't mark as reasoning" do
-      run
-
-      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", protocol: :chat_completions))
+    # non-reasoning models with a 400. agentic keeps the Responses API and
+    # empties that one field for them.
+    def provider_options_sent
+      chat.calls.filter_map { |name, arg| arg if name == :with_provider_options }
     end
 
-    it "keeps RubyLLM's default (Responses) for an OpenAI reasoning model" do
+    it "keeps RubyLLM's default protocol (Responses) for OpenAI models" do
+      run
+
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", protocol: nil))
+    end
+
+    it "empties include for an OpenAI model RubyLLM doesn't mark as reasoning" do
+      run
+
+      expect(provider_options_sent).to eq([{include: []}])
+    end
+
+    it "leaves include alone for an OpenAI reasoning model" do
       config.model = "gpt-5-nano"
 
       run
 
-      expect(context).to have_received(:chat).with(hash_including(model: "gpt-5-nano", protocol: nil))
+      expect(provider_options_sent).to be_empty
     end
 
-    it "keeps RubyLLM's default for other providers" do
+    it "leaves include alone for other providers, unknown models and custom base URLs" do
       config.model = "claude-sonnet-4-5"
       config.provider = :anthropic
-
       run
-
-      expect(context).to have_received(:chat).with(hash_including(protocol: nil))
-    end
-
-    it "keeps RubyLLM's default for models the registry doesn't know and behind a custom base URL" do
-      config.model = "not-a-registered-model"
-      config.provider = :openai
-      described_class.new(context: context).run(messages: messages, config: config)
+      unknown = Agentic::LlmConfig.new(model: "not-a-registered-model", provider: :openai)
+      described_class.new(context: context).run(messages: messages, config: unknown)
       described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: Agentic::LlmConfig.new(model: "gpt-4o-mini"))
 
-      expect(context).to have_received(:chat).with(hash_including(protocol: nil)).twice
+      expect(provider_options_sent).to be_empty
     end
 
-    it "lets LlmConfig#protocol override the choice" do
-      config.protocol = "responses"
+    it "leaves include alone on Chat Completions, and when the config sets include itself" do
+      config.protocol = :chat_completions
+      run
+      own = Agentic::LlmConfig.new(model: "gpt-4o-mini", additional_options: {include: ["message.output_text.logprobs"]})
+      described_class.new(context: context).run(messages: messages, config: own)
+
+      expect(provider_options_sent).to eq([{include: ["message.output_text.logprobs"]}])
+    end
+
+    it "lets LlmConfig#protocol choose the protocol" do
+      config.protocol = "chat_completions"
 
       run
 
-      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", protocol: :responses))
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", protocol: :chat_completions))
     end
   end
 
@@ -142,7 +155,9 @@ RSpec.describe Agentic::RubyLlmChat do
     run
 
     expect(chat.calls).to include([:with_temperature, 0.2], [:with_max_output_tokens, 50])
-    expect(chat.calls.map(&:first)).not_to include(:with_provider_options)
+    # gpt-4o-mini still gets the Responses include workaround, and nothing else
+    sent = chat.calls.filter_map { |name, arg| arg if name == :with_provider_options }
+    expect(sent).to eq([{include: []}])
   end
 
   it "leaves temperature to the model when the config's is nil" do
@@ -160,7 +175,7 @@ RSpec.describe Agentic::RubyLlmChat do
 
     run
 
-    expect(chat.calls).to include([:with_provider_options, {top_p: 0.9, presence_penalty: 0.1, service_tier: "flex"}])
+    expect(chat.calls).to include([:with_provider_options, {include: [], top_p: 0.9, presence_penalty: 0.1, service_tier: "flex"}])
   end
 
   it "hands a schema's envelope to with_schema" do

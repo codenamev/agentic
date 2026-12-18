@@ -129,7 +129,7 @@ module Agentic
       chat = @context.chat(
         model: config.model,
         provider: provider,
-        protocol: protocol_for(config, provider),
+        protocol: protocol_for(config),
         assume_model_exists: assume_model_exists?(provider)
       )
 
@@ -139,7 +139,7 @@ module Agentic
         add_messages(chat, messages)
       end
 
-      apply_settings(chat, config, schema)
+      apply_settings(chat, config, schema, provider)
       attach_tools(chat, state)
       apply_answers(chat, resume) if resume
       chat
@@ -151,24 +151,32 @@ module Agentic
       config.provider || (@custom_openai_base ? :openai : nil)
     end
 
-    # The wire protocol for the chat. An explicit LlmConfig#protocol wins.
-    # Otherwise OpenAI models that RubyLLM's registry doesn't mark as
-    # reasoning models use Chat Completions: ruby_llm 2.2.3's Responses
-    # payload always asks for include: ["reasoning.encrypted_content"], and
-    # OpenAI rejects that for non-reasoning models (gpt-4o, gpt-4o-mini,
-    # gpt-4.1...) with a 400. Everything else, including unknown models
-    # and custom base URLs, keeps RubyLLM's default.
+    # The wire protocol for the chat: LlmConfig#protocol, or nil for
+    # RubyLLM's default (Responses, for OpenAI)
+    # @param config [LlmConfig]
+    # @return [Symbol, nil]
+    def protocol_for(config)
+      config.protocol
+    end
+
+    # Whether to drop the Responses `include` field RubyLLM always sends.
+    # ruby_llm 2.2.3's Responses payload always asks for
+    # include: ["reasoning.encrypted_content"], and OpenAI rejects that for
+    # models that don't reason (gpt-4o, gpt-4o-mini, gpt-4.1...) with a 400,
+    # "Encrypted content is not supported with this model". The Responses API
+    # itself works for them, so only the field goes. Applies to OpenAI models
+    # RubyLLM's registry knows and doesn't mark as reasoning models, on the
+    # Responses protocol; not behind a custom base URL, and never when the
+    # config sets `include` itself.
     # @param config [LlmConfig]
     # @param provider [Symbol, nil] the provider the chat is built with
-    # @return [Symbol, nil] nil for RubyLLM's default
-    def protocol_for(config, provider)
-      return config.protocol if config.protocol
-      return nil if @custom_openai_base
+    # @return [Boolean]
+    def drop_reasoning_include?(config, provider)
+      return false if @custom_openai_base
+      return false unless config.protocol.nil? || config.protocol == :responses
 
       info = registry_model(config.model, provider)
-      return nil unless info && info.provider.to_s == "openai"
-
-      info.supports?(:reasoning) ? nil : :chat_completions
+      !info.nil? && info.provider.to_s == "openai" && !info.supports?(:reasoning)
     end
 
     # @return [RubyLLM::Model::Info, nil] the registry entry, or nil when
@@ -202,12 +210,13 @@ module Agentic
       end
     end
 
-    def apply_settings(chat, config, schema)
+    def apply_settings(chat, config, schema, provider)
       chat.with_temperature(config.temperature) unless config.temperature.nil?
       chat.with_max_output_tokens(config.max_tokens) if config.max_tokens
       chat.with_schema(schema_payload(schema)) if schema
 
       extra = config.provider_options
+      extra = {include: []}.merge(extra) if drop_reasoning_include?(config, provider)
       chat.with_provider_options(extra) unless extra.empty?
     end
 
