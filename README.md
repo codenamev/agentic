@@ -2,6 +2,13 @@
 
 A Ruby gem, library and CLI, for agents that assemble themselves from small, reusable, composable parts. You seed it with a purpose and constraints; it picks capabilities (and other agents) from a versioned store, composes them, runs, observes what happened, and keeps what worked for next time. Plans, parts, and history stay readable and editable, inside boundaries you set. LLM calls go through [RubyLLM](https://rubyllm.com), so any provider it supports (OpenAI, Anthropic, Gemini, Ollama, OpenRouter, ...) works.
 
+## What's New in v0.5.0
+
+- **Agents learn from their runs.** Every task's agent is assembled from the capability registry, and the journal records what it ran with and why (`agent_built`). A ledger folds journals into a score per composition, and the next run picks from that evidence: a composition that failed gives way to an untried one, and winners are promoted. See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
+- **Cost on the record.** Journal lines carry the model and the USD cost when RubyLLM can price them, on failures as well as successes.
+- **`agentic ledger`** shows scores and promotions, folds journals by hand, and forgets or resets evidence.
+- **Breaking:** assembly is on by default (opt out with `assembly: false` / `--no-assembly`), and the parallel `Learning` stack is gone. The journal and the ledger replace it. Details are in the [CHANGELOG](CHANGELOG.md#050---2026-12-18).
+
 ## What's New in v0.4.0
 
 - **Any provider.** Every model call goes through [RubyLLM](https://rubyllm.com). Pick one per call with `LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic)`; credentials come from `RubyLLM.configure` or `Agentic.configure { |c| c.ruby_llm { ... } }`.

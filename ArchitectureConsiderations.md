@@ -232,7 +232,7 @@ With verification points at each transition. A task that needs a human pauses in
 18. ✅ Comprehensive integration testing for all standardized interfaces
 
 ### What comes next
-The roadmap lives in WORLD.md (ROADMAP section). ADR-024 sets the order: 0.4 removes unreached code and uses RubyLLM directly; 0.5 closes the Prove → Preserve → Assemble loop so evidence from past runs drives selection.
+The roadmap lives in WORLD.md (ROADMAP section). ADR-024 sets the order: 0.4 removes unreached code and uses RubyLLM directly; 0.5 closed the Prove → Preserve → Assemble loop (ADR-025): the journal records what each task ran with, the composition ledger scores it, and selection reads the scores. Next: analyses and proposals over the journal (#142).
 
 For detailed design documentation on specific architectural decisions, see the @.architecture/decisions/adrs directory, which contains in-depth analysis of:
 - Task Input Handling
