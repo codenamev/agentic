@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Fixed
+- A task that pauses for a tool approval or answer no longer looks free. The attempt's `task_failed` line now records the `prompt_tokens`, `completion_tokens`, `total_tokens` and `cost` spent before the pause (left out when unknown), so replay counts that cost in `costs` and `#total_cost`. `Errors::ToolInputRequiredError` gains `#usage` and `#cost`
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

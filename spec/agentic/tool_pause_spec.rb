@@ -119,6 +119,36 @@ RSpec.describe "tool-level pause" do
       expect(restored.decision(call_class.new(id: "call_w", name: "write_file"))).to be(true)
     end
 
+    # The orchestrator fires both hooks for a paused attempt, failure first
+    def fail_and_pause_with(failure)
+      journal.lifecycle_hooks[:after_task_failure].call(task_id: "t-1", task: task, failure: failure, duration: 0.1)
+      pause_with(failure)
+    end
+
+    it "records a paused attempt's spend once, and replay adds the resumed turn's" do
+      error = Agentic::Errors::ToolInputRequiredError.from_questions([approval], chat_state: chat_state,
+        usage: {prompt_tokens: 100, completion_tokens: 10, total_tokens: 110}, cost: 0.002)
+      fail_and_pause_with(Agentic::TaskFailure.from_exception(error))
+
+      paused = described_class.replay(path: path)
+      failed, awaiting = paused.events
+      expect(failed).to include(prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, cost: 0.002)
+      expect(awaiting.keys).not_to include(:total_tokens, :cost)
+      expect(paused.total_cost).to eq(0.002)
+
+      journal.record(:task_succeeded, task_id: "t-1", description: "paint the fence", output: "ok", cost: 0.003)
+      expect(described_class.replay(path: path).total_cost).to be_within(1e-12).of(0.005)
+    end
+
+    it "leaves unknown usage and cost off the paused attempt" do
+      error = Agentic::Errors::ToolInputRequiredError.from_questions([approval], chat_state: chat_state)
+      fail_and_pause_with(Agentic::TaskFailure.from_exception(error))
+
+      state = described_class.replay(path: path)
+      expect(state.events.first.keys).not_to include(:total_tokens, :cost)
+      expect(state.total_cost).to be_nil
+    end
+
     it "keeps the old shape for a task-level pause" do
       pause_with(Agentic::TaskFailure.new(message: "401 from provider", type: "AuthenticationError"))
 

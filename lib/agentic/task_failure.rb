@@ -109,7 +109,7 @@ module Agentic
         retryable: exception.respond_to?(:retryable?) ? exception.retryable? : nil,
         pause: pause_from(exception),
         model: model,
-        cost: cost,
+        cost: cost || (exception.cost if exception.is_a?(Errors::ToolInputRequiredError)),
         context: context.merge(
           backtrace: safe_backtrace
         )
@@ -121,7 +121,7 @@ module Agentic
     def self.pause_from(exception)
       return unless exception.is_a?(Errors::ToolInputRequiredError)
 
-      {questions: exception.questions, chat_state: exception.chat_state}
+      {questions: exception.questions, chat_state: exception.chat_state, usage: exception.usage}.compact
     end
     private_class_method :pause_from
 
