@@ -640,6 +640,83 @@ provider = registry.get_provider("comprehensive_report")
 result = provider.execute(data: { sales: [120, 90, 143] })
 ```
 
+## How agentic learns from its runs
+
+Every run is a hypothesis about which parts do the job. Agentic records
+what each task ran with, scores it, and starts the next run from what
+survived (ADR-025).
+
+1. **Seed.** Give a goal, and optionally the models you are willing to try:
+
+   ```bash
+   export AGENTIC_CANDIDATE_MODELS=gpt-4.1-mini,claude-haiku-4-5
+   ```
+
+   or `Agentic.configure { |c| c.candidate_models = ["gpt-4.1-mini", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
+   The run's own model (`--model`, `model:`) is always the default.
+2. **Run.** Agents are assembled by default (`AssemblingAgentProvider`). For
+   each task, the planner names capabilities from the registry, and
+   `EvidenceCompositionStrategy` picks a *composition*: capabilities with
+   versions, plus a model and provider. The agent's LLM client uses that model.
+
+   <!-- doctest: illustrative (requires LLM credentials) -->
+   ```ruby
+   Agentic.run("Summarize the release notes", journal: "release.jsonl")
+   ```
+
+   ```bash
+   agentic execute --plan plan.json --journal release.jsonl
+   ```
+
+3. **Journal.** Each task gets an `agent_built` line saying what it ran
+   with and why:
+
+   ```json
+   {"event":"agent_built","task_id":"…","signature":"summarizer:summarize+text_generation",
+    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-4o-mini","provider":null},
+    "chosen_by":"default","reason":"no evidence for summarizer:summarize+text_generation; default selection"}
+   ```
+
+   `task_succeeded` and `task_failed` carry the `model` and, when RubyLLM can
+   price it, the `cost` in USD. An unknown cost is left out, never written as 0.
+4. **Ledger.** When a journaled run finishes, the journal is folded into the
+   ledger (`ledger.json` next to the agent store, by default
+   `~/.agentic/ledger.json`). The ledger keeps runs, successes, failures,
+   tokens and cost per composition, grouped by *signature* (the task's role
+   plus its requirement names). The score is `(successes + 1) / (runs + 2)`,
+   so an untried composition scores 0.5. The best composition with at least
+   one run is promoted once its score beats 0.5. Folding is idempotent by
+   plan id.
+5. **Second run.** The same seed now has evidence. The strategy picks the
+   promoted composition if there is one. Otherwise it picks the highest
+   score, with untried compositions at 0.5 and ties going to default order.
+   A composition that failed and scores below 0.34 is not picked again while
+   an untried or better one exists. The journal says so:
+   `"chosen_by":"evidence","reason":"5c0f3e8a91d2 lost 0/1; trying 9b7d2a6c4e10 (untried)"`.
+   There is no randomness, so the same ledger always gives the same pick.
+   A stored agent that matches the task is reused (`chosen_by: "store"`)
+   only while the ledger has no evidence for its signature; evidence wins.
+
+Inspect and reset the evidence:
+
+```bash
+agentic ledger show                      # every signature, best first, with promotions
+agentic ledger show --signature 'summarizer:summarize+text_generation'
+agentic ledger fold old-run.jsonl        # fold journals by hand (each plan counts once)
+agentic ledger forget 'summarizer:summarize+text_generation'
+agentic ledger reset                     # asks first; --yes to skip
+```
+
+The ledger is plain JSON you can read or edit. Turn learning off with
+`AGENTIC_LEDGER=off`, `ledger: false` or `--no-ledger` (assemble, but don't
+read or fold evidence), or turn assembly off entirely with `assembly: false`
+or `--no-assembly` (plain LLM agents, as before 0.5).
+
+To have "succeeded" mean "succeeded and was right", fold with a
+`RubyLLM::Evaluation::Report` whose cases name task ids (in their metadata
+`task_id`, or as the case name):
+`ledger.fold(ExecutionJournal.replay(path: "release.jsonl"), evaluation: report)`.
+
 ## Configuration
 
 ### Choosing a provider

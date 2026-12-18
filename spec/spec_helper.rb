@@ -27,9 +27,15 @@ require "ruby_llm"
 require "vcr"
 
 # Give the test environment a credential so fail-fast configuration
-# validation passes without a real key; VCR intercepts all HTTP anyway
+# validation passes without a real key; VCR intercepts all HTTP anyway.
+# Assembly stores agents and the ledger lives beside the store, so point
+# both at a scratch directory instead of ~/.agentic
+require "tmpdir"
+SPEC_AGENTIC_HOME = Dir.mktmpdir("agentic-spec-home")
+at_exit { FileUtils.remove_entry(SPEC_AGENTIC_HOME) if File.directory?(SPEC_AGENTIC_HOME) }
 Agentic.configure do |config|
   config.access_token ||= "test-token"
+  config.agent_store_path = File.join(SPEC_AGENTIC_HOME, "agents")
 end
 
 # Load test factories

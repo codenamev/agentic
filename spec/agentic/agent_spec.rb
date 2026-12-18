@@ -121,6 +121,7 @@ RSpec.describe Agentic::Agent do
       agent.execute("first")
       expect(agent.last_stats).to be(stats)
 
+      agent.llm_client = nil
       agent.instance_variable_get(:@capabilities)["text_generation"] = {specification: nil, provider: nil}
       allow(agent).to receive(:execute_capability).and_return({response: "from capability"})
       agent.execute("second")

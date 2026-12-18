@@ -25,8 +25,23 @@ module Agentic
     # Replayed journal state: everything a resuming process needs to know
     ReplayedState = Struct.new(
       :plan_id, :status, :completed_task_ids, :failed_task_ids, :outputs, :failures, :events, :descriptions, :durations, :duration_samples, :damage,
-      :tokens, :awaiting_human, :human_answers, :declined, :path, :models
+      :tokens, :awaiting_human, :human_answers, :declined, :path, :models, :compositions, :plans, :costs
     ) do
+      # @!attribute [r] costs
+      #   @return [Hash{String=>Float}] task id => USD summed over its
+      #     task_succeeded and task_failed lines that carried a cost (every
+      #     priced attempt, retries included)
+      # @!attribute [r] compositions
+      #   @return [Hash{String=>Hash}] task id => the agent_built entry
+      #     ({composition_id:, signature:, composition:, chosen_by:, reason:});
+      #     the latest one when a retried task was built more than once.
+      #     Empty for journals written before agent_built existed.
+      # @!attribute [r] plans
+      #   @return [Hash{String=>Array<String>}] plan id => the task ids whose
+      #     events came before that plan's plan_completed line. A journal
+      #     appended to by several runs holds several plans; tasks after the
+      #     last plan_completed (a torn run) belong to none.
+
       # @param task_id [String] A task id from this journal
       # @return [Boolean] True if the task is paused on an unanswered
       #   question (ADR-023)
@@ -48,6 +63,14 @@ module Agentic
       def total_tokens
         totals = tokens.values.map { |t| t[:total_tokens] }.compact
         totals.empty? ? nil : totals.sum
+      end
+
+      # USD summed over every line that carried a cost. nil when none did:
+      # unknown is not zero.
+      # @return [Float, nil]
+      def total_cost
+        known = (costs || {}).values.compact
+        known.empty? ? nil : known.sum
       end
 
       # Whether any lines were torn, mis-encoded, or shape-broken.
@@ -99,7 +122,7 @@ module Agentic
     end
 
     # Events that describe one task and must carry a String task_id
-    TASK_EVENTS = %w[task_succeeded task_failed task_started task_awaiting_human task_human_answered task_declined].freeze
+    TASK_EVENTS = %w[agent_built task_succeeded task_failed task_started task_awaiting_human task_human_answered task_declined].freeze
 
     # @return [String] Absolute path of the journal file
     attr_reader :path
@@ -129,20 +152,31 @@ module Agentic
 
     # Lifecycle hooks for PlanOrchestrator, optionally chaining existing hooks
     # @param hooks [Hash] Hooks to invoke after journaling (e.g. a CLI observer's)
+    # @param ledger [CompositionLedger, nil] When given, the journal is
+    #   replayed and folded into it at plan_completed (ADR-025 point 4). A
+    #   fold that fails is logged, never raised: the run already happened.
+    # @param more_hooks [Hash] Hooks given as keywords (the pre-0.5 call
+    #   style, `lifecycle_hooks(after_task_success: ...)`), merged into hooks
     # @return [Hash] Hooks that journal each event, then delegate
-    def lifecycle_hooks(hooks = {})
+    def lifecycle_hooks(hooks = {}, ledger: nil, **more_hooks)
+      hooks = hooks.merge(more_hooks)
       {
+        after_agent_build: chain(hooks[:after_agent_build]) do |task_id:, task:, agent:, build_duration:|
+          choice = agent.assembly if agent.is_a?(Agent)
+          record(:agent_built, task_id: task_id, description: task.description, **choice.to_journal) if choice
+        end,
         before_task_execution: chain(hooks[:before_task_execution]) do |task_id:, task:|
           record(:task_started, task_id: task_id, description: task.description)
         end,
         after_task_success: chain(hooks[:after_task_success]) do |task_id:, task:, result:, duration:|
           record(:task_succeeded, task_id: task_id, description: task.description, duration: duration, output: result.output,
-            **token_fields(result), **model_fields(result))
+            **token_fields(result), **model_fields(result), **cost_fields(result.stats&.cost))
         end,
         after_task_failure: chain(hooks[:after_task_failure]) do |task_id:, task:, failure:, duration:|
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
             error: failure.message, error_type: failure.type,
-            retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil)
+            retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil,
+            **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil))
         end,
         task_awaiting_human: chain(hooks[:task_awaiting_human]) do |task_id:, task:, failure:|
           record(:task_awaiting_human, task_id: task_id, description: task.description,
@@ -158,6 +192,7 @@ module Agentic
         end,
         plan_completed: chain(hooks[:plan_completed]) do |plan_id:, status:, execution_time:, tasks:, results:|
           record(:plan_completed, plan_id: plan_id, status: status, execution_time: execution_time)
+          fold_into(ledger) if ledger
         end
       }
     end
@@ -256,8 +291,12 @@ module Agentic
         human_answers: {},
         declined: {},
         path: File.expand_path(path),
-        models: {}
+        models: {},
+        compositions: {},
+        plans: {},
+        costs: {}
       )
+      open_task_ids = []
 
       return state unless File.exist?(path)
 
@@ -289,8 +328,16 @@ module Agentic
         if entry[:task_id] && entry[:description]
           state.descriptions[entry[:task_id]] = entry[:description]
         end
+        open_task_ids << entry[:task_id] if TASK_EVENTS.include?(entry[:event]) && !open_task_ids.include?(entry[:task_id])
+
+        # Every priced attempt was billed, a failed one before a retry too
+        if %w[task_succeeded task_failed].include?(entry[:event]) && entry[:cost].is_a?(Numeric)
+          state.costs[entry[:task_id]] = state.costs.fetch(entry[:task_id], 0) + entry[:cost]
+        end
 
         case entry[:event]
+        when "agent_built"
+          state.compositions[entry[:task_id]] = entry.slice(:composition_id, :signature, :composition, :chosen_by, :reason)
         when "task_succeeded"
           task_id = entry[:task_id]
           state.completed_task_ids << task_id unless state.completed_task_ids.include?(task_id)
@@ -309,6 +356,7 @@ module Agentic
           unless state.completed_task_ids.include?(task_id)
             state.failed_task_ids << task_id unless state.failed_task_ids.include?(task_id)
             state.failures[task_id] = {message: entry[:error], type: entry[:error_type], retryable: entry[:retryable]}
+            state.models[task_id] = entry[:model] if entry[:model]
           end
         when "task_awaiting_human"
           task_id = entry[:task_id]
@@ -344,10 +392,25 @@ module Agentic
         when "plan_completed"
           state.plan_id = entry[:plan_id]
           state.status = entry[:status]&.to_sym
+          if entry[:plan_id]
+            state.plans[entry[:plan_id]] = (state.plans[entry[:plan_id]] || []) | open_task_ids
+            open_task_ids = []
+          end
         end
       end
 
       state
+    end
+
+    # Replays this journal and folds it into a ledger
+    # @param ledger [CompositionLedger]
+    # @return [Array<String>] plan ids folded; empty when the fold failed
+    def fold_into(ledger)
+      sync
+      ledger.fold(self.class.replay(path: @path))
+    rescue => e
+      Agentic.logger.warn("Could not fold #{@path} into the ledger: #{e.message}")
+      []
     end
 
     private
@@ -372,6 +435,23 @@ module Agentic
     def model_fields(result)
       model = result.stats&.model
       model ? {model: model} : {}
+    end
+
+    # The model a failed attempt ran on, for a task_failed line. Absent when
+    # unknown (or for failures from before 0.5).
+    # @param failure [TaskFailure]
+    # @return [Hash] model:, or empty
+    def failure_model_fields(failure)
+      model = failure.model if failure.respond_to?(:model)
+      model ? {model: model} : {}
+    end
+
+    # USD for a task line. Absent when RubyLLM couldn't price the model, so
+    # a replay can tell "unknown" from "free" (C18).
+    # @param cost [Float, nil]
+    # @return [Hash] cost:, or empty
+    def cost_fields(cost)
+      cost.is_a?(Numeric) ? {cost: cost} : {}
     end
 
     # The questions and chat state of a tool-level pause (ADR-023 point 7),

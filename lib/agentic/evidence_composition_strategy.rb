@@ -1,0 +1,195 @@
+# frozen_string_literal: true
+
+module Agentic
+  # Picks a composition for a task from the ledger's evidence (ADR-025
+  # point 5). It wraps a default strategy and never draws at random, so the
+  # same ledger and registry always give the same pick.
+  #
+  # Candidates, in default order:
+  # 1. the default selection (the wrapped strategy's capabilities on the run's model)
+  # 2. per chosen capability, each other same-major version in the registry
+  #    (newest first), the rest of the default left as it is
+  # 3. the default capabilities on each model in candidate_models (one
+  #    naming the run's own model is the default already)
+  #
+  # The pick:
+  # * no candidate has evidence for the signature: the default ("default")
+  # * a promoted candidate: it ("evidence")
+  # * otherwise the highest score, untried candidates scoring 0.5, ties
+  #   going to default order ("evidence"). A candidate that has failed and
+  #   scores below retire_below is never picked while another candidate is
+  #   untried or better.
+  #
+  # Every pick is an {AssemblyChoice} with a one-line reason, kept as
+  # {#last_choice} for the provider to attach to the agent.
+  class EvidenceCompositionStrategy < AgentCompositionStrategy
+    # Score below which a composition that has failed is retired: 0 of 1
+    # (score 1/3) is retired, 1 of 2 (score 1/2) is not
+    DEFAULT_RETIRE_BELOW = 0.34
+
+    # @return [AssemblyChoice, nil] the pick made by the last
+    #   {#select_capabilities} call; nil before one
+    attr_reader :last_choice
+
+    # @param ledger [CompositionLedger, nil] the evidence; nil means none
+    # @param role [String, nil] the task's role (agent_spec name), part of the signature
+    # @param model [String, nil] the run's model, for the default composition
+    # @param provider [String, Symbol, nil] the run's provider
+    # @param candidate_models [Array<Hash, String>] other models to try
+    #   ({model:, provider:} hashes or model names)
+    # @param default [AgentCompositionStrategy] picks the default capabilities
+    # @param retire_below [Float] see {DEFAULT_RETIRE_BELOW}
+    def initialize(ledger:, role:, model: nil, provider: nil, candidate_models: [],
+      default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW)
+      @ledger = ledger
+      @role = role
+      @model = model
+      @provider = provider
+      @candidate_models = LegacyConfiguration.normalize_candidate_models(candidate_models)
+      @default = default
+      @retire_below = retire_below
+      @last_choice = nil
+    end
+
+    # @param requirements [Hash{String=>Hash}] the task's requirements
+    # @return [String] the slot the task fills
+    def signature_for(requirements)
+      Composition.signature(requirements.keys, @role)
+    end
+
+    # Selects capabilities by choosing a composition; the choice is kept as
+    # {#last_choice}
+    # @param requirements [Hash] the capability requirements
+    # @param registry [AgentCapabilityRegistry] the capability registry
+    # @return [Array<Hash>] {name:, version:} of the chosen composition
+    def select_capabilities(requirements, registry)
+      @last_choice = choose(requirements, registry)
+      @last_choice.composition.capabilities.map(&:dup)
+    end
+
+    # Every composition that can fill the task's slot, in default order
+    # @param requirements [Hash] the capability requirements
+    # @param registry [AgentCapabilityRegistry] the capability registry
+    # @return [Array<Composition>] the default first; no duplicates
+    def candidates(requirements, registry)
+      default = Composition.new(capabilities: @default.select_capabilities(requirements, registry),
+        model: @model, provider: @provider)
+
+      variants = default.capabilities.flat_map do |capability|
+        other_versions(registry, capability).map { |version| default.with_capability_version(capability[:name], version) }
+      end
+      models = @candidate_models.filter_map do |candidate|
+        next if run_model?(candidate)
+
+        default.with_model(candidate[:model], candidate[:provider])
+      end
+
+      [default, *variants, *models].uniq(&:id)
+    end
+
+    # Whether the ledger holds a record for any candidate. When it does,
+    # evidence decides and a stored agent is not reused.
+    # @param requirements [Hash] the capability requirements
+    # @param registry [AgentCapabilityRegistry] the capability registry
+    # @return [Boolean]
+    def evidence?(requirements, registry)
+      standing = standing_for(signature_for(requirements))
+      !standing.nil? && candidates(requirements, registry).any? { |candidate| standing[candidate.id] }
+    end
+
+    # Picks a composition
+    # @param requirements [Hash] the capability requirements
+    # @param registry [AgentCapabilityRegistry] the capability registry
+    # @return [AssemblyChoice]
+    def choose(requirements, registry)
+      signature = signature_for(requirements)
+      candidates = candidates(requirements, registry)
+      standing = standing_for(signature)
+
+      if standing.nil? || candidates.none? { |candidate| standing[candidate.id] }
+        return choice(candidates.first, signature, "default", "no evidence for #{signature}; default selection")
+      end
+
+      promoted = candidates.find { |candidate| candidate.id == standing.promoted_id }
+      if promoted
+        return choice(promoted, signature, "evidence", "#{promoted.id} promoted: won #{standing[promoted.id].record}")
+      end
+
+      pick_by_score(candidates, standing, signature)
+    end
+
+    # The choice for an agent the store supplied (no evidence to say otherwise)
+    # @param agent [Agent] the stored agent
+    # @param requirements [Hash] the task's requirements
+    # @return [AssemblyChoice]
+    def store_choice(agent, requirements)
+      capabilities = agent.capabilities.map do |name, info|
+        {name: name, version: info[:specification]&.version}
+      end
+      signature = signature_for(requirements)
+      composition = Composition.new(capabilities: capabilities, model: @model, provider: @provider)
+      choice(composition, signature, "store", "stored agent #{agent.role.inspect} matched; no evidence for #{signature}")
+    end
+
+    private
+
+    def choice(composition, signature, chosen_by, reason)
+      AssemblyChoice.new(composition: composition, signature: signature, chosen_by: chosen_by, reason: reason)
+    end
+
+    # A damaged ledger must not stop a run: warn, and choose without evidence
+    def standing_for(signature)
+      @ledger&.lookup(signature)
+    rescue Errors::LedgerDamagedError => e
+      Agentic.logger.warn("#{e.message}; choosing without evidence")
+      nil
+    end
+
+    def pick_by_score(candidates, standing, signature)
+      scored = candidates.each_with_index.map do |candidate, index|
+        entry = standing[candidate.id]
+        {composition: candidate, entry: entry, score: entry ? entry.score : CompositionLedger::UNTRIED_SCORE, index: index}
+      end
+      retired, live = scored.partition { |c| c[:entry]&.failures&.positive? && c[:score] < @retire_below }
+      pool = live.empty? ? retired : live
+      best = pool.max_by { |c| [c[:score], -c[:index]] }
+
+      choice(best[:composition], signature, "evidence", reason_for(best, scored, retired, live.empty?))
+    end
+
+    def reason_for(best, scored, retired, all_retired)
+      notes = scored.filter_map do |c|
+        next if c.equal?(best) || c[:entry].nil?
+
+        retired.include?(c) ? "#{c[:composition].id} lost #{c[:entry].record}" : "#{c[:composition].id} scores #{format("%.2f", c[:score])} (#{c[:entry].record})"
+      end
+      notes.unshift("every candidate lost") if all_retired
+      pick = if best[:entry]
+        "picking #{best[:composition].id} (#{best[:entry].record}, scores #{format("%.2f", best[:score])})"
+      else
+        "trying #{best[:composition].id} (untried)"
+      end
+      [*notes, pick].join("; ")
+    end
+
+    # A candidate naming the run's own model (with no provider, or the
+    # run's) is the default, not another hypothesis
+    def run_model?(candidate)
+      candidate[:model] == @model.to_s && (candidate[:provider].nil? || candidate[:provider] == @provider&.to_s)
+    end
+
+    # Other registered versions of a capability with the same major
+    # version, newest first; none for versions that aren't Gem::Versions
+    def other_versions(registry, capability)
+      current = Gem::Version.new(capability[:version].to_s)
+      versions = registry.list.dig(capability[:name], :versions) || []
+      versions
+        .select { |version| Gem::Version.correct?(version) }
+        .map { |version| Gem::Version.new(version) }
+        .select { |version| version.segments.first == current.segments.first && version != current }
+        .sort.reverse.map(&:to_s)
+    rescue ArgumentError
+      []
+    end
+  end
+end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "tmpdir"
 
 RSpec.describe "Agentic.run" do
   let(:agent_spec) do
@@ -23,13 +24,13 @@ RSpec.describe "Agentic.run" do
   end
 
   let(:provider) do
-    instance_double(Agentic::DefaultAgentProvider, get_agent_for_task: agent)
+    instance_double(Agentic::AssemblingAgentProvider, get_agent_for_task: agent)
   end
 
   before do
     planner = instance_double(Agentic::TaskPlanner, plan: execution_plan)
     allow(Agentic::TaskPlanner).to receive(:new).and_return(planner)
-    allow(Agentic::DefaultAgentProvider).to receive(:new).and_return(provider)
+    allow(Agentic::AssemblingAgentProvider).to receive(:new).and_return(provider)
   end
 
   it "plans the goal and executes the resulting tasks in one call" do
@@ -55,6 +56,46 @@ RSpec.describe "Agentic.run" do
 
     Agentic.run("Summarize the support tickets", concurrency: 2)
 
-    expect(Agentic::PlanOrchestrator).to have_received(:new).with(concurrency_limit: 2)
+    expect(Agentic::PlanOrchestrator).to have_received(:new).with(hash_including(concurrency_limit: 2))
+  end
+
+  it "assembles agents and hands the planner the capability registry" do
+    Agentic.run("Summarize the support tickets")
+
+    expect(Agentic::AssemblingAgentProvider).to have_received(:new)
+    expect(Agentic::TaskPlanner).to have_received(:new)
+      .with(anything, anything, registry: Agentic.agent_capability_registry)
+  end
+
+  it "runs plain LLM agents with assembly: false" do
+    default_provider = instance_double(Agentic::DefaultAgentProvider, get_agent_for_task: agent)
+    allow(Agentic::DefaultAgentProvider).to receive(:new).and_return(default_provider)
+
+    result = Agentic.run("Summarize the support tickets", assembly: false)
+
+    expect(result.successful?).to be true
+    expect(Agentic::AssemblingAgentProvider).not_to have_received(:new)
+    expect(Agentic::TaskPlanner).to have_received(:new).with(anything, anything, registry: nil)
+  end
+
+  it "journals the run and folds it into the ledger" do
+    Dir.mktmpdir do |dir|
+      ledger = Agentic::CompositionLedger.new(path: File.join(dir, "ledger.json"))
+      allow(ledger).to receive(:fold).and_call_original
+
+      Agentic.run("Summarize the support tickets", journal: File.join(dir, "run.jsonl"), ledger: ledger)
+
+      expect(Agentic::ExecutionJournal.replay(path: File.join(dir, "run.jsonl")).completed_task_ids.size).to eq(1)
+      expect(ledger).to have_received(:fold)
+      expect(Agentic::AssemblingAgentProvider).to have_received(:new).with(anything, ledger: ledger)
+    end
+  end
+
+  it "neither reads nor folds a ledger with ledger: false" do
+    Dir.mktmpdir do |dir|
+      Agentic.run("Summarize the support tickets", journal: File.join(dir, "run.jsonl"), ledger: false)
+
+      expect(Agentic::AssemblingAgentProvider).to have_received(:new).with(anything, ledger: nil)
+    end
   end
 end

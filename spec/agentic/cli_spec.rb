@@ -403,7 +403,7 @@ RSpec.describe Agentic::CLI do
       allow_any_instance_of(described_class).to receive(:setup_cancellation_handler)
       allow_any_instance_of(described_class).to receive(:setup_observability_adapters)
       allow(Agentic::CLI::ExecutionObserver).to receive(:new).and_return(double("ExecutionObserver", lifecycle_hooks: {}))
-      allow(Agentic::DefaultAgentProvider).to receive(:new).and_return(provider)
+      allow(Agentic::AssemblingAgentProvider).to receive(:new).and_return(provider)
     end
 
     after { FileUtils.remove_entry(dir) }
@@ -475,7 +475,7 @@ RSpec.describe Agentic::CLI do
       allow_any_instance_of(described_class).to receive(:setup_cancellation_handler)
       allow_any_instance_of(described_class).to receive(:setup_observability_adapters)
       allow(Agentic::CLI::ExecutionObserver).to receive(:new).and_return(double("ExecutionObserver", lifecycle_hooks: {}))
-      allow(Agentic::DefaultAgentProvider).to receive(:new).and_return(provider)
+      allow(Agentic::AssemblingAgentProvider).to receive(:new).and_return(provider)
     end
 
     after { FileUtils.remove_entry(dir) }

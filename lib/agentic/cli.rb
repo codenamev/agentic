@@ -80,7 +80,7 @@ module Agentic
       # Create and run the task planner with progress tracking
       execution_plan = begin
         if options[:quiet]
-          TaskPlanner.new(goal, config).plan
+          TaskPlanner.new(goal, config, registry: planning_registry).plan
         else
           plan_with_progress_tracking(goal, config)
         end
@@ -134,6 +134,12 @@ module Agentic
       provider auth failure), list the questions and resume with answers:
         $ agentic pending run.jsonl
         $ agentic execute --plan plan.json --journal run.jsonl --resume --answer TASK_ID="rotated the key"
+
+      Agents are assembled from the capability registry, choosing each
+      task's composition (capabilities and model) from the ledger's
+      evidence; a journaled run is folded into the ledger when it ends.
+      See 'agentic ledger show'. Opt out with --no-assembly (plain LLM
+      agents) or --no-ledger (assemble, but neither read nor fold evidence).
     LONGDESC
     option :plan, type: :string, aliases: "-p",
       desc: "Path to a plan file"
@@ -155,6 +161,10 @@ module Agentic
       desc: "LLM model to use (defaults to configuration)"
     option :workspace, type: :string, aliases: "-w",
       desc: "Workspace path for file generation tasks"
+    option :assembly, type: :boolean, default: true,
+      desc: "Assemble agents from the capability registry (--no-assembly: plain LLM agents)"
+    option :ledger, type: :boolean, default: true,
+      desc: "Choose from and fold into the composition ledger (--no-ledger, or AGENTIC_LEDGER=off)"
     def execute
       check_api_token!
 
@@ -650,6 +660,9 @@ module Agentic
     desc "capabilities", "Manage capability registry"
     subcommand "capabilities", Capabilities
 
+    desc "ledger", "Inspect, fold into, or erase the composition ledger"
+    subcommand "ledger", LedgerCommands
+
     desc "pending JOURNAL", "List tasks in a journaled run that are waiting for a human answer"
     long_desc <<-LONGDESC
       Reads an execution journal and lists the tasks paused for a person
@@ -737,7 +750,8 @@ module Agentic
           description: task_def.description,
           agent_spec: task_def.agent,
           input: inputs[index] || {},
-          workspace: workspace
+          workspace: workspace,
+          capabilities: task_def.capabilities
         )
         by_id[task_def.id] = task if task_def.id
         [task_def, task]
@@ -857,7 +871,36 @@ module Agentic
       return observer_hooks unless options[:journal]
 
       journal = ExecutionJournal.new(path: options[:journal])
-      observer_hooks.merge(journal.lifecycle_hooks(observer_hooks))
+      observer_hooks.merge(journal.lifecycle_hooks(observer_hooks, ledger: run_ledger))
+    end
+
+    # The ledger this run chooses from and folds into; nil with
+    # --no-assembly, --no-ledger or AGENTIC_LEDGER=off
+    # @return [CompositionLedger, nil]
+    def run_ledger
+      return @run_ledger if defined?(@run_ledger)
+
+      @run_ledger = assembly? ? CompositionLedger.resolve(options.fetch(:ledger, true)) : nil
+    end
+
+    # @return [Boolean] whether agents are assembled (not --no-assembly)
+    def assembly?
+      options.fetch(:assembly, true) != false
+    end
+
+    # The agent provider for a run: assembly by default, DefaultAgentProvider
+    # with --no-assembly
+    # @param llm_config [LlmConfig]
+    # @return [AssemblingAgentProvider, DefaultAgentProvider]
+    def agent_provider(llm_config)
+      assembly? ? AssemblingAgentProvider.new(llm_config, ledger: run_ledger) : DefaultAgentProvider.new(llm_config)
+    end
+
+    # The registry the planner chooses capabilities from (ADR-025 point 2)
+    # @return [AgentCapabilityRegistry]
+    def planning_registry
+      Agentic.initialize_agent_assembly
+      Agentic.agent_capability_registry
     end
 
     def execute_tasks(graph, resume_state: nil, answers: nil)
@@ -902,7 +945,7 @@ module Agentic
 
       # Execute the plan
       begin
-        result = orchestrator.execute_plan(DefaultAgentProvider.new(llm_config), resume_from: resume_state, answers: answers)
+        result = orchestrator.execute_plan(agent_provider(llm_config), resume_from: resume_state, answers: answers)
         announce_awaiting_human(result)
 
         # Always save result to file
@@ -1367,7 +1410,7 @@ module Agentic
 
       begin
         # Create planner with observer
-        planner = TaskPlanner.new(goal, config, observer: observer)
+        planner = TaskPlanner.new(goal, config, observer: observer, registry: planning_registry)
 
         # Execute the planning process with observer callbacks
         execution_plan = planner.plan

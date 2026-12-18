@@ -22,19 +22,32 @@ module Agentic
     #   text, like task outputs (ADR-023, Negative).
     attr_reader :pause
 
+    # @return [String, nil] The model the failing agent ran on, when known
+    #   (the provider's answer, else the agent's configured model)
+    attr_reader :model
+
+    # @return [Float, nil] USD the failed attempt spent, when RubyLLM could
+    #   price it; nil when unknown (never a false zero)
+    attr_reader :cost
+
     # Initializes a new task failure
     # @param message [String] The failure message
     # @param type [String] The type of failure
     # @param context [Hash] Additional context about the failure
     # @param retryable [Boolean, nil] The originating error's own retryability verdict
+    # @param pause [Hash, nil] {questions:, chat_state:} of a tool-level pause
+    # @param model [String, nil] The model the agent ran on, when known
+    # @param cost [Float, nil] USD the attempt spent, when known
     # @return [TaskFailure] A new task failure instance
-    def initialize(message:, type:, context: {}, retryable: nil, pause: nil)
+    def initialize(message:, type:, context: {}, retryable: nil, pause: nil, model: nil, cost: nil)
       @message = sanitize_message(message)
       @type = type
       @timestamp = Time.now
       @context = sanitize_context(context)
       @retryable = retryable
       @pause = pause
+      @model = model
+      @cost = cost
     end
 
     # Whether the originating error declared itself retryable
@@ -79,8 +92,10 @@ module Agentic
     # own retryability verdict when it offers one (e.g. Errors::LlmRateLimitError)
     # @param exception [Exception] The exception
     # @param context [Hash] Additional context about the failure
+    # @param model [String, nil] The model the agent ran on, when known
+    # @param cost [Float, nil] USD the attempt spent, when known
     # @return [TaskFailure] A new task failure instance
-    def self.from_exception(exception, context = {})
+    def self.from_exception(exception, context = {}, model: nil, cost: nil)
       # Sanitize backtrace based on security configuration
       safe_backtrace = if Security::Config.backtrace_sanitization_enabled? && exception.backtrace
         Security::Config.sanitizer.sanitize(exception.backtrace.first(10), context: :backtrace)
@@ -93,6 +108,8 @@ module Agentic
         type: exception.class.name,
         retryable: exception.respond_to?(:retryable?) ? exception.retryable? : nil,
         pause: pause_from(exception),
+        model: model,
+        cost: cost,
         context: context.merge(
           backtrace: safe_backtrace
         )

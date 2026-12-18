@@ -120,6 +120,21 @@ module Agentic
       end
     end
 
+    # Raised when the composition ledger file can't be read as a ledger
+    # (hand-edited into invalid JSON, or another tool's file at its path).
+    # The file is left as it is, for a person to fix or `agentic ledger reset`.
+    class LedgerDamagedError < StandardError
+      # @return [String] The ledger path
+      attr_reader :path
+
+      # @param path [String] The ledger file
+      # @param reason [String] What is wrong with it
+      def initialize(path, reason)
+        @path = path
+        super("composition ledger #{path} is damaged (#{reason}); fix it or run `agentic ledger reset`")
+      end
+    end
+
     # Raised when a capability's inputs or outputs violate its declared
     # specification. Collects every violation instead of failing on the
     # first, so callers can fix a bad payload in one round trip.

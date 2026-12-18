@@ -250,7 +250,21 @@ module Agentic
       input, output = token_counts(message.tokens) if input.nil? && output.nil?
 
       ChatTurn.new(message: message, tool_results: tool_results(chat),
-        input_tokens: input, output_tokens: output, denied: denied)
+        input_tokens: input, output_tokens: output, denied: denied, cost: turn_cost(chat))
+    end
+
+    # What the turn cost in USD, from RubyLLM's pricing registry. nil when
+    # RubyLLM can't price the model (a local or unlisted one) or a request
+    # reported no usage: unknown is not free.
+    # @return [Float, nil]
+    def turn_cost(chat)
+      return nil unless chat.respond_to?(:cost)
+
+      total = chat.cost&.total
+      total&.to_f
+    rescue => e
+      Agentic.logger.debug("Could not price the turn: #{e.message}")
+      nil
     end
 
     def token_counts(tokens)

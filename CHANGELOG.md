@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+### Added
+- **The assembly loop closes (ADR-025).** Two runs of the same seed now pick differently, on the record, because of the first run's evidence. `spec/integration/assembly_loop_spec.rb` proves it offline
+- `Agentic::Composition`: an immutable value for what a task ran with (sorted capabilities with versions, model, provider), with a stable 12-hex `#id` and `Composition.signature(requirement_names, role)` for the slot it fills. `Agentic::AssemblyChoice` (composition, signature, `chosen_by`, reason), set on `Agent#assembly`
+- `Agentic::CompositionLedger`: journals folded into scores per composition and signature (`ledger.json` beside the agent store). `#fold(state, evaluation: nil)` (idempotent by plan id, optional `RubyLLM::Evaluation::Report`), `#lookup`, `#signatures`, `#forget`, `#reset!`, `#folded?`. Smoothed score `(s+1)/(r+2)`, promotion with `min_runs:`. Written by temp-file rename under `flock`. `Errors::LedgerDamagedError` for a file that isn't a ledger
+- `Agentic::EvidenceCompositionStrategy`: deterministic selection from the ledger among the default selection, same-major capability versions and candidate models (promoted first, then best score, untried at 0.5, failed compositions below `retire_below` held back)
+- `Agentic::AssemblingAgentProvider`: assembles each task's agent, honoring `agent_spec` like `DefaultAgentProvider`, with an LLM client on the chosen model
+- Journal: `agent_built` event (`composition_id`, `signature`, `composition`, `chosen_by`, `reason`); `task_failed` gains `model` when known; `task_succeeded`/`task_failed` gain `cost` (USD, from RubyLLM's `Chat#cost`) only when RubyLLM can price the model. `ReplayedState` gains `compositions`, `costs`, `plans` and `#total_cost`. `ExecutionJournal#lifecycle_hooks(hooks, ledger:)` folds at `plan_completed`
+- `ChatTurn#cost`, `GenerationStats#cost`, `TaskFailure#model` and `#cost`, `Agent#model`, `LlmClient#config`
+- `LegacyConfiguration#candidate_models` (`AGENTIC_CANDIDATE_MODELS`, comma-separated)
+- `Agentic.run(goal, journal:, ledger:, assembly:)`
+- CLI: `agentic ledger show [--signature S]`, `agentic ledger fold JOURNAL...`, `agentic ledger forget SIGNATURE`, `agentic ledger reset [--yes]` (all take `--path`); `agentic execute --no-assembly` and `--no-ledger`. `AGENTIC_LEDGER=off` turns the ledger off
+
+### Changed
+- **Breaking: agents are assembled by default.** `Agentic.run` and `agentic execute` (and `plan --execute`) use `AssemblingAgentProvider` instead of `DefaultAgentProvider`: agents get capabilities from the registry, are not written to the agent store unless you pass `store: true` to `AssemblingAgentProvider` (the ledger keeps what worked), and their model can be a candidate model the ledger favors. Opt out with `assembly: false` or `--no-assembly`
+- **Breaking: an agent's own `llm_client` now wins over its `text_generation` capability** in `Agent#execute`, so the model assembly chose is the one that answers. Agents with no client still use the capability
+- `TaskPlanner` gets the capability registry on both runtime paths, so planned tasks name capabilities (`agentic execute` now passes a plan's `capabilities` on to its tasks)
+- `AgentCompositionStrategy` and `DefaultCompositionStrategy` live in their own files, so Zeitwerk can load them before `AgentAssemblyEngine` (this also fixes loading `LlmAssistedCompositionStrategy` first)
+- Assembly tolerates an `agent_spec` with no name
+
 ### Removed
 - **Breaking:** `Agentic::Learning` (`ExecutionHistoryStore`, `PatternRecognizer`, `StrategyOptimizer`, `Learning.create`, `Learning.lifecycle_hooks`): a second evidence store beside the journal that nothing in the runtime read back (ADR-025, point 7). Migration: use the journal (`ExecutionJournal`, `ReplayedState`) and the composition ledger (ADR-025). 1,589 lines removed from `lib/`
 - `AgentAssemblyEngine#calculate_agent_match_score`: never called (ADR-025, point 7). 27 lines removed from `lib/`
