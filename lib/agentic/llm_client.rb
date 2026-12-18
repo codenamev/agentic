@@ -13,6 +13,9 @@ module Agentic
     # @return [RetryHandler] The retry handler for transient errors
     attr_reader :retry_handler
 
+    # @return [LlmConfig] Model, provider and sampling settings for every turn
+    attr_reader :config
+
     # Initializes a new LlmClient
     # @param config [LlmConfig] The configuration for the LLM
     # @param retry_config [RetryConfig, Hash] Configuration for the retry handler

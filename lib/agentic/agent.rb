@@ -11,12 +11,25 @@ module Agentic
     #   reach an LLM (capability path) or the provider reported no usage
     attr_reader :last_stats
 
+    # @return [AssemblyChoice, nil] How assembly picked this agent's parts
+    #   (composition, signature, chosen_by, reason); nil for agents built
+    #   by hand or by DefaultAgentProvider. The journal records it as the
+    #   agent_built event (ADR-025 point 3).
+    attr_accessor :assembly
+
     # Initialize with default values
     def initialize
       @capabilities = {}
       @tools = Set.new
       @llm_client = nil
       @last_stats = nil
+    end
+
+    # The model this agent's LLM client is configured with
+    # @return [String, nil] nil without a client
+    def model
+      config = @llm_client.config if @llm_client.respond_to?(:config)
+      config&.model
     end
 
     # Executes a task using this agent
@@ -196,10 +209,10 @@ module Agentic
     # @return [String] The response
     def execute_prompt(prompt, tool_resume: nil, tools: true)
       @last_stats = nil
-      # If the agent has a text_generation capability, use it
-      if has_capability?("text_generation")
-        execute_capability("text_generation", {prompt: prompt})[:response]
-      elsif @llm_client
+      # The agent's own LLM client comes first: it carries the model
+      # assembly chose. The text_generation capability (which builds a
+      # default client of its own) serves agents that have no client.
+      if @llm_client
         # Use the configured LLM client
         options = {}
         options[:tool_resume] = tool_resume if tool_resume
@@ -211,6 +224,8 @@ module Agentic
         else
           raise_llm_failure(response, prompt)
         end
+      elsif has_capability?("text_generation")
+        execute_capability("text_generation", {prompt: prompt})[:response]
       else
         raise Errors::AgentNotConfiguredError
       end
