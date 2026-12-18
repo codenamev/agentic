@@ -13,7 +13,7 @@
 - CLI: `agentic ledger show [--signature S]`, `agentic ledger fold JOURNAL...`, `agentic ledger forget SIGNATURE`, `agentic ledger reset [--yes]` (all take `--path`); `agentic execute --no-assembly` and `--no-ledger`. `AGENTIC_LEDGER=off` turns the ledger off
 
 ### Changed
-- **Breaking: agents are assembled by default.** `Agentic.run` and `agentic execute` (and `plan --execute`) use `AssemblingAgentProvider` instead of `DefaultAgentProvider`: agents get capabilities from the registry, may be reused from (and are stored in) the agent store, and their model can be a candidate model the ledger favors. Opt out with `assembly: false` or `--no-assembly`
+- **Breaking: agents are assembled by default.** `Agentic.run` and `agentic execute` (and `plan --execute`) use `AssemblingAgentProvider` instead of `DefaultAgentProvider`: agents get capabilities from the registry, are not written to the agent store unless you pass `store: true` to `AssemblingAgentProvider` (the ledger keeps what worked), and their model can be a candidate model the ledger favors. Opt out with `assembly: false` or `--no-assembly`
 - **Breaking: an agent's own `llm_client` now wins over its `text_generation` capability** in `Agent#execute`, so the model assembly chose is the one that answers. Agents with no client still use the capability
 - `TaskPlanner` gets the capability registry on both runtime paths, so planned tasks name capabilities (`agentic execute` now passes a plan's `capabilities` on to its tasks)
 - `AgentCompositionStrategy` and `DefaultCompositionStrategy` live in their own files, so Zeitwerk can load them before `AgentAssemblyEngine` (this also fixes loading `LlmAssistedCompositionStrategy` first)

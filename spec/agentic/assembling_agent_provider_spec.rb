@@ -78,9 +78,19 @@ RSpec.describe Agentic::AssemblingAgentProvider do
     expect(provider.get_agent_for_task(task).llm_client.config).to have_attributes(model: "model-z", provider: :anthropic)
   end
 
-  describe "with the agent store" do
+  it "does not write to the agent store by default, so runs don't mint agent versions" do
+    provider = described_class.new(llm_config, ledger: ledger)
+    provider.get_agent_for_task(task)
+    agent = provider.get_agent_for_task(task)
+
+    stored = Dir.glob(File.join(Agentic.configuration.agent_store_path, "*", "*.json"))
+    expect(stored).to be_empty
+    expect(agent.assembly.chosen_by).not_to eq("store")
+  end
+
+  describe "with the agent store (store: true)" do
     it "reuses a stored agent as chosen_by store while the ledger has no evidence" do
-      provider = described_class.new(llm_config, ledger: ledger)
+      provider = described_class.new(llm_config, ledger: ledger, store: true)
       provider.get_agent_for_task(task) # assembles and stores
 
       agent = provider.get_agent_for_task(task)
@@ -91,7 +101,7 @@ RSpec.describe Agentic::AssemblingAgentProvider do
     end
 
     it "lets evidence win over a store hit, without consulting the store" do
-      provider = described_class.new(llm_config, ledger: ledger, candidate_models: ["model-b"])
+      provider = described_class.new(llm_config, ledger: ledger, store: true, candidate_models: ["model-b"])
       fold(provider.get_agent_for_task(task), :failure)
       allow(Agentic.agent_assembly_engine).to receive(:find_suitable_agent).and_call_original
 

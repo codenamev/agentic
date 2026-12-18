@@ -10,7 +10,7 @@ module Agentic
   # instructions from the task's agent_spec, and gets an LLM client; the
   # client uses the chosen composition's model and provider.
   #
-  # A stored agent that matches the task (PersistentAgentStore) is reused,
+  # With store: true, a stored agent that matches the task (PersistentAgentStore) is reused,
   # recorded as chosen_by "store", unless the ledger has evidence for the
   # task's signature: then evidence decides and the store is not consulted.
   #
@@ -23,11 +23,13 @@ module Agentic
 
     # @param llm_config [LlmConfig, nil] the run's model and settings
     # @param ledger [CompositionLedger, nil] the evidence; nil chooses without
-    # @param store [Boolean] whether to reuse and keep agents in the agent store
+    # @param store [Boolean] whether to reuse and keep agents in the agent
+    #   store. Off by default: the ledger is what keeps what worked
+    #   (ADR-025), and storing every run mints a new agent version each time
     # @param candidate_models [Array<Hash, String>] models to try besides
     #   the run's (defaults to LegacyConfiguration#candidate_models)
     # @param retire_below [Float] see EvidenceCompositionStrategy
-    def initialize(llm_config = nil, ledger: CompositionLedger.resolve, store: true,
+    def initialize(llm_config = nil, ledger: CompositionLedger.resolve, store: false,
       candidate_models: Agentic.configuration.candidate_models,
       retire_below: EvidenceCompositionStrategy::DEFAULT_RETIRE_BELOW)
       @llm_config = llm_config || LlmConfig.new
