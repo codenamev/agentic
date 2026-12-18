@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Removed
+- **Breaking:** `Agentic::Learning` (`ExecutionHistoryStore`, `PatternRecognizer`, `StrategyOptimizer`, `Learning.create`, `Learning.lifecycle_hooks`): a second evidence store beside the journal that nothing in the runtime read back (ADR-025, point 7). Migration: use the journal (`ExecutionJournal`, `ReplayedState`) and the composition ledger (ADR-025). 1,589 lines removed from `lib/`
+- `AgentAssemblyEngine#calculate_agent_match_score`: never called (ADR-025, point 7). 27 lines removed from `lib/`
+
 ## [0.4.0] - 2026-12-18
 
 ### Added
