@@ -383,10 +383,30 @@ module Agentic
         
         [Input Parameters]
         #{JSON.pretty_generate(input)}
-        
+        #{named_inputs_prompt}
         [Output Requirements]
         #{output_requirements}
       PROMPT
+    end
+
+    private
+
+    # The outputs this task declared it needs (`needs:`), by name, so the
+    # model can actually read them. Empty, so the prompt is unchanged, for a
+    # task with no named inputs. A named dependency that failed and was
+    # tolerated (on_failure: :continue) is listed as failed with its message.
+    # Dependencies without a name only order execution; their outputs are
+    # not sent.
+    # @return [String]
+    def named_inputs_prompt
+      return "" if needs.empty?
+
+      inputs = needs.to_h.transform_keys(&:to_s)
+      needs.failures.each do |name, failure|
+        inputs[name.to_s] = {"failed" => true, "message" => failure.respond_to?(:message) ? failure.message : failure.to_s}
+      end
+
+      "\n[Inputs From Earlier Tasks]\n#{JSON.pretty_generate(inputs)}\n"
     end
   end
 end

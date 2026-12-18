@@ -257,6 +257,30 @@ RSpec.describe Agentic::Task do
       expect(prompt).to include("[Output Requirements]")
     end
 
+    context "with named inputs from earlier tasks (needs:)" do
+      it "leaves the prompt unchanged when the task has none" do
+        expect(task.send(:build_prompt)).not_to include("[Inputs From Earlier Tasks]")
+      end
+
+      it "sends each named output under its name, so the model can read it" do
+        task.needs[:release_notes] = {"items" => ["faster boot"]}
+        task.needs[:tone] = "terse"
+
+        prompt = task.send(:build_prompt)
+        section = prompt[/\[Inputs From Earlier Tasks\]\n(.*?)\n\n\[Output Requirements\]/m, 1]
+
+        expect(JSON.parse(section)).to eq("release_notes" => {"items" => ["faster boot"]}, "tone" => "terse")
+      end
+
+      it "marks a tolerated failure (on_failure: :continue) as failed with its message" do
+        task.needs.record_failure(:vendor_quotes, Agentic::TaskFailure.new(message: "vendor API down", type: "LlmServerError"))
+
+        section = task.send(:build_prompt)[/\[Inputs From Earlier Tasks\]\n(.*?)\n\n\[Output Requirements\]/m, 1]
+
+        expect(JSON.parse(section)).to eq("vendor_quotes" => {"failed" => true, "message" => "vendor API down"})
+      end
+    end
+
     context "when task has no output schema" do
       it "includes generic JSON output requirements" do
         prompt = task.send(:build_prompt)

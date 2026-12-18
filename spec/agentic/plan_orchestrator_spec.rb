@@ -368,6 +368,27 @@ RSpec.describe Agentic::PlanOrchestrator do
           expect(seen[:failure]).to be_a(Agentic::TaskFailure)
         end
 
+        it "puts a named input into the prompt the consuming task's agent receives" do
+          orchestrator.add_task(task_a)
+          orchestrator.add_task(task_b, needs: {findings: task_a})
+          producer = MockAgent.new
+          allow(producer).to receive(:execute).and_return({"bugs" => ["off-by-one in pager"]})
+          prompts = []
+          consumer = MockAgent.new
+          allow(consumer).to receive(:execute) do |prompt, **|
+            prompts << prompt
+            {"result" => "ok"}
+          end
+          provider = TestAgentProvider.new
+          allow(provider).to receive(:get_agent_for_task) { |task| (task.id == task_a.id) ? producer : consumer }
+
+          orchestrator.execute_plan(provider)
+
+          expect(prompts.size).to eq(1)
+          section = prompts.first[/\[Inputs From Earlier Tasks\]\n(.*?)\n\n\[Output Requirements\]/m, 1]
+          expect(JSON.parse(section)).to eq("findings" => {"bugs" => ["off-by-one in pager"]})
+        end
+
         it "still skips past a skip_dependents task that sits between" do
           orchestrator.add_task(task_a, on_failure: :continue)
           orchestrator.add_task(task_b, [task_a.id])
