@@ -97,7 +97,7 @@ RSpec.describe "Provider-agnostic structured completion" do
     end
   end
 
-  context "with OpenAI's Responses API" do
+  context "with OpenAI's Responses API (a reasoning model)" do
     let(:endpoint) { "https://api.openai.com/v1/responses" }
 
     before do
@@ -111,7 +111,7 @@ RSpec.describe "Provider-agnostic structured completion" do
           object: "response",
           created_at: 1_741_476_542,
           status: "completed",
-          model: "gpt-4o-2024-08-06",
+          model: "gpt-5-nano-2025-08-07",
           output: [{
             type: "message",
             id: "msg_67ccd2bf17f0819081ff3bb2cf6508e60bb6a6b452d3795b",
@@ -126,17 +126,17 @@ RSpec.describe "Provider-agnostic structured completion" do
     end
 
     it "parses the structured reply and reports OpenAI's model and tokens" do
-      response = Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-4o", provider: :openai))
+      response = Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-5-nano", provider: :openai))
         .complete(messages, output_schema: schema, fail_on_error: true)
 
       expect(response).to be_successful
       expect(response.content).to eq(verdict)
-      expect(response.stats.model).to eq("gpt-4o-2024-08-06")
+      expect(response.stats.model).to eq("gpt-5-nano-2025-08-07")
       expect([response.stats.prompt_tokens, response.stats.completion_tokens, response.stats.total_tokens]).to eq([36, 12, 48])
     end
 
     it "sends the bearer token and a strict JSON schema" do
-      Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-4o", provider: :openai))
+      Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-5-nano", provider: :openai))
         .complete(messages, output_schema: schema, fail_on_error: true)
 
       assert_requested(:post, endpoint) do |request|
@@ -153,10 +153,81 @@ RSpec.describe "Provider-agnostic structured completion" do
         status: 200,
         headers: {"Content-Type" => "application/json"},
         body: {
-          id: "resp_refused", object: "response", status: "completed", model: "gpt-4o-2024-08-06",
+          id: "resp_refused", object: "response", status: "completed", model: "gpt-5-nano-2025-08-07",
           output: [{type: "message", id: "msg_r", role: "assistant",
                     content: [{type: "refusal", refusal: "I can't help with that."}]}],
           usage: {input_tokens: 20, output_tokens: 6, total_tokens: 26}
+        }.to_json
+      )
+
+      response = Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-5-nano", provider: :openai))
+        .complete(messages, output_schema: schema)
+
+      expect(response).to be_refused
+      expect(response.refusal).to eq("I can't help with that.")
+      expect(response.stats.total_tokens).to eq(26)
+    end
+  end
+
+  # gpt-4o and other non-reasoning OpenAI models go through Chat Completions:
+  # ruby_llm 2.2.3 always adds include: ["reasoning.encrypted_content"] to a
+  # Responses request, which OpenAI rejects for them with a 400
+  context "with OpenAI Chat Completions (a non-reasoning model)" do
+    let(:endpoint) { "https://api.openai.com/v1/chat/completions" }
+
+    before do
+      configure { |c| c.access_token = "sk-openai-test" }
+
+      stub_request(:post, endpoint).to_return(
+        status: 200,
+        headers: {"Content-Type" => "application/json"},
+        body: {
+          id: "chatcmpl-B9MBs8CjcvOU2jLn4n570S5qMJKcT",
+          object: "chat.completion",
+          created: 1_741_570_283,
+          model: "gpt-4o-2024-08-06",
+          choices: [{
+            index: 0,
+            message: {role: "assistant", content: JSON.generate(verdict), refusal: nil},
+            finish_reason: "stop"
+          }],
+          usage: {prompt_tokens: 36, completion_tokens: 12, total_tokens: 48}
+        }.to_json
+      )
+    end
+
+    it "parses the structured reply and reports OpenAI's model and tokens" do
+      response = Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-4o", provider: :openai))
+        .complete(messages, output_schema: schema, fail_on_error: true)
+
+      expect(response).to be_successful
+      expect(response.content).to eq(verdict)
+      expect(response.stats.model).to eq("gpt-4o-2024-08-06")
+      expect([response.stats.prompt_tokens, response.stats.completion_tokens, response.stats.total_tokens]).to eq([36, 12, 48])
+    end
+
+    it "sends a strict JSON schema and none of the Responses-only fields OpenAI rejects" do
+      Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-4o", provider: :openai))
+        .complete(messages, output_schema: schema, fail_on_error: true)
+
+      assert_requested(:post, endpoint) do |request|
+        body = JSON.parse(request.body)
+        expect(request.headers["Authorization"]).to eq("Bearer sk-openai-test")
+        expect(body.dig("response_format", "type")).to eq("json_schema")
+        expect(body.dig("response_format", "json_schema", "strict")).to be(true)
+        expect(body.keys).not_to include("include", "store", "top_p", "frequency_penalty", "presence_penalty")
+      end
+      assert_not_requested(:post, "https://api.openai.com/v1/responses")
+    end
+
+    it "reads a Chat Completions refusal" do
+      stub_request(:post, endpoint).to_return(
+        status: 200,
+        headers: {"Content-Type" => "application/json"},
+        body: {
+          id: "chatcmpl-refused", object: "chat.completion", model: "gpt-4o-2024-08-06",
+          choices: [{index: 0, message: {role: "assistant", content: nil, refusal: "I can't help with that."}, finish_reason: "stop"}],
+          usage: {prompt_tokens: 20, completion_tokens: 6, total_tokens: 26}
         }.to_json
       )
 
@@ -165,7 +236,6 @@ RSpec.describe "Provider-agnostic structured completion" do
 
       expect(response).to be_refused
       expect(response.refusal).to eq("I can't help with that.")
-      expect(response.stats.total_tokens).to eq(26)
     end
   end
 end

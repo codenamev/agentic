@@ -13,10 +13,16 @@ module Agentic
   class LlmConfig
     # Settings LlmConfig has its own attribute for; anything else handed to
     # {#merge} lands in {#additional_options}
-    ATTRIBUTES = %i[model provider max_tokens temperature top_p frequency_penalty presence_penalty].freeze
+    ATTRIBUTES = %i[model provider protocol max_tokens temperature top_p frequency_penalty presence_penalty].freeze
 
     # @return [String] The model to use for LLM requests
     attr_accessor :model
+
+    # @return [Symbol, nil] The RubyLLM wire protocol (:responses,
+    #   :chat_completions, ...); nil lets RubyLlmChat choose: Chat Completions
+    #   for OpenAI models RubyLLM doesn't mark as reasoning models, RubyLLM's
+    #   default otherwise
+    attr_reader :protocol
 
     # @return [Symbol, nil] The RubyLLM provider slug (:openai, :anthropic,
     #   :gemini, :ollama, ...). nil lets RubyLLM resolve it from its model
@@ -50,10 +56,12 @@ module Agentic
     # @param top_p [Float, nil] The top_p parameter (0.0-1.0); nil leaves it unsent
     # @param frequency_penalty [Float, nil] The frequency penalty (-2.0-2.0); nil leaves it unsent
     # @param presence_penalty [Float, nil] The presence penalty (-2.0-2.0); nil leaves it unsent
+    # @param protocol [Symbol, String, nil] The RubyLLM wire protocol; nil chooses automatically
     # @param additional_options [Hash] Additional provider request fields
     def initialize(
       model: "gpt-4o-2024-08-06",
       provider: nil,
+      protocol: nil,
       max_tokens: nil,
       temperature: 0.7,
       top_p: nil,
@@ -63,12 +71,19 @@ module Agentic
     )
       @model = model
       self.provider = provider
+      self.protocol = protocol
       @max_tokens = max_tokens
       @temperature = temperature
       @top_p = top_p
       @frequency_penalty = frequency_penalty
       @presence_penalty = presence_penalty
       @additional_options = additional_options
+    end
+
+    # @param value [Symbol, String, nil] the RubyLLM wire protocol
+    # @return [void]
+    def protocol=(value)
+      @protocol = value.nil? ? nil : value.to_s.strip.downcase.to_sym
     end
 
     # @param value [Symbol, String, nil] the RubyLLM provider slug
