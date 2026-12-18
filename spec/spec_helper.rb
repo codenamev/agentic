@@ -17,6 +17,16 @@ SimpleCov.start do
   add_group "Errors", "lib/agentic/errors/"
 end
 
+# Specs must never write to the real ~/.agentic: observability, the agent
+# store and the ledger all default to paths under Dir.home, and some are
+# computed when their files load. Point HOME at a scratch directory before
+# agentic loads (SPEC_AGENTIC_HOME below covers the store and ledger).
+require "tmpdir"
+require "fileutils"
+SPEC_HOME = Dir.mktmpdir("agentic-spec-user-home")
+ENV["HOME"] = SPEC_HOME
+at_exit { FileUtils.remove_entry(SPEC_HOME) if File.directory?(SPEC_HOME) }
+
 require "agentic"
 
 # Agentic requires RubyLLM lazily; load it up front so specs that stub_const
@@ -32,7 +42,6 @@ require "vcr"
 # message. VCR/WebMock intercept all HTTP anyway.
 # Assembly stores agents and the ledger lives beside the store, so point
 # both at a scratch directory instead of ~/.agentic
-require "tmpdir"
 SPEC_AGENTIC_HOME = Dir.mktmpdir("agentic-spec-home")
 at_exit { FileUtils.remove_entry(SPEC_AGENTIC_HOME) if File.directory?(SPEC_AGENTIC_HOME) }
 Agentic.configure do |config|
