@@ -93,7 +93,7 @@ module Agentic
         chat.complete
       end
 
-      raise_if_waiting_on_person(chat, state)
+      raise_if_waiting_on_person(chat, state, message)
       turn(chat, message, denied: state&.denials? || false)
     rescue Errors::LlmError, Errors::ToolInputRequiredError, ArgumentError
       raise
@@ -256,14 +256,16 @@ module Agentic
 
     # A chat whose turn ended on tool calls that wait for an approval or an
     # answer has no final reply yet. Raise so the orchestrator pauses the
-    # task instead of parsing a half-finished turn.
-    def raise_if_waiting_on_person(chat, state)
+    # task instead of parsing a half-finished turn. The requests made so far
+    # were billed, so the error carries what they used and cost.
+    def raise_if_waiting_on_person(chat, state, message)
       return unless state
 
       questions = chat.pending_questions
       return if questions.empty?
 
-      raise Errors::ToolInputRequiredError.from_questions(questions, chat_state: chat_state(chat, state))
+      raise Errors::ToolInputRequiredError.from_questions(questions, chat_state: chat_state(chat, state),
+        usage: pause_usage(chat, message), cost: turn_cost(chat))
     end
 
     def chat_state(chat, state)
@@ -285,11 +287,24 @@ module Agentic
     # one; Chat#tokens sums every request the chat made. Falls back to the
     # message when the chat recorded no counts, so unknown stays nil.
     def turn(chat, message, denied:)
-      input, output = token_counts(chat.tokens)
-      input, output = token_counts(message.tokens) if input.nil? && output.nil?
+      input, output = turn_tokens(chat, message)
 
       ChatTurn.new(message: message, tool_results: tool_results(chat),
         input_tokens: input, output_tokens: output, denied: denied, cost: turn_cost(chat))
+    end
+
+    def turn_tokens(chat, message)
+      input, output = token_counts(chat.tokens)
+      (input.nil? && output.nil?) ? token_counts(message&.tokens) : [input, output]
+    end
+
+    # @return [Hash, nil] token counts under the journal's field names; nil
+    #   when the provider reported none
+    def pause_usage(chat, message)
+      input, output = turn_tokens(chat, message)
+      return nil if input.nil? && output.nil?
+
+      {prompt_tokens: input.to_i, completion_tokens: output.to_i, total_tokens: input.to_i + output.to_i}
     end
 
     # What the turn cost in USD, from RubyLLM's pricing registry. nil when

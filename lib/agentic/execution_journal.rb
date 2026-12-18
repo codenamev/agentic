@@ -30,7 +30,8 @@ module Agentic
       # @!attribute [r] costs
       #   @return [Hash{String=>Float}] task id => USD summed over its
       #     task_succeeded and task_failed lines that carried a cost (every
-      #     priced attempt, retries included)
+      #     priced attempt, retries and turns that paused for a person
+      #     included)
       # @!attribute [r] compositions
       #   @return [Hash{String=>Hash}] task id => the agent_built entry
       #     ({composition_id:, signature:, composition:, chosen_by:, reason:});
@@ -176,7 +177,7 @@ module Agentic
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
             error: failure.message, error_type: failure.type,
             retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil,
-            **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil))
+            **pause_token_fields(failure), **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil))
         end,
         task_awaiting_human: chain(hooks[:task_awaiting_human]) do |task_id:, task:, failure:|
           record(:task_awaiting_human, task_id: task_id, description: task.description,
@@ -330,7 +331,9 @@ module Agentic
         end
         open_task_ids << entry[:task_id] if TASK_EVENTS.include?(entry[:event]) && !open_task_ids.include?(entry[:task_id])
 
-        # Every priced attempt was billed, a failed one before a retry too
+        # Every priced attempt was billed, a failed one before a retry too.
+        # A tool-level pause is priced on its task_failed line, and a resumed
+        # turn prices only its own requests, so the two never overlap.
         if %w[task_succeeded task_failed].include?(entry[:event]) && entry[:cost].is_a?(Numeric)
           state.costs[entry[:task_id]] = state.costs.fetch(entry[:task_id], 0) + entry[:cost]
         end
@@ -444,6 +447,16 @@ module Agentic
     def failure_model_fields(failure)
       model = failure.model if failure.respond_to?(:model)
       model ? {model: model} : {}
+    end
+
+    # Tokens a turn used before it paused for a person, for its task_failed
+    # line. They go there and not on task_awaiting_human, which follows it
+    # for the same attempt, so each attempt's spend is on one line.
+    # @param failure [TaskFailure]
+    # @return [Hash] prompt/completion/total token counts, or empty
+    def pause_token_fields(failure)
+      pause = failure.respond_to?(:pause) ? failure.pause : nil
+      pause&.dig(:usage) || {}
     end
 
     # USD for a task line. Absent when RubyLLM couldn't price the model, so
