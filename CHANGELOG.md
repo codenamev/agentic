@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
 ### Added
 - **Any RubyLLM provider (ADR-024).** `LlmConfig` gains `provider:` (a RubyLLM provider slug such as `:anthropic`, `:gemini`, `:ollama`; `nil` lets RubyLLM resolve it from the model registry, or means `:openai` behind a custom base URL). Local providers (Ollama, GPUStack) skip the model registry. CLI: `--provider` sets it for `plan` and `execute`
 - `LegacyConfiguration#ruby_llm { |config| ... }` sets any RubyLLM configuration key for agentic's chats only; `#ruby_llm_context` returns that private context (a copy of RubyLLM's global configuration, with agentic's OpenAI overlay and the `ruby_llm` blocks applied), and `#configured_providers` lists the providers it has credentials for
