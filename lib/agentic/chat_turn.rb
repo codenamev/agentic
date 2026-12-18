@@ -17,13 +17,18 @@ module Agentic
   #   @return [Integer, nil] completion tokens for the whole turn; nil when unknown
   # @!attribute [r] denied
   #   @return [Boolean] whether a person denied one of the turn's tool calls
-  ChatTurn = Data.define(:message, :tool_results, :input_tokens, :output_tokens, :denied) do
+  # @!attribute [r] cost
+  #   @return [Float, nil] USD for every provider request the turn made
+  #     (RubyLLM's Chat#cost total); nil when RubyLLM can't price the
+  #     model. Unknown is never zero.
+  ChatTurn = Data.define(:message, :tool_results, :input_tokens, :output_tokens, :denied, :cost) do
     # @param message [RubyLLM::Message] the model's final reply
     # @param tool_results [Array<String>] each tool's output
     # @param input_tokens [Integer, nil] prompt tokens; nil when unknown
     # @param output_tokens [Integer, nil] completion tokens; nil when unknown
     # @param denied [Boolean] whether a person denied a tool call
-    def initialize(message:, tool_results: [], input_tokens: nil, output_tokens: nil, denied: false)
+    # @param cost [Float, nil] USD for the turn; nil when unknown
+    def initialize(message:, tool_results: [], input_tokens: nil, output_tokens: nil, denied: false, cost: nil)
       super
     end
 

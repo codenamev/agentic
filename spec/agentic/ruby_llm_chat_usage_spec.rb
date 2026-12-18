@@ -73,4 +73,35 @@ RSpec.describe Agentic::RubyLlmChat, "usage across tool rounds" do
     expect([response.input_tokens, response.output_tokens]).to eq([230, 30])
     expect(response.stats.total_tokens).to eq(260)
   end
+
+  it "leaves the cost unknown, not zero, for a model RubyLLM can't price" do
+    response = runner.run(messages: messages, config: config)
+
+    expect(response.cost).to be_nil
+    expect(response.stats.cost).to be_nil
+  end
+end
+
+RSpec.describe Agentic::RubyLlmChat, "cost" do
+  include WebMock::API
+
+  around { |example| VCR.turned_off { example.run } }
+  after { WebMock.reset! }
+
+  it "prices a turn on a model RubyLLM knows" do
+    context = RubyLLM.context { |c| c.openai_api_key = "test" }
+    runner = described_class.new(context: context)
+    body = {
+      id: "resp_1", object: "response", model: "gpt-4o-mini", status: "completed",
+      output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: "hi"}]}],
+      usage: {input_tokens: 1_000_000, output_tokens: 0, total_tokens: 1_000_000}
+    }.to_json
+    stub_request(:post, "https://api.openai.com/v1/responses")
+      .to_return(status: 200, body: body, headers: {"Content-Type" => "application/json"})
+
+    turn = runner.run(messages: [{role: "user", content: "hi"}], config: Agentic::LlmConfig.new(model: "gpt-4o-mini", provider: :openai))
+
+    expect(turn.cost).to be_a(Float).and be > 0
+    expect(turn.stats.cost).to eq(turn.cost)
+  end
 end

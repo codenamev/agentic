@@ -209,9 +209,10 @@ module Agentic
           stats: stats_from(agent)
         )
       rescue => e
+        stats = stats_from(agent)
         @failure = TaskFailure.from_exception(e, {
           agent_id: agent.respond_to?(:id) ? agent.id : nil
-        })
+        }, model: failed_model(agent, stats), cost: stats&.cost)
 
         old_status = @status
         @status = @failure.declined? ? :declined : :failed
@@ -233,7 +234,7 @@ module Agentic
           task_id: @id,
           success: false,
           failure: @failure,
-          stats: stats_from(agent)
+          stats: stats
         )
       end
     end
@@ -243,6 +244,16 @@ module Agentic
     # @return [GenerationStats, nil]
     def stats_from(agent)
       agent.last_stats if agent.respond_to?(:last_stats)
+    end
+
+    # The model a failed attempt ran on: what the provider answered with,
+    # else what the agent was configured to call (an HTTP error leaves no
+    # answer). nil for agents that aren't Agentic::Agent.
+    # @param agent [Agent, Object] The agent that failed
+    # @param stats [GenerationStats, nil] Its last stats
+    # @return [String, nil]
+    def failed_model(agent, stats)
+      stats&.model || (agent.model if agent.is_a?(Agent))
     end
 
     # Retries a failed task

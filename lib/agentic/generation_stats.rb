@@ -24,6 +24,10 @@ module Agentic
     #   the response didn't say
     attr_reader :model
 
+    # @return [Float, nil] What the generation cost in USD, as RubyLLM priced
+    #   it; nil when the model has no known pricing (never a false zero)
+    attr_reader :cost
+
     # Initializes a new generation statistics object
     # @param id [String] The ID of the generation
     # @param prompt_tokens [Integer] The number of prompt tokens
@@ -33,9 +37,11 @@ module Agentic
     # @param usage_reported [Boolean] Whether the provider reported token usage;
     #   false when the counts are zero-filled placeholders
     # @param model [String, nil] The model that produced the generation
-    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true, model: nil)
+    # @param cost [Float, nil] USD, nil when unknown
+    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true, model: nil, cost: nil)
       @id = id
       @model = model
+      @cost = cost
       @prompt_tokens = prompt_tokens
       @completion_tokens = completion_tokens
       @total_tokens = total_tokens
@@ -58,7 +64,8 @@ module Agentic
         prompt_tokens: @prompt_tokens,
         completion_tokens: @completion_tokens,
         total_tokens: @total_tokens,
-        model: @model
+        model: @model,
+        cost: @cost
       }.compact
     end
 
@@ -79,7 +86,8 @@ module Agentic
         total_tokens: input.to_i + output.to_i,
         raw_stats: body&.fetch("usage", nil) || {},
         usage_reported: turn.usage_reported?,
-        model: turn.model
+        model: turn.model,
+        cost: turn.respond_to?(:cost) ? turn.cost : nil
       )
     end
   end
