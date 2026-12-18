@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
 - **The assembly loop closes (ADR-025).** Two runs of the same seed now pick differently, on the record, because of the first run's evidence. `spec/integration/assembly_loop_spec.rb` proves it offline
 - `Agentic::Composition`: an immutable value for what a task ran with (sorted capabilities with versions, model, provider), with a stable 12-hex `#id` and `Composition.signature(requirement_names, role)` for the slot it fills. `Agentic::AssemblyChoice` (composition, signature, `chosen_by`, reason), set on `Agent#assembly`
