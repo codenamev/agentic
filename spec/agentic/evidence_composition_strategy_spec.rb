@@ -1,0 +1,175 @@
+# frozen_string_literal: true
+
+require "spec_helper"
+require "tmpdir"
+
+RSpec.describe Agentic::EvidenceCompositionStrategy do
+  let(:dir) { Dir.mktmpdir("agentic_strategy") }
+  let(:ledger) { Agentic::CompositionLedger.new(path: File.join(dir, "ledger.json")) }
+  let(:registry) { Agentic::AgentCapabilityRegistry.instance }
+  let(:requirements) { {"summarize" => {importance: 1.0, version_constraint: nil}} }
+  let(:signature) { "writer:summarize" }
+  let(:candidate_models) { [] }
+  let(:strategy) do
+    described_class.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai, candidate_models: candidate_models)
+  end
+
+  def register(version)
+    spec = Agentic::CapabilitySpecification.new(name: "summarize", description: "Summarizes", version: version)
+    registry.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
+  end
+
+  # Folds one plan in which each [composition, outcome] ran once
+  def evidence(*runs, into: ledger)
+    path = File.join(dir, "run-#{SecureRandom.hex(3)}.jsonl")
+    journal = Agentic::ExecutionJournal.new(path: path)
+    runs.each do |composition, outcome|
+      task_id = SecureRandom.uuid
+      journal.record(:agent_built, task_id: task_id, description: "d", signature: signature,
+        composition_id: composition.id, composition: composition.to_h, chosen_by: "default", reason: "r")
+      if outcome == :success
+        journal.record(:task_succeeded, task_id: task_id, description: "d", output: "ok")
+      else
+        journal.record(:task_failed, task_id: task_id, description: "d", error: "boom")
+      end
+    end
+    journal.record(:plan_completed, plan_id: SecureRandom.uuid, status: "completed")
+    into.fold(Agentic::ExecutionJournal.replay(path: path))
+  end
+
+  before do
+    registry.clear
+    register("1.0.0")
+  end
+
+  after do
+    registry.clear
+    FileUtils.remove_entry(dir)
+  end
+
+  describe "#candidates" do
+    it "lists the default, then same-major versions newest first, then candidate models" do
+      register("1.2.0")
+      register("1.1.0")
+      register("2.0.0")
+      strategy = described_class.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai,
+        candidate_models: ["model-b", {model: "model-c", provider: "anthropic"}, "model-a"])
+
+      described = strategy.candidates(requirements, registry).map do |c|
+        [c.capabilities.first[:version], c.model, c.provider]
+      end
+
+      # The default strategy picks the latest version (2.0.0); its same major has no other
+      expect(described).to eq([
+        ["2.0.0", "model-a", "openai"],
+        ["2.0.0", "model-b", nil],
+        ["2.0.0", "model-c", "anthropic"]
+      ])
+    end
+
+    it "offers the other versions within the chosen major" do
+      register("1.1.0")
+      pinned = {"summarize" => {importance: 1.0, version_constraint: "1.0.0"}}
+
+      versions = strategy.candidates(pinned, registry).map { |c| c.capabilities.first[:version] }
+
+      expect(versions).to eq(%w[1.0.0 1.1.0])
+    end
+  end
+
+  describe "#choose" do
+    let(:candidate_models) { ["model-b", "model-c"] }
+    let(:a) { strategy.candidates(requirements, registry)[0] }
+    let(:b) { strategy.candidates(requirements, registry)[1] }
+    let(:c) { strategy.candidates(requirements, registry)[2] }
+
+    it "takes the default, chosen_by default, without evidence" do
+      choice = strategy.choose(requirements, registry)
+
+      expect(choice).to have_attributes(composition: a, chosen_by: "default", signature: signature,
+        reason: "no evidence for writer:summarize; default selection")
+      expect(strategy.evidence?(requirements, registry)).to be false
+    end
+
+    it "tries an untried candidate before a retired one, in default order" do
+      evidence([a, :failure])
+
+      choice = strategy.choose(requirements, registry)
+
+      expect(choice).to have_attributes(composition: b, chosen_by: "evidence",
+        reason: "#{a.id} lost 0/1; trying #{b.id} (untried)")
+      expect(strategy.evidence?(requirements, registry)).to be true
+    end
+
+    it "picks the promoted composition" do
+      evidence([a, :failure], [b, :success])
+
+      expect(strategy.choose(requirements, registry)).to have_attributes(composition: b, chosen_by: "evidence",
+        reason: "#{b.id} promoted: won 1/1")
+    end
+
+    it "breaks score ties by default order" do
+      evidence([a, :success], [a, :failure], [b, :success], [b, :failure])
+
+      choice = strategy.choose(requirements, registry)
+
+      expect(choice.composition).to eq(a)
+      expect(choice.reason).to eq("#{b.id} scores 0.50 (1/2); picking #{a.id} (1/2, scores 0.50)")
+    end
+
+    it "prefers a better record over an untried candidate" do
+      unpromoted = Agentic::CompositionLedger.new(path: File.join(dir, "strict.json"), min_runs: 10)
+      strategy = described_class.new(ledger: unpromoted, role: "Writer", model: "model-a", provider: :openai,
+        candidate_models: candidate_models)
+      evidence([b, :success], [b, :success], into: unpromoted)
+
+      choice = strategy.choose(requirements, registry)
+
+      expect(choice.composition).to eq(b)
+      expect(choice.reason).to eq("picking #{b.id} (2/2, scores 0.75)")
+    end
+
+    it "falls back to the least bad when every candidate is retired" do
+      evidence([a, :failure], [b, :failure], [c, :failure], [c, :failure])
+
+      choice = strategy.choose(requirements, registry)
+
+      expect(choice.composition).to eq(a)
+      expect(choice.reason).to start_with("every candidate lost")
+    end
+
+    it "is deterministic" do
+      evidence([a, :failure])
+
+      picks = Array.new(5) { strategy.choose(requirements, registry).composition.id }
+
+      expect(picks.uniq).to eq([b.id])
+    end
+
+    it "chooses without evidence when the ledger is damaged" do
+      File.write(ledger.path, "{nope")
+      allow(Agentic.logger).to receive(:warn)
+
+      expect(strategy.choose(requirements, registry).chosen_by).to eq("default")
+      expect(Agentic.logger).to have_received(:warn).with(/choosing without evidence/)
+    end
+
+    it "keeps the pick as last_choice when used as a composition strategy" do
+      capabilities = strategy.select_capabilities(requirements, registry)
+
+      expect(capabilities).to eq([{name: "summarize", version: "1.0.0"}])
+      expect(strategy.last_choice.composition).to eq(a)
+    end
+  end
+
+  it "describes a stored agent's parts as chosen_by store" do
+    agent = Agentic::Agent.build { |a| a.role = "Writer" }
+    agent.add_capability("summarize", "1.0.0")
+
+    choice = strategy.store_choice(agent, requirements)
+
+    expect(choice).to have_attributes(chosen_by: "store", signature: signature)
+    expect(choice.composition).to eq(Agentic::Composition.new(capabilities: [{name: "summarize", version: "1.0.0"}], model: "model-a", provider: "openai"))
+    expect(choice.reason).to include("stored agent \"Writer\" matched")
+  end
+end

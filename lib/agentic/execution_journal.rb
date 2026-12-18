@@ -155,8 +155,11 @@ module Agentic
     # @param ledger [CompositionLedger, nil] When given, the journal is
     #   replayed and folded into it at plan_completed (ADR-025 point 4). A
     #   fold that fails is logged, never raised: the run already happened.
+    # @param more_hooks [Hash] Hooks given as keywords (the pre-0.5 call
+    #   style, `lifecycle_hooks(after_task_success: ...)`), merged into hooks
     # @return [Hash] Hooks that journal each event, then delegate
-    def lifecycle_hooks(hooks = {}, ledger: nil)
+    def lifecycle_hooks(hooks = {}, ledger: nil, **more_hooks)
+      hooks = hooks.merge(more_hooks)
       {
         after_agent_build: chain(hooks[:after_agent_build]) do |task_id:, task:, agent:, build_duration:|
           choice = agent.assembly if agent.is_a?(Agent)

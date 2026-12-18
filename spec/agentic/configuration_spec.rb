@@ -236,4 +236,30 @@ RSpec.describe Agentic::LegacyConfiguration do
       expect(client.transport.context.config.openai_api_key).to eq("local")
     end
   end
+
+  describe "#candidate_models" do
+    it "is empty by default" do
+      without_env("AGENTIC_CANDIDATE_MODELS") do
+        expect(described_class.new.candidate_models).to eq([])
+      end
+    end
+
+    it "reads comma-separated model names from AGENTIC_CANDIDATE_MODELS" do
+      ENV["AGENTIC_CANDIDATE_MODELS"] = " gpt-4o-mini, ,claude-haiku-4-5 "
+      expect(described_class.new.candidate_models).to eq([
+        {model: "gpt-4o-mini", provider: nil}, {model: "claude-haiku-4-5", provider: nil}
+      ])
+    ensure
+      ENV.delete("AGENTIC_CANDIDATE_MODELS")
+    end
+
+    it "takes model names or model/provider hashes" do
+      config = fresh_configuration
+      config.candidate_models = ["gpt-4o-mini", {"model" => "claude-haiku-4-5", "provider" => :anthropic}, {model: ""}]
+
+      expect(config.candidate_models).to eq([
+        {model: "gpt-4o-mini", provider: nil}, {model: "claude-haiku-4-5", provider: "anthropic"}
+      ])
+    end
+  end
 end

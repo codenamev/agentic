@@ -1,0 +1,81 @@
+# frozen_string_literal: true
+
+module Agentic
+  # The default agent provider from 0.5 on (ADR-025 point 2): assembles each
+  # task's agent from the capability registry, choosing the composition
+  # (capabilities, model, provider) from the ledger's evidence through
+  # EvidenceCompositionStrategy.
+  #
+  # Like DefaultAgentProvider, the agent takes its name, role, purpose and
+  # instructions from the task's agent_spec, and gets an LLM client; the
+  # client uses the chosen composition's model and provider.
+  #
+  # A stored agent that matches the task (PersistentAgentStore) is reused,
+  # recorded as chosen_by "store", unless the ledger has evidence for the
+  # task's signature: then evidence decides and the store is not consulted.
+  #
+  # @example
+  #   provider = Agentic::AssemblingAgentProvider.new(Agentic::LlmConfig.new(model: "gpt-4o-mini"))
+  #   orchestrator.execute_plan(provider)
+  class AssemblingAgentProvider
+    # @return [CompositionLedger, nil] where evidence is read from
+    attr_reader :ledger
+
+    # @param llm_config [LlmConfig, nil] the run's model and settings
+    # @param ledger [CompositionLedger, nil] the evidence; nil chooses without
+    # @param store [Boolean] whether to reuse and keep agents in the agent store
+    # @param candidate_models [Array<Hash, String>] models to try besides
+    #   the run's (defaults to LegacyConfiguration#candidate_models)
+    # @param retire_below [Float] see EvidenceCompositionStrategy
+    def initialize(llm_config = nil, ledger: CompositionLedger.resolve, store: true,
+      candidate_models: Agentic.configuration.candidate_models,
+      retire_below: EvidenceCompositionStrategy::DEFAULT_RETIRE_BELOW)
+      @llm_config = llm_config || LlmConfig.new
+      @ledger = ledger
+      @store = store
+      @candidate_models = candidate_models
+      @retire_below = retire_below
+    end
+
+    # Assembles the agent for a task
+    # @param task [Task] the task that needs an agent
+    # @return [Agent] the agent, with {Agent#assembly} set
+    def get_agent_for_task(task)
+      Agentic.initialize_agent_assembly
+      engine = Agentic.agent_assembly_engine
+      strategy = strategy_for(task)
+
+      requirements = engine.analyze_requirements(task)
+      use_store = @store && !strategy.evidence?(requirements, engine.registry)
+      agent = engine.assemble_agent(task, strategy: strategy, store: use_store)
+      choice = strategy.last_choice || strategy.store_choice(agent, requirements)
+
+      configure(agent, task.agent_spec, choice)
+    end
+
+    private
+
+    def strategy_for(task)
+      EvidenceCompositionStrategy.new(
+        ledger: @ledger, role: task.agent_spec&.name,
+        model: @llm_config.model, provider: @llm_config.provider,
+        candidate_models: @candidate_models, retire_below: @retire_below
+      )
+    end
+
+    # The agent_spec's identity, as DefaultAgentProvider sets it, and an LLM
+    # client on the chosen model
+    def configure(agent, spec, choice)
+      if spec
+        agent.name = spec.name if spec.name
+        agent.role = spec.name if spec.name
+        agent.purpose = spec.description if spec.description
+        agent.instructions = spec.instructions if spec.instructions
+      end
+      composition = choice.composition
+      agent.llm_client = LlmClient.new(@llm_config.merge(model: composition.model, provider: composition.provider))
+      agent.assembly = choice
+      agent
+    end
+  end
+end

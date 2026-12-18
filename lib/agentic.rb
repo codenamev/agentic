@@ -49,13 +49,45 @@ module Agentic
     #   (default 50, AGENTIC_TOOL_CALLS); nil removes the limit
     attr_accessor :tool_calls
 
+    # @return [Array<Hash{Symbol=>String,nil}>] Models assembly may try
+    #   besides the run's own, as {model:, provider:} (provider nil lets
+    #   RubyLLM resolve it). Empty by default; AGENTIC_CANDIDATE_MODELS
+    #   (comma-separated model names) sets it (ADR-025 point 5)
+    attr_reader :candidate_models
+
+    # Turns model names and {model:, provider:} hashes (String or Symbol
+    # keys) into {model:, provider:} hashes, dropping blanks
+    # @param models [Array<String, Hash>, String, nil]
+    # @return [Array<Hash{Symbol=>String,nil}>]
+    def self.normalize_candidate_models(models)
+      Array(models).filter_map do |entry|
+        model, provider = if entry.is_a?(Hash)
+          entry = entry.transform_keys(&:to_sym)
+          [entry[:model], entry[:provider]]
+        else
+          [entry, nil]
+        end
+        model = model.to_s.strip
+        next if model.empty?
+
+        {model: model, provider: (provider.nil? || provider.to_s.strip.empty?) ? nil : provider.to_s.strip}
+      end
+    end
+
     def initialize
       load_connection_from_env
       @agent_store_path = ENV["AGENTIC_AGENT_STORE_PATH"] || File.join(Dir.home, ".agentic", "agents")
       @tools = Tools.resolve(ENV["AGENTIC_TOOLS"])
       @tool_rounds = tool_limit_from_env("AGENTIC_TOOL_ROUNDS", RubyLlmChat::DEFAULT_TOOL_ROUNDS)
       @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmChat::DEFAULT_TOOL_CALLS)
+      self.candidate_models = ENV["AGENTIC_CANDIDATE_MODELS"].to_s.split(",")
       @ruby_llm_settings = []
+    end
+
+    # @param models [Array<String, Hash>] model names, or {model:, provider:} hashes
+    # @return [void]
+    def candidate_models=(models)
+      @candidate_models = self.class.normalize_candidate_models(models)
     end
 
     # Sets RubyLLM configuration for agentic's chats only. The block gets the
@@ -224,25 +256,47 @@ module Agentic
 
   # Plan and execute a goal in one call - the 80% path
   #
+  # Agents are assembled from the capability registry by default
+  # (AssemblingAgentProvider), picking compositions from the ledger's
+  # evidence. With a journal, the run is folded into the ledger when it
+  # finishes, so the next run of the same goal starts from what survived
+  # (ADR-025).
+  #
   # @example Plan and execute a goal (illustrative: requires LLM credentials)
-  #   result = Agentic.run("Summarize this week's support tickets")
+  #   result = Agentic.run("Summarize this week's support tickets", journal: "tickets.jsonl")
   #   puts result.results.values.map(&:output) if result.successful?
   #
   # @param goal [String] What you want done, in plain language
   # @param model [String, nil] Optional LLM model override
   # @param concurrency [Integer] Maximum number of tasks to run at once
+  # @param journal [String, ExecutionJournal, nil] Journal the run (a path
+  #   or a journal); needed for the ledger to learn from it
+  # @param ledger [CompositionLedger, Boolean, nil] The evidence to choose
+  #   from and fold into; false (or AGENTIC_LEDGER=off) runs without one
+  # @param assembly [Boolean] false uses DefaultAgentProvider: plain LLM
+  #   agents, no capabilities, no evidence
   # @return [PlanExecutionResult] The structured execution results
   # @raise [Errors::PlanningFailedError] when the LLM call for planning fails
-  def self.run(goal, model: nil, concurrency: 5)
+  def self.run(goal, model: nil, concurrency: 5, journal: nil, ledger: nil, assembly: true)
     config = LlmConfig.new
     config.model = model if model
 
-    plan = TaskPlanner.new(goal, config).plan
+    registry = nil
+    if assembly
+      initialize_agent_assembly
+      registry = agent_capability_registry
+    end
+    plan = TaskPlanner.new(goal, config, registry: registry).plan
 
-    orchestrator = PlanOrchestrator.new(concurrency_limit: concurrency)
+    ledger = assembly ? CompositionLedger.resolve(ledger) : nil
+    journal = ExecutionJournal.new(path: journal) if journal.is_a?(String)
+    hooks = journal ? journal.lifecycle_hooks(ledger: ledger) : {}
+
+    orchestrator = PlanOrchestrator.new(concurrency_limit: concurrency, lifecycle_hooks: hooks)
     plan.tasks.each { |task_def| orchestrator.add_task(task_def.to_task) }
 
-    orchestrator.execute_plan(DefaultAgentProvider.new(config))
+    provider = assembly ? AssemblingAgentProvider.new(config, ledger: ledger) : DefaultAgentProvider.new(config)
+    orchestrator.execute_plan(provider)
   end
 
   # Guards lazy initialization of the agent assembly system
