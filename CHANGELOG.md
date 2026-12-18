@@ -19,6 +19,10 @@
 - `AgentCompositionStrategy` and `DefaultCompositionStrategy` live in their own files, so Zeitwerk can load them before `AgentAssemblyEngine` (this also fixes loading `LlmAssistedCompositionStrategy` first)
 - Assembly tolerates an `agent_spec` with no name
 
+### Fixed
+- OpenAI models that RubyLLM doesn't mark as reasoning models (gpt-4o, gpt-4o-mini, gpt-4.1, ..., including agentic's default `gpt-4o-2024-08-06`) now use the Chat Completions protocol. Over RubyLLM 2.2.3's default Responses protocol, every such call failed against the real API with a 400 ("Encrypted content is not supported with this model"), because its payload always asks for `include: ["reasoning.encrypted_content"]`. Reasoning models, other providers, unknown models and custom base URLs keep RubyLLM's default. The new `LlmConfig#protocol` (`:responses`, `:chat_completions`) overrides the choice
+- The test suite always uses a fake OpenAI token, so a real `OPENAI_ACCESS_TOKEN` in the shell can no longer appear in requests or failure messages
+
 ### Removed
 - **Breaking:** `Agentic::Learning` (`ExecutionHistoryStore`, `PatternRecognizer`, `StrategyOptimizer`, `Learning.create`, `Learning.lifecycle_hooks`): a second evidence store beside the journal that nothing in the runtime read back (ADR-025, point 7). Migration: use the journal (`ExecutionJournal`, `ReplayedState`) and the composition ledger (ADR-025). 1,589 lines removed from `lib/`
 - `AgentAssemblyEngine#calculate_agent_match_score`: never called (ADR-025, point 7). 27 lines removed from `lib/`

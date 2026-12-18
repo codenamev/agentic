@@ -45,11 +45,56 @@ RSpec.describe Agentic::RubyLlmChat do
     runner.run(messages: messages, config: config, **overrides, &block)
   end
 
+  describe "choosing the wire protocol" do
+    # ruby_llm 2.2.3's Responses payload always asks for
+    # include: ["reasoning.encrypted_content"], which OpenAI rejects for
+    # non-reasoning models with a 400
+    it "uses Chat Completions for an OpenAI model RubyLLM doesn't mark as reasoning" do
+      run
+
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", protocol: :chat_completions))
+    end
+
+    it "keeps RubyLLM's default (Responses) for an OpenAI reasoning model" do
+      config.model = "gpt-5-nano"
+
+      run
+
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-5-nano", protocol: nil))
+    end
+
+    it "keeps RubyLLM's default for other providers" do
+      config.model = "claude-sonnet-4-5"
+      config.provider = :anthropic
+
+      run
+
+      expect(context).to have_received(:chat).with(hash_including(protocol: nil))
+    end
+
+    it "keeps RubyLLM's default for models the registry doesn't know and behind a custom base URL" do
+      config.model = "not-a-registered-model"
+      config.provider = :openai
+      described_class.new(context: context).run(messages: messages, config: config)
+      described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: Agentic::LlmConfig.new(model: "gpt-4o-mini"))
+
+      expect(context).to have_received(:chat).with(hash_including(protocol: nil)).twice
+    end
+
+    it "lets LlmConfig#protocol override the choice" do
+      config.protocol = "responses"
+
+      run
+
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", protocol: :responses))
+    end
+  end
+
   describe "choosing the model and provider" do
     it "leaves the provider to RubyLLM's registry when the config names none" do
       run
 
-      expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: nil, assume_model_exists: false)
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", provider: nil, assume_model_exists: false))
     end
 
     it "uses the config's provider" do
@@ -58,13 +103,13 @@ RSpec.describe Agentic::RubyLlmChat do
 
       run
 
-      expect(context).to have_received(:chat).with(model: "claude-sonnet-4-5", provider: :anthropic, assume_model_exists: false)
+      expect(context).to have_received(:chat).with(hash_including(model: "claude-sonnet-4-5", provider: :anthropic, assume_model_exists: false))
     end
 
     it "means :openai and skips the registry behind a custom OpenAI base URL" do
       described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: config)
 
-      expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: :openai, assume_model_exists: true)
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", provider: :openai, assume_model_exists: true))
     end
 
     it "keeps an explicit non-OpenAI provider in the registry behind a custom OpenAI base URL" do
@@ -72,7 +117,7 @@ RSpec.describe Agentic::RubyLlmChat do
 
       described_class.new(context: context, custom_openai_base: true).run(messages: messages, config: config)
 
-      expect(context).to have_received(:chat).with(model: "gpt-4o-mini", provider: :anthropic, assume_model_exists: false)
+      expect(context).to have_received(:chat).with(hash_including(model: "gpt-4o-mini", provider: :anthropic, assume_model_exists: false))
     end
 
     it "skips the registry for local providers such as Ollama" do
@@ -82,7 +127,7 @@ RSpec.describe Agentic::RubyLlmChat do
 
       run
 
-      expect(context).to have_received(:chat).with(model: "llama3.2", provider: :ollama, assume_model_exists: true)
+      expect(context).to have_received(:chat).with(hash_including(model: "llama3.2", provider: :ollama, assume_model_exists: true))
     end
   end
 

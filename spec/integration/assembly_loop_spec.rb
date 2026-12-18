@@ -37,11 +37,13 @@ RSpec.describe "The assembly loop (ADR-025)" do
     FileUtils.remove_entry(dir)
   end
 
-  def responses_body(model, text)
+  # Both candidates are non-reasoning OpenAI models, so they go through
+  # Chat Completions (see RubyLlmChat#protocol_for)
+  def completion_body(model, text)
     {
-      id: "resp_#{SecureRandom.hex(4)}", object: "response", model: model, status: "completed",
-      output: [{type: "message", id: "msg_1", role: "assistant", content: [{type: "output_text", text: text}]}],
-      usage: {input_tokens: 200, output_tokens: 50, total_tokens: 250}
+      id: "chatcmpl-#{SecureRandom.hex(4)}", object: "chat.completion", model: model,
+      choices: [{index: 0, message: {role: "assistant", content: text}, finish_reason: "stop"}],
+      usage: {prompt_tokens: 200, completion_tokens: 50, total_tokens: 250}
     }.to_json
   end
 
@@ -67,17 +69,17 @@ RSpec.describe "The assembly loop (ADR-025)" do
     registry.register(summarize, Agentic::CapabilityProvider.new(capability: summarize, implementation: ->(_) { {} }))
 
     log = requests
-    stub_request(:post, "https://api.openai.com/v1/responses").to_return do |request|
+    stub_request(:post, "https://api.openai.com/v1/chat/completions").to_return do |request|
       body = JSON.parse(request.body)
-      format_name = body.dig("text", "format", "name")
+      format_name = body.dig("response_format", "json_schema", "name")
       log << [body["model"], format_name]
 
       if format_name == "tasks"
-        json(responses_body(body["model"], plan_reply))
+        json(completion_body(body["model"], plan_reply))
       elsif format_name == "answer_format"
-        json(responses_body(body["model"], format_reply))
+        json(completion_body(body["model"], format_reply))
       elsif body["model"] == model_b
-        json(responses_body(model_b, "- one\n- two\n- three"))
+        json(completion_body(model_b, "- one\n- two\n- three"))
       else
         {status: 400, body: {error: {message: "#{body["model"]} can't do this", type: "invalid_request_error"}}.to_json,
          headers: {"Content-Type" => "application/json"}}

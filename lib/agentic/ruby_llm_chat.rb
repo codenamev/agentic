@@ -129,6 +129,7 @@ module Agentic
       chat = @context.chat(
         model: config.model,
         provider: provider,
+        protocol: protocol_for(config, provider),
         assume_model_exists: assume_model_exists?(provider)
       )
 
@@ -148,6 +149,34 @@ module Agentic
     # except behind a custom base URL, which is an OpenAI-compatible endpoint
     def provider_for(config)
       config.provider || (@custom_openai_base ? :openai : nil)
+    end
+
+    # The wire protocol for the chat. An explicit LlmConfig#protocol wins.
+    # Otherwise OpenAI models that RubyLLM's registry doesn't mark as
+    # reasoning models use Chat Completions: ruby_llm 2.2.3's Responses
+    # payload always asks for include: ["reasoning.encrypted_content"], and
+    # OpenAI rejects that for non-reasoning models (gpt-4o, gpt-4o-mini,
+    # gpt-4.1...) with a 400. Everything else, including unknown models
+    # and custom base URLs, keeps RubyLLM's default.
+    # @param config [LlmConfig]
+    # @param provider [Symbol, nil] the provider the chat is built with
+    # @return [Symbol, nil] nil for RubyLLM's default
+    def protocol_for(config, provider)
+      return config.protocol if config.protocol
+      return nil if @custom_openai_base
+
+      info = registry_model(config.model, provider)
+      return nil unless info && info.provider.to_s == "openai"
+
+      info.supports?(:reasoning) ? nil : :chat_completions
+    end
+
+    # @return [RubyLLM::Model::Info, nil] the registry entry, or nil when
+    #   RubyLLM doesn't know the model
+    def registry_model(model, provider)
+      RubyLLM.models.find(model, provider: provider)
+    rescue RubyLLM::ModelNotFoundError
+      nil
     end
 
     # Model names behind a custom OpenAI base URL, or on a local provider
