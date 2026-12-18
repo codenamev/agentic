@@ -2,14 +2,13 @@
 
 A Ruby gem, library and CLI, for agents that assemble themselves from small, reusable, composable parts. You seed it with a purpose and constraints; it picks capabilities (and other agents) from a versioned store, composes them, runs, observes what happened, and keeps what worked for next time. Plans, parts, and history stay readable and editable, inside boundaries you set. LLM calls go through [RubyLLM](https://rubyllm.com), so any provider it supports (OpenAI, Anthropic, Gemini, Ollama, OpenRouter, ...) works.
 
-## What's New in v0.2.0
+## What's New in v0.4.0
 
-🚀 **Agent Self-Assembly System** - Agents can now dynamically construct themselves based on task requirements<br>
-🎯 **Capability System** - Rich specification and versioning system for agent capabilities<br>
-💾 **Persistent Agent Store** - Save and reuse agents across sessions<br>
-🔧 **Enhanced CLI** - Comprehensive command-line interface with agent and capability management<br>
-📊 **Learning System** - Agents improve over time through execution history analysis<br>
-🎨 **Real-time Feedback** - Progress bars, spinners, and colorized output for better user experience<br>
+- **Any provider.** Every model call goes through [RubyLLM](https://rubyllm.com). Pick one per call with `LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic)`; credentials come from `RubyLLM.configure` or `Agentic.configure { |c| c.ruby_llm { ... } }`.
+- **A smaller core.** About 7,800 lines of unreached subsystems are gone (the Performance framework, Configuration schemas, the Human Intervention Portal, CapabilityOptimizer, CriticFramework/AdaptationEngine, PlanOrchestratorConfig). Pausing for a human runs through the journal (`agentic pending`, `--resume --answer`).
+- **Breaking changes**, from the `LlmConfig`/`LlmClient`/`LlmResponse` API to removed settings, are listed in the [CHANGELOG](CHANGELOG.md#040---2026-12-18).
+
+Where it's headed: [WORLD.md](WORLD.md) and [ADR-024](.architecture/decisions/adrs/ADR-024-reorient-around-the-assembly-loop.md).
 
 ## Demo Video
 
