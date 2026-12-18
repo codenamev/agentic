@@ -58,6 +58,17 @@ module Agentic
       @failures[name.to_sym]
     end
 
+    # @return [Hash{Symbol=>TaskFailure}] A copy of the tolerated failures,
+    #   by declared name
+    def failures
+      @failures.dup
+    end
+
+    # @return [Boolean] True when no named output or failure was recorded
+    def empty?
+      @outputs.empty? && @failures.empty?
+    end
+
     # Named outputs read as methods: task.needs.shipped
     def method_missing(name, *args)
       return @outputs[name] if args.empty? && @outputs.key?(name)
