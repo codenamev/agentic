@@ -338,8 +338,8 @@ orchestrator = Agentic::PlanOrchestrator.new(
 ```
 
 Hooks are a construction-time seam, not a registry: to combine yours with
-hooks another component provides (the learning system builds a set, see
-below), wrap both callables in one lambda that calls each.
+hooks another component provides (`ExecutionJournal#lifecycle_hooks` builds
+a set), wrap both callables in one lambda that calls each.
 
 ### When to reach for which layer
 
@@ -640,125 +640,6 @@ provider = registry.get_provider("comprehensive_report")
 result = provider.execute(data: { sales: [120, 90, 143] })
 ```
 
-## Learning System
-
-Agentic features a Learning System that enables agents to improve over time by capturing execution metrics, recognizing patterns, and optimizing strategies. The Learning System consists of three main components:
-
-### Execution History Store
-
-The ExecutionHistoryStore captures and stores execution metrics and performance data:
-
-```ruby
-# Create a history store
-history_store = Agentic::Learning::ExecutionHistoryStore.new(
-  storage_path: "~/.agentic/history",
-  anonymize: true,
-  retention_days: 30
-)
-
-# Record task execution metrics
-history_store.record_execution(
-  task_id: "task-123",
-  agent_type: "research_agent",
-  duration_ms: 1500,
-  success: true,
-  metrics: { tokens_used: 2000, quality_score: 0.85 }
-)
-
-# Query execution history
-research_tasks = history_store.get_history(agent_type: "research_agent", success: true)
-
-# Calculate metrics
-avg_tokens = history_store.get_metric(:tokens_used, { agent_type: "research_agent" }, :avg)
-```
-
-### Pattern Recognizer
-
-The PatternRecognizer analyzes execution history to identify patterns and optimization opportunities:
-
-```ruby
-history_store = Agentic::Learning::ExecutionHistoryStore.new(storage_path: "history")
-15.times do |i|
-  history_store.record_execution(task_id: "t#{i}", agent_type: "research_agent",
-    duration_ms: 1000 + i * 20, success: i % 4 != 0, metrics: {tokens_used: 1500 + i})
-end
-
-# Create a pattern recognizer
-recognizer = Agentic::Learning::PatternRecognizer.new(
-  history_store: history_store,
-  min_sample_size: 10
-)
-
-# Analyze agent performance
-patterns = recognizer.analyze_agent_performance("research_agent")
-
-# Analyze correlations between properties
-correlation = recognizer.analyze_correlation(:duration_ms, :tokens_used)
-
-# Get optimization recommendations
-recommendations = recognizer.recommend_optimizations("research_agent")
-```
-
-### Strategy Optimizer
-
-The StrategyOptimizer generates improvements for prompts, parameters, and task sequences:
-
-```ruby
-history_store = Agentic::Learning::ExecutionHistoryStore.new(storage_path: "history")
-15.times do |i|
-  history_store.record_execution(task_id: "t#{i}", agent_type: "research_agent",
-    duration_ms: 1000 + i * 20, success: i % 4 != 0, metrics: {tokens_used: 1500 + i})
-end
-recognizer = Agentic::Learning::PatternRecognizer.new(history_store: history_store)
-
-# Create a strategy optimizer (add llm_client: for LLM-enhanced optimizations)
-optimizer = Agentic::Learning::StrategyOptimizer.new(
-  pattern_recognizer: recognizer,
-  history_store: history_store
-)
-
-# Optimize a prompt template
-improved_prompt = optimizer.optimize_prompt_template(
-  "Research the topic: {topic}",
-  "research_agent"
-)
-
-# Optimize LLM parameters
-improved_params = optimizer.optimize_llm_parameters(
-  { temperature: 0.7, max_tokens: 2000 },
-  "research_agent",
-  optimization_strategy: :balanced
-)
-
-# Generate performance report
-report = optimizer.generate_performance_report("research_agent")
-```
-
-### Integrating with Plan Orchestrator
-
-The Learning System can be automatically integrated with the PlanOrchestrator:
-
-```ruby
-# Create the learning system
-learning_system = Agentic::Learning.create(
-  storage_path: "history",
-  auto_optimize: false
-)
-
-# Hooks are a construction-time seam: pass the learning system's hooks
-# to the orchestrator (chaining any hooks you already have)
-orchestrator = Agentic::PlanOrchestrator.new(
-  lifecycle_hooks: Agentic::Learning.lifecycle_hooks(learning_system)
-)
-
-# The orchestrator now records execution metrics automatically
-task = Agentic::Task.new(description: "work", agent_spec: {"name" => "w", "instructions" => "w"})
-orchestrator.add_task(task, agent: ->(_t) { :done })
-orchestrator.execute_plan
-
-learning_system[:history_store].get_history.size # => 1
-```
-
 ## Configuration
 
 ### Choosing a provider
@@ -884,7 +765,6 @@ rspec spec/integration/ --format documentation
 
 The integration tests cover real-world scenarios including:
 - Complex orchestration patterns with dependencies
-- Learning system's pattern recognition capabilities
 - Agent specification and task definition interactions
 - Timeout and retry behaviors
 - Error handling in complex scenarios

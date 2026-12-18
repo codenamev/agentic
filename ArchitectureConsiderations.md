@@ -104,19 +104,9 @@ Agentic aims to be a domain-agnostic, self-improving framework for AI agent orch
 - Defensive programming with graceful degradation
 - Standardized logging and error reporting
 
-## Learning System
+## Learning System (removed in 0.5)
 
-**Purpose**: Enables the system to improve over time.
-
-**Components**:
-- **ExecutionHistoryStore**: Captures performance data
-- **PatternRecognizer**: Identifies optimization opportunities
-- **StrategyOptimizer**: Improves execution strategies
-
-**Design Principles**:
-- Anonymized telemetry collection
-- Incremental learning with stability guarantees
-- Performance benchmarking against baselines
+The parallel `Learning` stack (`ExecutionHistoryStore`, `PatternRecognizer`, `StrategyOptimizer`) was removed in 0.5 (ADR-025, point 7): it kept a second evidence store that nothing read back. Evidence from past runs lives in one place: the execution journal (`ExecutionJournal`, `ReplayedState`) plus the composition ledger, which feeds agent selection (ADR-025).
 
 ## Observability System
 
@@ -226,9 +216,9 @@ With verification points at each transition. A task that needs a human pauses in
 3. ✅ Add Observable pattern for task state notification
 4. ✅ Create PlanOrchestrator for task execution with Async
 5. ✅ Implement verification hub and basic verification strategies
-6. ~~Implement AdaptationEngine for feedback-driven adjustments~~: Removed in 0.4 with `CriticFramework` (ADR-024, #71). Neither had a caller; the live feedback seam is `lifecycle_hooks` plus `Learning`
+6. ~~Implement AdaptationEngine for feedback-driven adjustments~~: Removed in 0.4 with `CriticFramework` (ADR-024, #71). Neither had a caller; the live feedback seam is `lifecycle_hooks` plus the journal and composition ledger (ADR-025)
 7. ✅ Implement Extension System components (PluginManager, DomainAdapter, ProtocolHandler)
-8. ✅ Implement Learning System components (ExecutionHistoryStore, PatternRecognizer, StrategyOptimizer)
+8. ~~Implement Learning System components (ExecutionHistoryStore, PatternRecognizer, StrategyOptimizer)~~: Removed in 0.5 (ADR-025, point 7). Replaced by the journal (`ExecutionJournal`, `ReplayedState`) plus the composition ledger
 9. ✅ Implement metrics collection
 10. ✅ Implement Streaming Observability System (unified ObservabilityEngine, standardized interfaces)
 11. ✅ Refactor CLI Layer
@@ -252,7 +242,7 @@ For detailed design documentation on specific architectural decisions, see the @
 - Task Observable Pattern
 - Adaptation Engine (removed in 0.4, see ADR-024)
 - Extension System
-- Learning System
+- Learning System (removed in 0.5, see ADR-025)
 - Streaming Observability
 - v0.3.0 Architectural Refactoring (unified interfaces, component separation, factory patterns)
 - Human Intervention Portal (removed in 0.4, see ADR-023 and ADR-024)

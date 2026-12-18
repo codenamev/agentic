@@ -12,7 +12,6 @@ SimpleCov.start do
   add_group "CLI", "lib/agentic/cli/"
   add_group "Verification", "lib/agentic/verification/"
   add_group "Observability", "lib/agentic/observability/"
-  add_group "Learning", "lib/agentic/learning/"
   add_group "Extensions", "lib/agentic/extension/"
   add_group "UI", "lib/agentic/ui/"
   add_group "Errors", "lib/agentic/errors/"
