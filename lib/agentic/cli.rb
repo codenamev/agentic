@@ -975,67 +975,84 @@ module Agentic
         adjust_plan_via_llm(execution_plan, user_input, config)
       end
 
+      if adjusted_plan.equal?(execution_plan)
+        puts UI.colorize("Could not apply that adjustment; keeping the original plan.", :yellow)
+        return execution_plan
+      end
+
       # Show the adjusted plan
       puts UI.colorize("\nAdjusted Plan:", :green)
       puts format_plan(adjusted_plan)
+      changes = wiring_changes(execution_plan, adjusted_plan)
+      if changes.any?
+        puts UI.colorize("How the tasks are wired also changed:", :yellow)
+        changes.each { |change| puts UI.colorize("  - #{change}", :yellow) }
+      end
       puts
 
       adjusted_plan
     end
 
-    # Uses LLM to adjust the plan based on user feedback
+    # Uses LLM to adjust the plan based on user feedback. The plan goes to
+    # the LLM in its own wire format (ExecutionPlan#to_h) and comes back
+    # through TaskDefinition.from_hash, so ids, depends_on, needs, on_failure
+    # and capabilities survive the round trip instead of being flattened.
+    # An adjustment that fails, or that returns a graph the plan cannot run,
+    # leaves the original plan in place.
     # @param execution_plan [ExecutionPlan] The original execution plan
     # @param user_feedback [String] The user's feedback for adjustments
     # @param config [LlmConfig] The LLM configuration
-    # @return [ExecutionPlan] The adjusted execution plan
+    # @return [ExecutionPlan] The adjusted execution plan, or the original
     def adjust_plan_via_llm(execution_plan, user_feedback, config)
       system_message = "You are an expert project planner. Your task is to adjust an existing execution plan based on user feedback."
-
-      current_plan = {
-        tasks: execution_plan.tasks.map do |task|
-          {
-            description: task.description,
-            agent: {
-              name: task.agent.name,
-              description: task.agent.description,
-              instructions: task.agent.instructions
-            }
-          }
-        end,
-        expected_answer: {
-          format: execution_plan.expected_answer.format,
-          sections: execution_plan.expected_answer.sections,
-          length: execution_plan.expected_answer.length
-        }
-      }
+      with_capabilities = execution_plan.tasks.any? { |task| task.capabilities.any? }
 
       user_message = <<~MSG
         Current Plan:
-        #{JSON.pretty_generate(current_plan)}
+        #{JSON.pretty_generate(execution_plan.to_h)}
 
         User Feedback:
         #{user_feedback}
 
         Please adjust the plan based on the user's feedback. Maintain the same structure but modify tasks as requested.
+        Keep each task's id, depends_on, needs and on_failure unless the feedback changes them; a new task gets a short, unique snake_case id, and a task with no id gets an empty one. Every id in depends_on and needs must belong to a task in the adjusted plan. In the adjusted plan, needs is a list of {name, task} pairs.
       MSG
+      if with_capabilities
+        user_message += "Keep each task's capabilities too. Use only capability names already in the plan; never invent one.\n"
+      end
+
+      task_properties = {
+        id: {type: "string"},
+        description: {type: "string"},
+        agent: {
+          type: "object",
+          properties: {
+            name: {type: "string"},
+            description: {type: "string"},
+            instructions: {type: "string"}
+          },
+          required: %w[name description instructions],
+          additionalProperties: false
+        },
+        depends_on: {type: "array", items: {type: "string"}},
+        needs: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {name: {type: "string"}, task: {type: "string"}},
+            required: %w[name task],
+            additionalProperties: false
+          }
+        },
+        on_failure: {type: "string", enum: TaskDefinition::ON_FAILURE_POLICIES}
+      }
+      task_properties[:capabilities] = {type: "array", items: {type: "string"}} if with_capabilities
 
       schema = StructuredOutputs::Schema.new("adjusted_plan") do |s|
         s.array :tasks, items: {
           type: "object",
-          properties: {
-            description: {type: "string"},
-            agent: {
-              type: "object",
-              properties: {
-                name: {type: "string"},
-                description: {type: "string"},
-                instructions: {type: "string"}
-              },
-              required: %w[name description instructions],
-              additionalProperties: false
-            }
-          },
-          required: %w[description agent],
+          properties: task_properties,
+          required: task_properties.keys.map(&:to_s),
           additionalProperties: false
         }
         s.object :expected_answer do |o|
@@ -1053,29 +1070,109 @@ module Agentic
       llm_client = Agentic.client(config)
       response = llm_client.complete(messages, output_schema: schema)
 
-      if response.successful?
-        tasks = response.content["tasks"].map do |task_data|
-          TaskDefinition.new(
-            description: task_data["description"],
-            agent: AgentSpecification.new(
-              name: task_data["agent"]["name"],
-              description: task_data["agent"]["description"],
-              instructions: task_data["agent"]["instructions"]
-            )
-          )
-        end
-
-        expected_answer = ExpectedAnswerFormat.new(
-          format: response.content["expected_answer"]["format"],
-          sections: response.content["expected_answer"]["sections"],
-          length: response.content["expected_answer"]["length"]
-        )
-
-        ExecutionPlan.new(tasks, expected_answer)
-      else
+      unless response.successful?
         Agentic.logger.error("Failed to adjust plan: #{response.error&.message || response.refusal}")
-        execution_plan # Return original plan if adjustment fails
+        return execution_plan
       end
+
+      begin
+        raise ArgumentError, "the adjustment is not a plan object" unless response.content.is_a?(Hash)
+
+        tasks = Array(response.content["tasks"]).map { |task_data| adjusted_task_definition(task_data) }
+        raise ArgumentError, "the adjustment returned no tasks" if tasks.empty?
+
+        answer = response.content["expected_answer"]
+        answer = if answer.is_a?(Hash) && answer["sections"].is_a?(Array)
+          ExpectedAnswerFormat.from_hash(answer)
+        else
+          execution_plan.expected_answer
+        end
+        ExecutionPlan.new(tasks, answer).validate!
+      rescue ArgumentError => e
+        Agentic.logger.warn("Discarding plan adjustment, keeping the original plan: #{e.message}")
+        execution_plan
+      end
+    end
+
+    # What an adjustment changed that format_plan doesn't show: ordering,
+    # named inputs, failure policy and capabilities. The user confirms
+    # execution right after this, so each change is named, not judged.
+    # Tasks are matched by id, or by description when they have none.
+    # @param before [ExecutionPlan] The plan the user asked to adjust
+    # @param after [ExecutionPlan] The adjusted plan
+    # @return [Array<String>] One line per change, empty when there are none
+    def wiring_changes(before, after)
+      key = ->(task) { task.id || task.description }
+      old_tasks = before.tasks.to_h { |task| [key.call(task), task] }
+      new_tasks = after.tasks.to_h { |task| [key.call(task), task] }
+
+      removed = (old_tasks.keys - new_tasks.keys).map { |name| "#{name}: no longer in the plan" }
+      removed + new_tasks.flat_map do |name, task|
+        old = old_tasks[name] || TaskDefinition.new(description: task.description, agent: task.agent)
+        task_wiring_changes(old, task).map { |change| "#{name}: #{change}" }
+      end
+    end
+
+    # @param old [TaskDefinition]
+    # @param new [TaskDefinition]
+    # @return [Array<String>]
+    def task_wiring_changes(old, new)
+      changes = []
+      gone = old.dependencies - new.dependencies
+      added = new.dependencies - old.dependencies
+      changes << "no longer runs after #{gone.join(", ")}" if gone.any?
+      changes << "now runs after #{added.join(", ")}" if added.any?
+
+      (old.needs.keys | new.needs.keys).each do |input|
+        from, to = old.needs[input], new.needs[input]
+        next if from == to
+
+        changes << (to ? "input #{input} now comes from #{to}" : "no longer gets input #{input} from #{from}")
+      end
+
+      unless old.on_failure == new.on_failure
+        changes << "on_failure is #{new.on_failure} (was #{old.on_failure})"
+      end
+
+      dropped = old.capabilities - new.capabilities
+      gained = new.capabilities - old.capabilities
+      changes << "loses capabilities #{dropped.join(", ")}" if dropped.any?
+      changes << "gains capabilities #{gained.join(", ")}" if gained.any?
+      changes
+    end
+
+    # Reads one task of an adjusted plan from the LLM's wire shape into a
+    # TaskDefinition: blank ids become nil (so a flat plan stays flat) and
+    # the needs list of {name, task} pairs becomes the {name => id} hash
+    # the plan format stores. A needs hash (the plan's own shape, which the
+    # LLM may echo back from the prompt) is read as-is.
+    # @param task_data [Hash] One task as the LLM returned it
+    # @return [TaskDefinition]
+    # @raise [ArgumentError] If the task has no description or no complete agent, or wires a needs name twice
+    def adjusted_task_definition(task_data)
+      agent = task_data["agent"] if task_data.is_a?(Hash)
+      unless agent.is_a?(Hash) && %w[name description instructions].all? { |key| agent[key].is_a?(String) }
+        raise ArgumentError, "adjusted task is not a task object with a complete agent: #{task_data.inspect}"
+      end
+
+      description = task_data["description"]
+      unless description.is_a?(String) && !description.strip.empty?
+        raise ArgumentError, "adjusted task has no description: #{task_data.inspect}"
+      end
+
+      needs = task_data["needs"]
+      needs = needs.map { |name, task| {"name" => name, "task" => task} } if needs.is_a?(Hash)
+      needs = Array(needs).select { |entry| entry.is_a?(Hash) && !entry["name"].to_s.strip.empty? && !entry["task"].to_s.strip.empty? }
+      duplicates = needs.map { |entry| entry["name"] }.tally.select { |_, count| count > 1 }.keys
+      raise ArgumentError, "adjusted task wires needs name(s) #{duplicates.join(", ")} more than once" if duplicates.any?
+
+      needs = needs.to_h { |entry| [entry["name"], entry["task"]] }
+      id = task_data["id"].to_s.strip
+      TaskDefinition.from_hash(task_data.merge(
+        "id" => (id unless id.empty?),
+        "depends_on" => Array(task_data["depends_on"]).reject { |dep| dep.to_s.strip.empty? },
+        "needs" => needs
+      ))
     end
 
     # Configures logging based on command options

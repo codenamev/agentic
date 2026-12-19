@@ -287,6 +287,85 @@ RSpec.describe Agentic::CLI do
     end
   end
 
+  describe "#adjust_plan_with_user_input" do
+    subject(:cli) { described_class.new }
+
+    let(:agent) { Agentic::AgentSpecification.new(name: "Agent", description: "does", instructions: "do it") }
+    let(:answer) { Agentic::ExpectedAnswerFormat.new(format: "report", sections: ["Intro"], length: "short") }
+    let(:plan) do
+      Agentic::ExecutionPlan.new([
+        Agentic::TaskDefinition.new(description: "Research", agent: agent, id: "research"),
+        Agentic::TaskDefinition.new(description: "Write", agent: agent, id: "write", depends_on: ["research"])
+      ], answer)
+    end
+
+    before do
+      allow($stdin).to receive(:gets).and_return("make it shorter\n")
+      allow(Agentic::UI).to receive(:with_spinner) { |_message, &block| block.call }
+      allow(cli).to receive(:format_plan).and_return("formatted plan")
+    end
+
+    it "says so when the adjustment was discarded" do
+      allow(cli).to receive(:adjust_plan_via_llm).and_return(plan)
+
+      expect(cli.send(:adjust_plan_with_user_input, plan, Agentic::LlmConfig.new)).to equal(plan)
+      expect(output.string).to include("keeping the original plan")
+      expect(output.string).not_to include("Adjusted Plan:")
+    end
+
+    def adjusted_output(*tasks)
+      allow(cli).to receive(:adjust_plan_via_llm).and_return(Agentic::ExecutionPlan.new(tasks, answer))
+      cli.send(:adjust_plan_with_user_input, plan, Agentic::LlmConfig.new)
+      output.string
+    end
+
+    def task(id, **options)
+      Agentic::TaskDefinition.new(description: id.capitalize, agent: agent, id: id, **options)
+    end
+
+    it "names a dependency an adjustment removed" do
+      expect(adjusted_output(task("research"), task("write"))).to include("write: no longer runs after research")
+    end
+
+    it "names a changed failure policy" do
+      expect(adjusted_output(task("research", on_failure: "continue"), task("write", depends_on: ["research"])))
+        .to include("research: on_failure is continue (was skip_dependents)")
+    end
+
+    it "names gained and lost capabilities" do
+      plan.tasks.first.capabilities << "web_search"
+
+      expect(adjusted_output(task("research", capabilities: ["file_generation"]), task("write", depends_on: ["research"])))
+        .to include("research: loses capabilities web_search", "research: gains capabilities file_generation")
+    end
+
+    it "names a rewired input even when the upstream task is the same" do
+      text = adjusted_output(task("research"), task("write", needs: {"notes" => "research"}))
+
+      expect(text).to include("write: input notes now comes from research")
+      expect(text).not_to include("runs after")
+    end
+
+    it "names an input an adjustment dropped" do
+      plan.tasks.last.needs["findings"] = "research"
+
+      expect(adjusted_output(task("research"), task("write", depends_on: ["research"])))
+        .to include("write: no longer gets input findings from research")
+    end
+
+    it "names removed tasks and how new ones are wired" do
+      expect(adjusted_output(task("research"), task("review", depends_on: ["research"], on_failure: "continue")))
+        .to include("write: no longer in the plan", "review: now runs after research",
+          "review: on_failure is continue (was skip_dependents)")
+    end
+
+    it "says nothing about wiring when only the wording changed" do
+      reworded = Agentic::TaskDefinition.new(description: "Research briefly", agent: agent, id: "research")
+
+      expect(adjusted_output(reworded, task("write", depends_on: ["research"]))).not_to include("wired also changed")
+    end
+  end
+
   describe "#build_task_graph" do
     subject(:cli) { described_class.new }
 
@@ -332,6 +411,161 @@ RSpec.describe Agentic::CLI do
       expect {
         cli.send(:build_task_graph, [definition("write", depends_on: ["reserch"])])
       }.to raise_error(Thor::Error, /Plan cannot be executed: .*unknown task.*reserch/)
+    end
+  end
+
+  describe "#adjust_plan_via_llm" do
+    subject(:cli) { described_class.new }
+
+    let(:client) { instance_double(Agentic::LlmClient) }
+    let(:agent) { Agentic::AgentSpecification.new(name: "Agent", description: "does", instructions: "do it") }
+    let(:answer) { Agentic::ExpectedAnswerFormat.new(format: "report", sections: ["Intro"], length: "short") }
+    let(:agent_hash) { {"name" => "Agent", "description" => "does", "instructions" => "do it"} }
+    let(:answer_hash) { {"format" => "report", "sections" => ["Intro"], "length" => "short"} }
+
+    let(:graph_plan) do
+      Agentic::ExecutionPlan.new([
+        Agentic::TaskDefinition.new(description: "Research", agent: agent, id: "research", on_failure: "continue"),
+        Agentic::TaskDefinition.new(description: "Write", agent: agent, id: "write",
+          depends_on: ["research"], needs: {"findings" => "research"})
+      ], answer)
+    end
+
+    def wire_task(id, description, depends_on: [], needs: [], on_failure: "skip_dependents", **extra)
+      {"id" => id, "description" => description, "agent" => agent_hash, "depends_on" => depends_on,
+       "needs" => needs, "on_failure" => on_failure}.merge(extra.transform_keys(&:to_s))
+    end
+
+    def respond_with(tasks)
+      allow(Agentic).to receive(:client).and_return(client)
+      allow(client).to receive(:complete).and_return(
+        Agentic::LlmResponse.success({"tasks" => tasks, "expected_answer" => answer_hash})
+      )
+    end
+
+    def adjust(plan)
+      cli.send(:adjust_plan_via_llm, plan, "tweak it", Agentic::LlmConfig.new)
+    end
+
+    it "sends the plan's graph to the LLM and keeps it in the adjusted plan" do
+      respond_with([
+        wire_task("research", "Research deeper", on_failure: "continue"),
+        wire_task("write", "Write", depends_on: ["research"], needs: [{"name" => "findings", "task" => "research"}])
+      ])
+
+      adjusted = adjust(graph_plan)
+
+      expect(client).to have_received(:complete) do |messages, output_schema:|
+        expect(messages.last[:content]).to include('"depends_on"', '"needs"', '"on_failure"')
+        properties = output_schema.to_hash[:schema][:properties][:tasks][:items][:properties]
+        expect(properties.keys).to include(:id, :depends_on, :needs, :on_failure)
+        expect(properties).not_to have_key(:capabilities)
+      end
+
+      research, write = adjusted.tasks
+      expect(research.description).to eq("Research deeper")
+      expect(research.on_failure).to eq("continue")
+      expect(write.id).to eq("write")
+      expect(write.depends_on).to eq(["research"])
+      expect(write.needs).to eq({"findings" => "research"})
+    end
+
+    it "keeps a flat plan flat when the LLM returns blank ids" do
+      flat = Agentic::ExecutionPlan.new([
+        Agentic::TaskDefinition.new(description: "One", agent: agent),
+        Agentic::TaskDefinition.new(description: "Two", agent: agent)
+      ], answer)
+      respond_with([wire_task("", "One"), wire_task(" ", "Two", depends_on: [""], needs: [{"name" => "", "task" => ""}])])
+
+      adjusted = adjust(flat)
+
+      expect(adjusted).not_to equal(flat)
+      expect(adjusted.tasks.map(&:id)).to eq([nil, nil])
+      expect(adjusted.tasks.flat_map(&:dependencies)).to be_empty
+    end
+
+    it "round-trips capabilities when the plan carries them" do
+      plan = Agentic::ExecutionPlan.new([
+        Agentic::TaskDefinition.new(description: "Generate", agent: agent, id: "gen", capabilities: ["file_generation"])
+      ], answer)
+      respond_with([wire_task("gen", "Generate", capabilities: ["file_generation"])])
+
+      adjusted = adjust(plan)
+
+      expect(client).to have_received(:complete) do |messages, output_schema:|
+        properties = output_schema.to_hash[:schema][:properties][:tasks][:items][:properties]
+        expect(properties).to have_key(:capabilities)
+        expect(messages.last[:content]).to include("never invent one")
+      end
+      expect(adjusted.tasks.first.capabilities).to eq(["file_generation"])
+    end
+
+    it "keeps the original plan when the adjustment's graph cannot run" do
+      respond_with([wire_task("write", "Write", depends_on: ["reserch"])])
+
+      expect(adjust(graph_plan)).to equal(graph_plan)
+    end
+
+    it "reads needs echoed back in the plan's own hash shape" do
+      respond_with([
+        wire_task("research", "Research", on_failure: "continue"),
+        wire_task("write", "Write", depends_on: ["research"], needs: {"findings" => "research"})
+      ])
+
+      expect(adjust(graph_plan).tasks.last.needs).to eq({"findings" => "research"})
+    end
+
+    it "keeps the original plan when the reply is not a plan object" do
+      allow(Agentic).to receive(:client).and_return(client)
+      allow(client).to receive(:complete).and_return(Agentic::LlmResponse.success("not a plan"))
+
+      expect(adjust(graph_plan)).to equal(graph_plan)
+    end
+
+    it "keeps the original plan when a task's agent is incomplete" do
+      respond_with([wire_task("research", "Research").merge("agent" => {})])
+
+      expect(adjust(graph_plan)).to equal(graph_plan)
+    end
+
+    it "keeps the original plan when a task has no description" do
+      [nil, "  "].each do |blank|
+        respond_with([wire_task("research", blank)])
+
+        expect(adjust(graph_plan)).to equal(graph_plan)
+      end
+    end
+
+    it "keeps the original plan when a needs name is wired twice" do
+      respond_with([
+        wire_task("research", "Research"),
+        wire_task("write", "Write", needs: [{"name" => "findings", "task" => "research"}, {"name" => "findings", "task" => "write"}])
+      ])
+
+      expect(adjust(graph_plan)).to equal(graph_plan)
+    end
+
+    it "keeps the original expected answer when sections is not a list" do
+      allow(Agentic).to receive(:client).and_return(client)
+      allow(client).to receive(:complete).and_return(Agentic::LlmResponse.success({
+        "tasks" => [wire_task("research", "Research")],
+        "expected_answer" => answer_hash.merge("sections" => "Intro")
+      }))
+
+      expect(adjust(graph_plan).expected_answer).to equal(answer)
+    end
+
+    it "keeps the original plan when the adjustment returns no tasks" do
+      respond_with([])
+
+      expect(adjust(graph_plan)).to equal(graph_plan)
+    end
+
+    it "keeps the original plan when the LLM call fails" do
+      allow(Agentic).to receive(:client).and_return(client)
+      allow(client).to receive(:complete).and_return(Agentic::LlmResponse.error(Agentic::Errors::LlmError.new("boom")))
+
+      expect(adjust(graph_plan)).to equal(graph_plan)
     end
   end
 
