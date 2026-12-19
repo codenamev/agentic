@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Fixed
+- Adjusting a plan in `agentic plan` keeps its graph. Every adjustment used to drop each task's `id`, `depends_on`, `needs`, `on_failure` and `capabilities`, so the adjusted plan ran flat. The CLI now lists any wiring the adjustment changed before you confirm, and keeps the original plan when the reply can't be used
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
