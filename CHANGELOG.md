@@ -1,6 +1,6 @@
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-18
+## [0.5.0] - 2026-12-21
 
 ### Added
 - **The assembly loop closes (ADR-025).** Two runs of the same seed now pick differently, on the record, because of the first run's evidence. `spec/integration/assembly_loop_spec.rb` proves it offline
