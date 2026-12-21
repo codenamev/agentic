@@ -69,6 +69,8 @@ standardrb --fix
 bundle exec rake release
 ```
 
+Pushing the `vX.Y.Z` tag triggers `.github/workflows/release.yml`, which creates the GitHub Release from that version's CHANGELOG section (`bin/release-notes`). After a release, certify and tag codenamev/agentic-examples to match.
+
 ## Development Guidelines
 
 You are an experienced Ruby on Rails developer, very accurate for details. The

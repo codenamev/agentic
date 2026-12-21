@@ -1,0 +1,20 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Prints one version's CHANGELOG section, for a GitHub Release body.
+#
+#   bin/release-notes 0.5.0          # or v0.5.0
+#   bin/release-notes 0.5.0 CHANGELOG.md
+#
+# Exits 1 when the CHANGELOG has no section for that version.
+
+version = ARGV.fetch(0) { abort "usage: bin/release-notes VERSION [CHANGELOG]" }.delete_prefix("v")
+changelog = File.read(ARGV.fetch(1, File.expand_path("../CHANGELOG.md", __dir__)))
+
+section = changelog.split(/^(?=## \[)/).find { |s| s.start_with?("## [#{version}]") }
+abort "No CHANGELOG section for #{version}" unless section
+
+body = section.sub(/\A## \[[^\n]*\n+/, "").rstrip
+puts "Install: `gem install agentic -v #{version}` ([rubygems](https://rubygems.org/gems/agentic/versions/#{version}))"
+puts
+puts body
