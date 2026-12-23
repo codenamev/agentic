@@ -1,0 +1,80 @@
+{
+  "suite": "e2-ruby-methods",
+  "matrix": "e2-pilot-openrouter",
+  "design": "verdict",
+  "seed": 20261223,
+  "runs_planned": 150,
+  "runs_started": 150,
+  "incomplete": false,
+  "conditional_on": "these effects hold for this composition set, these models and this suite; they are not fixed properties of a part",
+  "decision": {
+    "alpha": 0.05,
+    "rule": "default",
+    "min_gain": 0.1
+  },
+  "outcomes": {
+    "completed": 150,
+    "not_completed": 0,
+    "passed": 79,
+    "failed": 71,
+    "unscored": 0
+  },
+  "usage": {
+    "input_tokens": 29997,
+    "output_tokens": 98720,
+    "cost_known": 0.051836103,
+    "runs_cost_unknown": 0,
+    "budget_spent": 0.051836102999999994,
+    "budget": 2.0
+  },
+  "sections": {
+    "all": {
+      "tasks": 25,
+      "per_condition": {
+        "c01": {
+          "label": "version=current",
+          "runs": 75,
+          "passes": 49,
+          "pass_rate": 0.6533333333333333,
+          "ci": [
+            0.48,
+            0.8133333333333334
+          ]
+        },
+        "c02": {
+          "label": "version=candidate",
+          "runs": 75,
+          "passes": 30,
+          "pass_rate": 0.4,
+          "ci": [
+            0.22666666666666666,
+            0.5733333333333334
+          ]
+        }
+      },
+      "verdict": {
+        "tasks": 25,
+        "current": "c01",
+        "candidate": "c02",
+        "mean_difference": -0.2533333333333333,
+        "sd": 0.3636237371545238,
+        "se": 0.07272474743090476,
+        "ci": [
+          -0.3958738382979066,
+          -0.11079282836875998
+        ],
+        "test": "sign-flip permutation",
+        "p_value": 0.0017998200179982,
+        "difficulty_correlation": 0.6793536150672304,
+        "tasks_needed": {
+          "0.05": 553,
+          "0.1": 139,
+          "0.2": 35
+        },
+        "min_gain": 0.1,
+        "alpha": 0.05,
+        "outcome": "reject"
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Experiment 001: E2 noise pilot (#155)
 
-**Status:** designed, not yet run. Pre-registered 2026-12-23. Everything in "Fixed before running" is decided before any data exists; changing it afterwards means a new experiment number.
+**Status:** run 2026-12-23. gpt-4o-mini: valid. Claude Haiku 5.5: invalid for sizing (confounded by the output-token cap; see Results). Pre-registered 2026-12-23. Everything in "Fixed before running" is decided before any data exists; changing it afterwards means a new experiment number.
 
 **Question:** how noisy are agentic runs on each provider, and how many tasks does a two-version verdict need? ADR-026's verdict default (100 tasks × 3 runs, detecting about 9 points) assumes a per-task-difference SD of about 0.39 and a 0.95 correlation of task difficulty between versions. No published source measures either for commercial providers. This pilot measures both.
 
@@ -55,9 +55,53 @@ bundle exec ruby .architecture/experiments/e2/run.rb openai     --budget 2.00
 bundle exec ruby .architecture/experiments/e2/run.rb openrouter --budget 2.00
 ```
 
-Output goes to `trials/e2-<provider>/`, which is git-ignored. Results, and an archive of the trial journals, will be added to this file once the run is complete.
+Output goes to `trials/e2-<provider>/`, which is git-ignored. The summaries, manifests and an archive of every trial journal are in `e2/results/`.
 
 ## Limits known in advance
 - **One language, one kind of task** (small Ruby methods). The figures hold for that kind of task and these two models, not as general constants.
 - **Two providers, both small, cheap models.** Larger models may be less noisy, or hit the ceiling.
 - **The judge is deterministic** (executable tests), so its error rate is recorded as 0. Unfair hidden cases are the remaining judge risk; the self-check and the prompt review addressed the ones found.
+
+## Results (2026-12-23)
+
+Both schedules ran in full: 150 runs per provider, every run scored, none failed to complete, no early look. Total cost was **$0.067** ($0.015 for gpt-4o-mini, $0.052 for Claude Haiku 5.5). The pass rates (40–65%) show no ceiling or floor by the pre-registered test. Raw data: `e2/results/` (summaries, manifests, and every trial journal in `journals.tar.gz`, scanned for keys with no hits).
+
+| | gpt-4o-mini | Claude Haiku 5.5 |
+|---|---|---|
+| Pass rate, current | 53.3% (95% CI 36.0–69.3) | 65.3% (48.0–81.3) |
+| Pass rate, candidate | 49.3% (33.3–66.7) | 40.0% (22.7–57.3) |
+| s (SD of per-task differences) | **0.26** | 0.36 |
+| Task-difficulty correlation between versions | **0.83** | 0.68 |
+| Tasks needed: 5 / 10 / 20 points | 284 / **71** / 18 | 553 / 139 / 35 |
+| Candidate effect | −4.0 points, 95% CI −14.2 to +6.2, p = 0.62 | −25.3 points, CI −39.6 to −11.1, p = 0.002 |
+| Verdict | reject: the interval rules out the 10-point minimum gain | reject |
+
+### The Haiku result is a confound, not a finding about code
+
+Found after the run, by looking at why Haiku failed. This is exploratory, not pre-registered.
+
+- **Every Haiku failure hit the output cap.** A failing answer used exactly 800 output tokens, the pre-registered `max_tokens`, but showed only 200–500 characters. Claude Haiku 5.5 spends most of its output budget on hidden reasoning, so the visible method was cut off mid-line and couldn't load.
+- **Every Haiku answer that stayed under the cap passed:** 49 of 49 for current, 30 of 30 for candidate.
+- **The candidate made Haiku reason longer,** so it hit the cap more often: 45 of 75 runs against 26 of 75.
+- **So the −25 points measures an interaction** between the instruction and the token cap: a harness setting, not code quality.
+- **gpt-4o-mini never reached the cap** (0 of 150), so its figures are unaffected.
+
+By the pre-registered rule, Haiku's s and correlation are **not used to size anything**. The rule anticipated ceilings and floors, not truncation, so this is recorded as a design gap, not reinterpreted.
+
+### What the decision rule says
+
+- **gpt-4o-mini (valid):** 71 tasks for a 10-point gain is below the 75–125 range. ADR-026's default of 100 is somewhat conservative for this model and this kind of task. The measured correlation, **0.83**, is below the assumed 0.95, but the per-task spread is also smaller than assumed (s = 0.26 against 0.39), and the spread dominates.
+- **Claude Haiku 5.5:** no valid figure until it's re-run with the cap fixed.
+
+So **ADR-026's default isn't confirmed for both providers.** ADR-027 should use per-provider figures, measured on the kind of task in question.
+
+### Lessons for the trial runner and for ADR-027
+
+1. **A truncated answer was recorded as "completed".** The runner doesn't record why a response ended (`finish_reason`). A response stopped by the length limit should be its own outcome, not a completion or a pass (#166).
+2. **Harness settings are parts too.** The candidate's effect on Haiku operated entirely through the output budget. That's an instance of the research's warning that part effects are conditional on the harness. Settings such as `max_tokens` belong in the composition record and in every verdict's validity scope.
+3. **Reasoning models need an output budget that covers reasoning,** or a reasoning-effort control. A fixed `max_tokens` chosen for non-reasoning models is a hidden confound.
+
+### Next
+
+- **Experiment 002:** re-run the Haiku arm with an output budget large enough that no run is truncated, and a truncation check pre-registered as a validity condition. Same tasks, versions and seed.
+- **Before E7 and E6:** fix the runner's truncation handling (#166).
