@@ -121,6 +121,16 @@ RSpec.describe Agentic::Trials::Runner do
       expect(result.summary["outcomes"]).to eq("completed" => 4, "not_completed" => 0, "passed" => 2, "failed" => 2, "unscored" => 0)
     end
 
+    it "never retries a failed attempt: each request is one recorded trial the budget counts" do
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return(status: 503, body: {error: {message: "overloaded"}}.to_json,
+        headers: {"Content-Type" => "application/json"})
+      result = runner.run
+
+      requests = WebMock::RequestRegistry.instance.requested_signatures.hash.values.sum
+      expect(requests).to eq(result.records.size)
+      expect(result.records).to all(include("completed" => false))
+    end
+
     it "records a run that didn't complete as neither passed nor failed" do
       stub_request(:post, TrialsHelpers::ENDPOINT).to_return(status: 400, body: {error: {message: "bad"}}.to_json,
         headers: {"Content-Type" => "application/json"})

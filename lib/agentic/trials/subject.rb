@@ -106,8 +106,14 @@ module Agentic
           a.instructions = assembly.instructions
         end
         assembly.capabilities.each { |c| agent.add_capability(c["name"], c["version"]) }
-        transport = RubyLlmChat.from_configuration(@configuration, tools: tool_list, on_request: recorder)
-        agent.llm_client = LlmClient.new(assembly.llm_config, transport: transport)
+        # No retries, at either layer: every attempt is a trial the journal
+        # records and the budget counts. A hidden retry (agentic's
+        # RetryHandler, or RubyLLM's own max_retries, 3 by default) would be
+        # an unrecorded extra run whose cost escapes --budget.
+        context = @configuration.ruby_llm_context
+        context.config.max_retries = 0
+        transport = RubyLlmChat.from_configuration(@configuration, context: context, tools: tool_list, on_request: recorder)
+        agent.llm_client = LlmClient.new(assembly.llm_config, {max_retries: 0}, transport: transport)
         agent
       end
 

@@ -30,12 +30,14 @@ module Agentic
     #   the configuration's (tools:, on_request:, ...); none by default
     # @return [RubyLlmChat]
     def self.from_configuration(configuration, **overrides)
-      new(context: configuration.ruby_llm_context,
+      defaults = {
         custom_openai_base: !configuration.api_base_url.nil?,
         tools: Array(configuration.tools),
         tool_rounds: configuration.tool_rounds,
-        tool_calls: configuration.tool_calls,
-        **overrides)
+        tool_calls: configuration.tool_calls
+      }
+      defaults[:context] = configuration.ruby_llm_context unless overrides.key?(:context)
+      new(**defaults.merge(overrides))
     end
 
     # @return [RubyLLM::Context, #chat] where chats are built
