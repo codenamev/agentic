@@ -1,0 +1,85 @@
+# ADR-026: agentic as the Test Bed for Self-Assembling Primitives
+
+## Status
+
+Proposed (2026-12-23)
+
+Follows ADR-025 (the assembly loop, shipped in 0.5.0). Relates to the research agenda in `~/src/autogenetica/research-agenda-self-assembling-primitives.md`, which is outside this repo.
+
+## Context
+
+agentic stays on its trajectory toward self-assembling primitives (WORLD.md). But its primitives were designed before there was evidence about what they should be:
+
+* `Capability`: a Ruby implementation plus a spec.
+* `Composition`: sorted capabilities plus model and provider.
+* The signature: inferred requirement names plus role.
+* `CompositionLedger`: smoothed success rate; promotion after `min_runs` (default 1).
+* `EvidenceCompositionStrategy`: deterministic choice, "untried before retired".
+
+The landscape research of December 2026 found weaknesses that the 0.5 design can't rule out:
+
+* **Single-run promotion is weak evidence.** The task's own success is not an independent verdict.
+* **LLM runs are noisy.** One measured loop scores improvements against noise using median absolute deviation, and even there the score is only advisory.
+* **Agents tamper with their own evaluators.** 2026 research reports it in about half of natural runs.
+* **Where knowledge sits may matter more than how it's packaged.** Vercel reports an embedded AGENTS.md index reaching 100% against 79% for the same knowledge as a skill. This is unverified.
+* **Teams of a single model may share blind spots.** All Purpose reports a mixed-model team winning 85% of matchups and an all-Opus team 0%. This is company-reported, with the full paper pending.
+
+A 13-step research agenda, followed by a synthesis step, is now asking what the primitives should be, for software systems in general. Its two deciding questions are whether parts compose (Step 2) and how much evidence a verdict needs (Step 4). Redesigning agentic's primitives before those answers exist would mean guessing twice.
+
+## Decision
+
+agentic becomes the first test bed for those questions. It measures before it redesigns.
+
+1. **Freeze the primitives until the synthesis.**
+   * No redesign of `Capability`, `Composition`, the signature, `CompositionLedger` scoring or promotion, or `EvidenceCompositionStrategy` until the agenda's Step 14 report exists and a follow-up ADR (027) decides what changes.
+   * Bug fixes, removals of dead code (#150), and hygiene (#95, #76) continue.
+   * Additive changes that an experiment needs are allowed, if they change no defaults.
+2. **Build a trial runner.**
+   * `Agentic::Trials`, with the CLI command `agentic trial SUITE --matrix MATRIX`.
+   * **Suite:** a task suite (JSON or YAML). Each task has input, optional assertions, and a `held_out` flag.
+   * **Matrix:** a matrix of conditions with named factors. Each factor's levels can be: capabilities on or off; instruction fragments; `{model, provider}` pairs; and where a piece of knowledge is placed (capability, instructions, or input).
+   * **Repetitions and seed:** each condition runs `--repetitions N`, with a recorded seed.
+   * **Designs:** full or fractional factorial, balanced and randomized, so each run informs every factor and pairwise interactions can be estimated. Leave-one-out ablation is available but isn't the default.
+   * **Power first:** before any live run, the runner prints the design's minimum detectable effect (main effect and pairwise interaction), computed from N, the number of conditions and a baseline pass rate. It refuses a live run whose detectable effect is larger than the experiment's declared effect of interest, unless `--underpowered` is passed and recorded. As a rough guide (preliminary, from the research agenda's Step 2 notes): at a 50% pass rate and 80% power, a 5-point main effect needs about 3,000 runs across the design, and a 5-point interaction about 12,500.
+   * **Output:** one journal per trial in a trials directory, plus a summary. Every trial's journal records which factor levels and parts were present, so results can be pooled across experiments later.
+   * **The summary:**
+     * Per condition: mean, median, median absolute deviation, and a bootstrap confidence interval.
+     * For factorial designs, main effects plus pairwise interactions, each with its uncertainty. Shapley-style attributions are never reported alone, since they can't tell additive, AND, OR and XOR-type interactions apart.
+     * Effects are labeled as conditional on the composition set, models and task suite, not as fixed properties of a part.
+     * Total tokens and cost, using the journal fields from 0.5.
+   * **The judge is out of the candidate's reach.** Assertions and scorers come from the suite and run after the task, in the runner. They are never placed in a prompt or handed to the candidate's tools. A model judge, if used, is a separate configuration with its own model, recorded per trial.
+   * **Trials observe; they don't act.** The runner never folds into the ledger by default; `--fold` makes that explicit.
+   * **Budgets:** every live run declares `--budget USD`. The runner stops starting new trials once the journaled cost reaches the budget. Unknown cost counts toward the budget at the suite's declared estimate, never as zero.
+3. **Run experiments as tracked work.**
+   * Each experiment is a GitHub issue labeled `experiment`, with a hypothesis, method, metric and kill criterion, linked to its agenda step.
+   * Each result is written to `.architecture/experiments/NNN-<name>.md`: the setup, the raw summary, and the conclusion, including "inconclusive". The trial journals are kept or archived beside it.
+4. **Diversity by default.** Live experiments use at least two model families or providers where the budget allows. A finding from one model is reported as such. This is the research agenda's anti-monoculture rule, applied to our own evidence.
+5. **ADR-027 decides the redesign.** After the Step 14 synthesis, a new ADR proposes changes to the primitives, citing the experiments that support each one. If the experiments contradict the synthesis, the ADR says so and doesn't adopt the synthesis's proposal.
+
+## The first experiments
+
+| # | Agenda step | Question | Needs |
+|---|---|---|---|
+| E1 | 2 | Do parts compose additively? | Trial runner (factorial) |
+| E2 | 4 | How noisy are runs, and how many repetitions does a verdict need? | Trial runner (repetitions) |
+| E3 | 1 | Does where knowledge is placed (capability, instructions, input) change results? | Trial runner (placement factor) |
+| E4 | 6 | Does a promoted composition still win on another model version? | Trial runner, recorded plans |
+| E5 | 11 | Do mixed-model compositions fail less in correlated ways than single-model ones? | Trial runner (model factor) |
+
+E2 comes first: its noise estimate sets the repetition count for the others. The trial counts needed to detect small effects are large, so each experiment declares its effect of interest and budget before running, and reports what it could and couldn't detect.
+
+## Consequences
+
+### Positive
+* Primitive changes in 0.6+ will rest on measurement, not on the metaphor. That's the doctrine's "evolution must be demonstrated, not declared", applied to agentic itself.
+* The trial runner is useful on its own, as regression and A/B testing for any agentic plan, whatever the research concludes.
+* Every experiment leaves a reproducible record: journals, summaries, written results.
+
+### Negative
+* Feature work on the loop waits for the research, possibly for weeks.
+* Live experiments cost money. Budgets bound it, but someone has to approve each live run.
+* The trial runner adds code to a gem that WORLD.md wants small. That's justified by five concrete users, the experiments above.
+
+### Open
+* Where trial journals live long-term: in the repo, or archived as release assets.
+* Whether the runner's statistics (bootstrap, MAD, factorial effects) should follow the Step 4 and Step 2 reports exactly. This ADR adopts them as defaults until those reports say otherwise.
