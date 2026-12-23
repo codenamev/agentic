@@ -66,6 +66,12 @@ agentic becomes the first test bed for those questions. It measures before it re
    * **Choosing among many candidates:** screen loosely, then confirm one winner on fresh runs and unseen tasks. Only the confirmation is reported as the verdict.
    * **Outcomes:** promote, reject, or **inconclusive**. Inconclusive is a first-class result, never rounded to either side.
    * **The scorer runs in a separate process** that the builder can't read or edit, with no access to git history after the trial's starting point.
+   * **Every verdict records what it's valid for:**
+     * the exact model version, provider, host, API version and settings (a model name isn't enough, since providers reroute names);
+     * the judge's version and its known error rate;
+     * a limit of validity: where, for how long and for how many uses the claim holds.
+
+     An expired verdict is "unknown", not "failed" (research agenda, Step 6 report "Drift and durability of proof"). Holding up across providers isn't treated as evidence that an improvement lasts; it's only a filter against overfitting.
 
 ## The first experiments
 
@@ -74,7 +80,7 @@ agentic becomes the first test bed for those questions. It measures before it re
 | E1 (#156) | 2 | Do parts compose additively? | Trial runner (factorial) |
 | E2 (#155) | 4 | How noisy are runs, and how many repetitions does a verdict need? | Trial runner (repetitions) |
 | E3 (#157) | 1 | Does where knowledge is placed (capability, instructions, input) change results? | Trial runner (placement factor) |
-| E4 (#158) | 6 | Does a promoted composition still win on another model version? | Trial runner, recorded plans |
+| E4 (#158) | 6 | Is replay divergence on a new model version an early warning that a verdict has drifted? | Trial runner, recorded journals, replay mode |
 | E5 (#159) | 11 | Do mixed-model compositions fail less in correlated ways than single-model ones? | Trial runner (model factor) |
 
 E2 comes first: its noise estimate sets the repetition count for the others. The trial counts needed to detect small effects are large, so each experiment declares its effect of interest and budget before running, and reports what it could and couldn't detect.
