@@ -82,8 +82,10 @@ agentic becomes the first test bed for those questions. It measures before it re
 | E3 (#157) | 1 | Does where knowledge is placed (capability, instructions, input) change results? | Trial runner (placement factor) |
 | E4 (#158) | 6 | Is replay divergence on a new model version an early warning that a verdict has drifted? | Trial runner, recorded journals, replay mode |
 | E5 (#159) | 11 | Does a mixed-model team beat the best single model at the same budget, through lower joint failure? | Trial runner (model factor, dollar cap per task) |
+| E7 (#161) | synthesis rank 2 | Does the gate tell a good change from a bad one, and stop planted faults and cheats? | Trial runner (verdict mode), outside author for planted candidates |
+| E6 (#162) | synthesis rank 1 | Do assembled, proven parts beat simply trying again at equal cost? | Trial runner; E7 passed first |
 
-E2 comes first: its noise estimate sets the repetition count for the others. The trial counts needed to detect small effects are large, so each experiment declares its effect of interest and budget before running, and reports what it could and couldn't detect.
+E2 comes first: its noise estimate sets the repetition count for the others. Then E7, then E6: an E6 loss counts only if the gate has already passed E7 (research synthesis, "Self assembling primitives synthesis"). The trial counts needed to detect small effects are large, so each experiment declares its effect of interest and budget before running, and reports what it could and couldn't detect.
 
 ## Consequences
 
