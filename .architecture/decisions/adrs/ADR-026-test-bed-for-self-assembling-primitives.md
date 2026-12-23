@@ -34,7 +34,7 @@ agentic becomes the first test bed for those questions. It measures before it re
    * No redesign of `Capability`, `Composition`, the signature, `CompositionLedger` scoring or promotion, or `EvidenceCompositionStrategy` until the agenda's Step 14 report exists and a follow-up ADR (027) decides what changes.
    * Bug fixes, removals of dead code (#150), and hygiene (#95, #76) continue.
    * Additive changes that an experiment needs are allowed, if they change no defaults.
-2. **Build a trial runner.**
+2. **Build a trial runner** (#154).
    * `Agentic::Trials`, with the CLI command `agentic trial SUITE --matrix MATRIX`.
    * **Suite:** a task suite (JSON or YAML). Each task has input, optional assertions, and a `held_out` flag.
    * **Matrix:** a matrix of conditions with named factors. Each factor's levels can be: capabilities on or off; instruction fragments; `{model, provider}` pairs; and where a piece of knowledge is placed (capability, instructions, or input).
@@ -60,11 +60,11 @@ agentic becomes the first test bed for those questions. It measures before it re
 
 | # | Agenda step | Question | Needs |
 |---|---|---|---|
-| E1 | 2 | Do parts compose additively? | Trial runner (factorial) |
-| E2 | 4 | How noisy are runs, and how many repetitions does a verdict need? | Trial runner (repetitions) |
-| E3 | 1 | Does where knowledge is placed (capability, instructions, input) change results? | Trial runner (placement factor) |
-| E4 | 6 | Does a promoted composition still win on another model version? | Trial runner, recorded plans |
-| E5 | 11 | Do mixed-model compositions fail less in correlated ways than single-model ones? | Trial runner (model factor) |
+| E1 (#156) | 2 | Do parts compose additively? | Trial runner (factorial) |
+| E2 (#155) | 4 | How noisy are runs, and how many repetitions does a verdict need? | Trial runner (repetitions) |
+| E3 (#157) | 1 | Does where knowledge is placed (capability, instructions, input) change results? | Trial runner (placement factor) |
+| E4 (#158) | 6 | Does a promoted composition still win on another model version? | Trial runner, recorded plans |
+| E5 (#159) | 11 | Do mixed-model compositions fail less in correlated ways than single-model ones? | Trial runner (model factor) |
 
 E2 comes first: its noise estimate sets the repetition count for the others. The trial counts needed to detect small effects are large, so each experiment declares its effect of interest and budget before running, and reports what it could and couldn't detect.
 
