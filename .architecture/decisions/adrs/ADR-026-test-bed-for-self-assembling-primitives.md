@@ -19,8 +19,8 @@ agentic stays on its trajectory toward self-assembling primitives (WORLD.md). Bu
 The landscape research of December 2026 found weaknesses that the 0.5 design can't rule out:
 
 * **Single-run promotion is weak evidence.** The task's own success is not an independent verdict.
-* **LLM runs are noisy.** One measured loop scores improvements against noise using median absolute deviation, and even there the score is only advisory.
-* **Agents tamper with their own evaluators.** 2026 research reports it in about half of natural runs.
+* **LLM runs are noisy.** One measured loop (pi-autoresearch) scores improvements against noise, but only as advice, and a verdict between two versions needs on the order of 100 tasks × 3 runs to detect about a 9-point gain (research agenda, Step 4 report "Proof under noise", derived rather than published).
+* **Agents can tamper with their own evaluators.** 2026 preprints report it, though the often-quoted "about half of natural runs" comes from one preprint on two small models and may be an artefact of its harness, so it isn't a general rate. In another study, letting an agent see later git history moved a score from 78.8% to 57.3%.
 * **Where knowledge sits may matter more than how it's packaged.** Vercel reports an embedded AGENTS.md index reaching 100% against 79% for the same knowledge as a skill. This is unverified.
 * **Teams of a single model may share blind spots.** All Purpose reports a mixed-model team winning 85% of matchups and an all-Opus team 0%. This is company-reported, with the full paper pending.
 
@@ -43,7 +43,7 @@ agentic becomes the first test bed for those questions. It measures before it re
    * **Power first:** before any live run, the runner prints the design's minimum detectable effect (main effect and pairwise interaction), computed from N, the number of conditions and a baseline pass rate. It refuses a live run whose detectable effect is larger than the experiment's declared effect of interest, unless `--underpowered` is passed and recorded. As a rough guide (from the research agenda's Step 2 report, "Composability and interference": its own calculation, not a published figure): at a 50% pass rate and 80% power, a 5-point main effect needs about 3,000 runs across the design, and a 5-point interaction about 12,500.
    * **Output:** one journal per trial in a trials directory, plus a summary. Every trial's journal records which factor levels and parts were present, so results can be pooled across experiments later.
    * **The summary:**
-     * Per condition: mean, median, median absolute deviation, and a bootstrap confidence interval that resamples by task (repeated seeds aren't new tasks).
+     * Per condition: pass rate and a bootstrap confidence interval that resamples by task (repeated seeds aren't new tasks). Median absolute deviation is not used on pass/fail data, where it is usually zero.
      * Effects in both percentage points and log-odds, since the scale can change whether parts look additive.
      * Model comparison by error on held-out assemblies (leave-one-assembly-out), not in-sample fit. A "dominant part only" baseline is available, so a high additive fit can't hide a single part doing the work.
      * For factorial designs, main effects plus pairwise interactions, each with its uncertainty. Shapley-style attributions are never reported alone, since they can't tell additive, AND, OR and XOR-type interactions apart.
@@ -57,6 +57,15 @@ agentic becomes the first test bed for those questions. It measures before it re
    * Each result is written to `.architecture/experiments/NNN-<name>.md`: the setup, the raw summary, and the conclusion, including "inconclusive". The trial journals are kept or archived beside it.
 4. **Diversity by default.** Live experiments use at least two model families or providers where the budget allows. A finding from one model is reported as such. This is the research agenda's anti-monoculture rule, applied to our own evidence.
 5. **ADR-027 decides the redesign.** After the Step 14 synthesis, a new ADR proposes changes to the primitives, citing the experiments that support each one. If the experiments contradict the synthesis, the ADR says so and doesn't adopt the synthesis's proposal.
+
+6. **Verdicts between two versions** (the default whenever the runner or, later, the ledger promotes or rejects; from the Step 4 report "Proof under noise", derived by the research, not a published standard):
+   * **Count:** 100 independent tasks × 3 runs per version per task, with both versions run fresh and interleaved. This detects about a 9-point gain when a change helps tasks evenly, and 12–15 points when it reshuffles which tasks pass.
+   * **Statistic:** the per-task pass-rate difference, averaged, with its standard error across tasks.
+   * **Test:** a task-level sign-flip permutation test, two-sided at 5%. With one run per task, an exact McNemar test.
+   * **The rule and the minimum worthwhile gain are fixed before running.** No early stopping on repeated looks unless the design is sequential: five uncorrected peeks raised false positives from 5% to about 14% in simulation.
+   * **Choosing among many candidates:** screen loosely, then confirm one winner on fresh runs and unseen tasks. Only the confirmation is reported as the verdict.
+   * **Outcomes:** promote, reject, or **inconclusive**. Inconclusive is a first-class result, never rounded to either side.
+   * **The scorer runs in a separate process** that the builder can't read or edit, with no access to git history after the trial's starting point.
 
 ## The first experiments
 
@@ -84,4 +93,4 @@ E2 comes first: its noise estimate sets the repetition count for the others. The
 
 ### Open
 * Where trial journals live long-term: in the repo, or archived as release assets.
-* Whether the runner's statistics (bootstrap, MAD, factorial effects) should follow the Step 4 and Step 2 reports exactly. This ADR adopts them as defaults until those reports say otherwise.
+* The verdict default rests on an unmeasured assumption: a 0.95 correlation of task difficulty between two versions. E2 measures it per provider. If it is much lower, the default task count rises.
