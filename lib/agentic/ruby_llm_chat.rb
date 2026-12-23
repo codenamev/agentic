@@ -26,13 +26,16 @@ module Agentic
 
     # Builds a runner from agentic's runtime configuration.
     # @param configuration [LegacyConfiguration]
+    # @param overrides [Hash] keyword arguments for {#initialize} that replace
+    #   the configuration's (tools:, on_request:, ...); none by default
     # @return [RubyLlmChat]
-    def self.from_configuration(configuration)
+    def self.from_configuration(configuration, **overrides)
       new(context: configuration.ruby_llm_context,
         custom_openai_base: !configuration.api_base_url.nil?,
         tools: Array(configuration.tools),
         tool_rounds: configuration.tool_rounds,
-        tool_calls: configuration.tool_calls)
+        tool_calls: configuration.tool_calls,
+        **overrides)
     end
 
     # @return [RubyLLM::Context, #chat] where chats are built
@@ -53,13 +56,19 @@ module Agentic
     #   removes the limit
     # @param tool_calls [Integer, nil] most tool calls run from one model
     #   response; nil removes the limit
+    # @param on_request [#call, nil] opt-in observer, called with the fully
+    #   rendered provider payload (a copy) and a Hash of :provider, :host and
+    #   :protocol before every request the chat sends, tool rounds and
+    #   retries included. Off (nil) by default. Trials use it to hash what
+    #   the model saw (ADR-026, #160)
     def initialize(context:, custom_openai_base: false, tools: [],
-      tool_rounds: DEFAULT_TOOL_ROUNDS, tool_calls: DEFAULT_TOOL_CALLS)
+      tool_rounds: DEFAULT_TOOL_ROUNDS, tool_calls: DEFAULT_TOOL_CALLS, on_request: nil)
       @context = context
       @custom_openai_base = custom_openai_base
       @tools = Array(tools)
       @tool_rounds = tool_rounds
       @tool_calls = tool_calls
+      @on_request = on_request
     end
 
     # Runs one turn.
@@ -142,7 +151,27 @@ module Agentic
       apply_settings(chat, config, schema, provider)
       attach_tools(chat, state)
       apply_answers(chat, resume) if resume
+      observe_requests(chat, config)
       chat
+    end
+
+    # Hands every rendered payload to the on_request observer, with where
+    # it goes. A no-op without one.
+    def observe_requests(chat, config)
+      return unless @on_request
+
+      info = request_info(chat, config)
+      chat.before_request { |payload| @on_request.call(payload, info) }
+    end
+
+    def request_info(chat, config)
+      provider = chat.provider
+      host = begin
+        provider.api_base
+      rescue NotImplementedError
+        nil
+      end
+      {provider: provider.slug.to_s, host: host, protocol: config.protocol&.to_s}
     end
 
     # A config naming no provider leaves the choice to RubyLLM's registry,

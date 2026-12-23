@@ -21,13 +21,16 @@ module Agentic
     # @param retry_config [RetryConfig, Hash] Configuration for the retry handler
     # @param limiter [RateLimit, nil] A credential-scoped concurrency ceiling;
     #   share one limiter across every client using the same API key
+    # @param transport [RubyLlmChat, nil] the runner for each turn; nil (the
+    #   default) builds one from Agentic.configuration. Trials pass their own
+    #   to observe requests or offer per-condition tools
     # @raise [Errors::ConfigurationError] when no provider has credentials
-    def initialize(config, retry_config = {}, limiter: nil)
+    def initialize(config, retry_config = {}, limiter: nil, transport: nil)
       configuration = Agentic.configuration
       configuration.validate!
       @limiter = limiter
 
-      @transport = RubyLlmChat.from_configuration(configuration)
+      @transport = transport || RubyLlmChat.from_configuration(configuration)
       @config = config
       @last_turn = nil
 
