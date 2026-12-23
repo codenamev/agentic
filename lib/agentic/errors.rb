@@ -424,5 +424,20 @@ module Agentic
         false
       end
     end
+
+    # Raised when the trial runner won't start a trial run (ADR-026): a
+    # suite or matrix that doesn't parse, a design too small to detect the
+    # declared effect, conditions that send the model identical requests,
+    # or a live run without a budget.
+    class TrialRefusedError < StandardError
+      # @return [Array<String>] every reason the run was refused
+      attr_reader :reasons
+
+      # @param reasons [Array<String>, String] why the run was refused
+      def initialize(reasons)
+        @reasons = Array(reasons)
+        super("Trial refused: #{@reasons.join("; ")}")
+      end
+    end
   end
 end

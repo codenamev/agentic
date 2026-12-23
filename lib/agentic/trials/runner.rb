@@ -1,0 +1,376 @@
+# frozen_string_literal: true
+
+require "open3"
+require "time"
+require "fileutils"
+
+module Agentic
+  module Trials
+    # Runs a suite under a matrix (ADR-026, #154).
+    #
+    # 1. Builds the design's conditions and prints its power: the smallest
+    #    detectable main effect and interaction. A live run whose detectable
+    #    effect is larger than the declared effect of interest is refused,
+    #    unless underpowered: true (recorded in the manifest).
+    # 2. Renders every condition's request for every task, without calling
+    #    the model, and refuses the design if two conditions send identical
+    #    requests (#160): a condition that doesn't change what the model
+    #    sees can't be measured. A dry run stops here.
+    # 3. Writes the manifest (design, seed, power, decision rule, judge,
+    #    starting commit) before the first run, so the rule and the minimum
+    #    gain are fixed before any result exists. Nothing is summarized
+    #    until the schedule ends: no peeking.
+    # 4. Runs the schedule, judging each run in a separate process, and
+    #    writes one journal per trial. Stops starting trials once the
+    #    journaled cost reaches the budget; a run of unknown cost counts at
+    #    the suite's estimate, never as zero.
+    # 5. Writes the summary. Folds into the composition ledger only with
+    #    fold: true, and then a run counts as a success only if it passed.
+    class Runner
+      # What a run of the runner produced
+      # @!attribute [r] status
+      #   @return [Symbol] :dry_run, :completed or :budget_stopped
+      # @!attribute [r] dir
+      #   @return [String, nil] where the manifest, journals and summary are
+      # @!attribute [r] power
+      #   @return [Hash]
+      # @!attribute [r] requests
+      #   @return [Hash{String=>Hash{String=>String}}] condition id => task id => request hash
+      # @!attribute [r] records
+      #   @return [Array<Hash>] one per trial run
+      # @!attribute [r] summary
+      #   @return [Hash, nil]
+      Result = Data.define(:status, :dir, :power, :requests, :records, :summary)
+
+      # Duck-typed evaluation report for CompositionLedger#fold: each trial
+      # names its task id and whether the judge passed it
+      FoldReport = Struct.new(:trials)
+
+      # One judged run, as CompositionLedger#fold reads it
+      FoldTrial = Struct.new(:test_case, :passed) do
+        # @return [Boolean]
+        def passed?
+          passed == true
+        end
+      end
+
+      # The case a FoldTrial judged
+      FoldCase = Struct.new(:name, :metadata)
+
+      # @param suite [Suite]
+      # @param matrix [Matrix]
+      # @param repetitions [Integer] runs per condition per task
+      # @param budget [Float, nil] USD; required for a live run
+      # @param seed [Integer, nil] randomizes the order; drawn and recorded when nil
+      # @param fold [Boolean] fold the trials into the composition ledger
+      # @param underpowered [Boolean] run even if the design can't detect the declared effect
+      # @param dry_run [Boolean] build every request, send none
+      # @param out [String, nil] output directory (default trials/<suite>-<UTC time>)
+      # @param configuration [LegacyConfiguration] credentials and context for the subject
+      # @param ledger [CompositionLedger, nil] the ledger fold: true writes to
+      # @param io [IO] where progress is printed
+      # @param judge [Judge, nil] defaults to a Judge for the suite
+      def initialize(suite:, matrix:, repetitions: 3, budget: nil, seed: nil, fold: false, underpowered: false,
+        dry_run: false, out: nil, configuration: Agentic.configuration, ledger: nil, io: $stdout, judge: nil)
+        @suite = suite
+        @matrix = matrix
+        @repetitions = Integer(repetitions)
+        @budget = budget&.to_f
+        @seed = seed.nil? ? Random.new_seed % 2**31 : Integer(seed)
+        @fold = fold
+        @underpowered = underpowered
+        @dry_run = dry_run
+        @out = out
+        @configuration = configuration
+        @ledger = ledger
+        @io = io
+        @judge = judge
+      end
+
+      # @return [Result]
+      # @raise [Errors::TrialRefusedError] when the run is refused
+      def run
+        raise Errors::TrialRefusedError, "repetitions must be at least 1" if @repetitions < 1
+
+        conditions = Design.conditions(@matrix)
+        power = Power.check(@matrix, conditions: conditions, tasks: power_tasks, repetitions: @repetitions)
+        print_power(conditions, power)
+        requests = request_identity(conditions)
+        return dry_run_result(conditions, power, requests) if @dry_run
+
+        refuse_live!(power)
+        run_live(conditions, power, requests)
+      end
+
+      private
+
+      # -- before the run --
+
+      # A verdict is decided on the held-out tasks when the suite has any
+      def power_tasks
+        held = @suite.held_out_tasks.size
+        (@matrix.verdict? && held.positive?) ? held : @suite.tasks.size
+      end
+
+      def print_power(conditions, power)
+        say "#{@matrix.design_type} design: #{conditions.size} conditions x #{@suite.tasks.size} tasks x #{@repetitions} = #{power["runs"]} runs (seed #{@seed})"
+        say format("Smallest detectable main effect: %.1f points (80%% power, 5%% two-sided, baseline %.0f%%)",
+          power["main"] * 100, @matrix.baseline_pass_rate * 100)
+        say format("Smallest detectable pairwise interaction: %.1f points", power["interaction"] * 100) if power["interaction"]
+        if power["tasks_needed"]
+          needed = power["tasks_needed"].map { |gain, n| "#{(gain.to_f * 100).round} points: #{n}" }.join(", ")
+          say format("Tasks needed (7.85 x s^2 / gain^2 x 1.33, s = %.2f): %s", power["difference_sd"], needed)
+        end
+        resolution = Design.resolution(@matrix)
+        say "Resolution #{resolution}: pairwise interactions are aliased" if resolution && resolution < 5
+        power["reasons"].each { |reason| say "Underpowered: #{reason}" }
+      end
+
+      # Renders each condition's first request for each task, without
+      # sending it, and refuses when two conditions' requests are identical
+      def request_identity(conditions)
+        requests = conditions.to_h do |condition|
+          subject = Subject.new(Assembly.new(@matrix, condition), configuration: @configuration)
+          [condition.id, @suite.tasks.to_h { |task| [task.id, subject.render(task)["hash"]] }]
+        end
+        duplicates = identical_pairs(conditions, requests)
+        raise Errors::TrialRefusedError, duplicates unless duplicates.empty?
+
+        say "Request identity: every condition sends a distinct request for every task"
+        requests
+      end
+
+      def identical_pairs(conditions, requests)
+        conditions.combination(2).filter_map do |a, b|
+          same = @suite.tasks.select { |t| requests[a.id][t.id] == requests[b.id][t.id] }.map(&:id)
+          next if same.empty?
+
+          "#{a.id} (#{a.label}) and #{b.id} (#{b.label}) send identical requests for #{same.join(", ")}: " \
+            "the difference between them never reaches the model"
+        end
+      end
+
+      def dry_run_result(conditions, power, requests)
+        say "Dry run: nothing was sent"
+        Result.new(status: :dry_run, dir: nil, power: power, requests: requests, records: [], summary: nil)
+      end
+
+      def refuse_live!(power)
+        reasons = []
+        reasons << "a live run needs --budget USD" if @budget.nil? || @budget <= 0
+        reasons << "the suite must declare estimated_cost_per_run (unknown cost counts at it)" unless @suite.estimated_cost_per_run
+        reasons.concat(power["reasons"].map { |r| "underpowered: #{r} (pass --underpowered to run anyway)" }) if power["underpowered"] && !@underpowered
+        raise Errors::TrialRefusedError, reasons unless reasons.empty?
+      end
+
+      # -- the run --
+
+      def run_live(conditions, power, requests)
+        dir = @out || File.join("trials", "#{@suite.name}-#{Time.now.utc.strftime("%Y%m%dT%H%M%SZ")}")
+        FileUtils.mkdir_p(File.join(dir, "trials"))
+        judge = @judge || Judge.new(@suite, started_commit: git_head)
+        write_json(File.join(dir, "manifest.json"), manifest(conditions, power, requests, judge))
+
+        schedule = Design.schedule(conditions, @suite.tasks, repetitions: @repetitions, seed: @seed, interleave: @matrix.verdict?)
+        records = []
+        spent = 0.0
+        schedule.each do |run|
+          if spent >= @budget
+            say format("Budget reached: $%.4f of $%.2f; %d of %d runs not started", spent, @budget, schedule.size - records.size, schedule.size)
+            break
+          end
+          record = trial(run, judge, dir)
+          records << record
+          spent += record["budget_cost"]
+        end
+
+        status = (records.size < schedule.size) ? :budget_stopped : :completed
+        summary = summarize(records, conditions, schedule.size, spent)
+        write_json(File.join(dir, "summary.json"), summary)
+        fold!(dir, records) if @fold
+        print_summary(summary, dir)
+        Result.new(status: status, dir: dir, power: power, requests: requests, records: records, summary: summary)
+      end
+
+      def trial(run, judge, dir)
+        assembly = Assembly.new(@matrix, run.condition)
+        started_at = Time.now.utc.iso8601(3)
+        attempt = Subject.new(assembly, configuration: @configuration).run(run.task)
+        verdict = judge.score(run.task, attempt.completed? ? attempt.output : nil)
+        record = trial_record(run, assembly, attempt, verdict, judge).merge("started_at" => started_at)
+        write_journal(File.join(dir, "trials", "#{record["trial_id"]}.jsonl"), record, assembly, attempt)
+        record
+      end
+
+      def trial_record(run, assembly, attempt, verdict, judge)
+        stats = attempt.stats
+        cost = stats&.cost
+        first = attempt.requests.first || {}
+        {
+          "trial_id" => format("t%05d", run.index + 1), "condition_id" => run.condition.id, "levels" => run.condition.levels,
+          "task_id" => run.task.id, "task_version" => run.task.version, "held_out" => run.task.held_out,
+          "repetition" => run.repetition, "seed" => @seed,
+          "suite" => {"name" => @suite.name, "version" => @suite.version, "sha256" => @suite.sha256},
+          "matrix" => {"name" => @matrix.name, "sha256" => @matrix.sha256},
+          "model" => model_identity(assembly, stats, first),
+          "judge" => judge.identity,
+          "parts" => attempt.parts, "shares" => @matrix.shares,
+          "request_hash" => first["hash"], "request_hashes" => attempt.requests.map { |r| r["hash"] },
+          "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || @suite.estimated_cost_per_run,
+          "completed" => attempt.completed?,
+          "passed" => verdict["passed"] == true,
+          "failed" => verdict["passed"] == false,
+          "scored" => !verdict["passed"].nil?,
+          "error" => attempt.error, "judge_detail" => verdict["detail"], "judge_error" => verdict["error"],
+          "validity" => validity, "duration" => attempt.duration,
+          "output" => attempt.output, "requests" => attempt.requests.map { |r| r.slice("hash", "provider", "host", "protocol", "payload") }
+        }
+      end
+
+      def model_identity(assembly, stats, request)
+        config = assembly.llm_config
+        {"requested" => assembly.model, "provider" => request["provider"] || assembly.provider,
+         "reported" => stats&.model, "host" => request["host"],
+         "api" => request["protocol"] || "default", "ruby_llm" => RubyLLM::VERSION, "agentic" => VERSION,
+         "settings" => {"temperature" => config.temperature, "max_tokens" => config.max_tokens,
+                        "provider_options" => config.provider_options}}
+      end
+
+      def tokens(stats)
+        return nil unless stats&.usage_reported?
+
+        {"input" => stats.prompt_tokens, "output" => stats.completion_tokens, "total" => stats.total_tokens}
+      end
+
+      def validity
+        limits = @matrix.validity
+        {"expires_at" => (Time.now.utc + limits["days"].to_f * 86_400).iso8601, "uses" => limits["uses"],
+         "scope" => limits["scope"] || "this composition set, these models and this suite",
+         "expired_means" => "unknown"}
+      end
+
+      # One ExecutionJournal per trial: agent_built and task_* events in the
+      # 0.5 shape (so the ledger can fold it), the full trial_record, and
+      # plan_completed with the trial id as the plan id
+      def write_journal(path, record, assembly, attempt)
+        journal = ExecutionJournal.new(path: path)
+        id = record["trial_id"]
+        composition = assembly.composition
+        journal.record(:agent_built, task_id: id, composition: composition.to_h, composition_id: composition.id,
+          signature: Composition.signature(assembly.capabilities.map { |c| c["name"] }, assembly.role),
+          chosen_by: "trial", reason: record["levels"].map { |f, l| "#{f}=#{l}" }.join(", "))
+        usage = record["tokens"] ? {prompt_tokens: record.dig("tokens", "input"), completion_tokens: record.dig("tokens", "output"), total_tokens: record.dig("tokens", "total")} : {}
+        if attempt.completed?
+          journal.record(:task_succeeded, task_id: id, description: record["task_id"], output: attempt.output,
+            model: record.dig("model", "reported"), cost: record["cost"], duration: attempt.duration, **usage)
+        else
+          journal.record(:task_failed, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
+            error_type: attempt.error&.fetch("type", nil), cost: record["cost"])
+        end
+        journal.record(:trial_record, record: record)
+        journal.record(:plan_completed, plan_id: id, status: attempt.completed? ? "completed" : "failed")
+      end
+
+      def manifest(conditions, power, requests, judge)
+        {"suite" => {"name" => @suite.name, "version" => @suite.version, "sha256" => @suite.sha256,
+                     "tasks" => @suite.tasks.map { |t| {"id" => t.id, "version" => t.version, "held_out" => t.held_out} }},
+         "matrix" => @matrix.data.merge("sha256" => @matrix.sha256),
+         "design" => {"type" => @matrix.design_type, "resolution" => Design.resolution(@matrix),
+                      "conditions" => conditions.map(&:to_h), "repetitions" => @repetitions, "seed" => @seed,
+                      "interleaved" => @matrix.verdict?},
+         "power" => power, "underpowered_override" => power["underpowered"] && @underpowered,
+         "decision" => @matrix.decision, "effect_of_interest" => @matrix.effect_of_interest,
+         "budget" => @budget, "estimated_cost_per_run" => @suite.estimated_cost_per_run,
+         "fold" => @fold, "judge" => judge.identity, "request_hashes" => requests,
+         "started_at" => Time.now.utc.iso8601, "started_commit" => git_head}
+      end
+
+      # -- after the run --
+
+      def summarize(records, conditions, planned, spent)
+        sections = {"all" => records}
+        held = records.select { |r| r["held_out"] }
+        unless held.empty?
+          sections = {"screen" => records.reject { |r| r["held_out"] }, "held_out" => held}
+        end
+        {"suite" => @suite.name, "matrix" => @matrix.name, "design" => @matrix.design_type, "seed" => @seed,
+         "runs_planned" => planned, "runs_started" => records.size, "incomplete" => records.size < planned,
+         "conditional_on" => "these effects hold for this composition set, these models and this suite; " \
+                             "they are not fixed properties of a part",
+         "decision" => @matrix.decision,
+         "outcomes" => outcomes(records), "usage" => usage(records, spent),
+         "sections" => sections.transform_values { |rs| section(rs, conditions) }}
+      end
+
+      def section(records, conditions)
+        stats = Statistics.new(records, conditions: conditions, factors: @matrix.factors, seed: @seed)
+        result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => stats.per_condition}
+        if @matrix.verdict?
+          decision = @matrix.decision
+          result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
+            min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f)
+        else
+          result["effects"] = stats.effects
+          result["model_comparison"] = stats.model_comparison
+        end
+        result
+      end
+
+      def outcomes(records)
+        {"completed" => records.count { |r| r["completed"] }, "not_completed" => records.count { |r| !r["completed"] },
+         "passed" => records.count { |r| r["passed"] }, "failed" => records.count { |r| r["failed"] },
+         "unscored" => records.count { |r| !r["scored"] }}
+      end
+
+      def usage(records, spent)
+        totals = records.filter_map { |r| r["tokens"] }
+        {"input_tokens" => totals.sum { |t| t["input"].to_i }, "output_tokens" => totals.sum { |t| t["output"].to_i },
+         "cost_known" => records.sum { |r| r["cost"].to_f }, "runs_cost_unknown" => records.count { |r| r["cost"].nil? },
+         "budget_spent" => spent, "budget" => @budget}
+      end
+
+      def fold!(dir, records)
+        ledger = @ledger || CompositionLedger.new
+        records.each do |record|
+          path = File.join(dir, "trials", "#{record["trial_id"]}.jsonl")
+          trial = FoldTrial.new(FoldCase.new(record["trial_id"], {"task_id" => record["trial_id"]}), record["passed"])
+          ledger.fold(ExecutionJournal.replay(path: path), evaluation: FoldReport.new([trial]))
+        end
+        say "Folded #{records.size} trial(s) into #{ledger.path}"
+      end
+
+      def print_summary(summary, dir)
+        o = summary["outcomes"]
+        say "#{summary["runs_started"]} runs: #{o["passed"]} passed, #{o["failed"]} failed, #{o["unscored"]} unscored, #{o["not_completed"]} did not complete"
+        summary["sections"].each do |name, section|
+          section["per_condition"].each do |id, c|
+            next unless c["pass_rate"]
+
+            lo, hi = c["ci"]
+            say format("  [%s] %s %s: %.1f%% (95%% CI %s)", name, id, c["label"], c["pass_rate"] * 100,
+              lo ? format("%.1f-%.1f", lo * 100, hi * 100) : "n/a")
+          end
+          say "  [#{name}] verdict: #{section["verdict"]["outcome"]}" if section["verdict"]
+        end
+        say format("Cost: $%.4f known, %d run(s) unpriced; budget used $%.4f", summary.dig("usage", "cost_known"),
+          summary.dig("usage", "runs_cost_unknown"), summary.dig("usage", "budget_spent"))
+        say "Wrote #{dir}"
+      end
+
+      def git_head
+        out, status = Open3.capture2("git", "rev-parse", "HEAD", err: File::NULL)
+        status.success? ? out.strip : nil
+      rescue SystemCallError
+        nil
+      end
+
+      def write_json(path, data)
+        File.write(path, JSON.pretty_generate(data) + "\n")
+      end
+
+      def say(line)
+        @io&.puts(line)
+      end
+    end
+  end
+end
