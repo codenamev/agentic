@@ -724,6 +724,114 @@ To have "succeeded" mean "succeeded and was right", fold with a
 `task_id`, or as the case name):
 `ledger.fold(ExecutionJournal.replay(path: "release.jsonl"), evaluation: report)`.
 
+## Running trials
+
+`agentic trial` measures what a change does before anyone relies on it
+(ADR-026). It runs a task suite under a matrix of conditions, judges each
+run in a separate process, and reports effects with their uncertainty.
+
+```bash
+agentic trial suite.yml --matrix matrix.yml --repetitions 3 --budget 2.00 --dry-run
+agentic trial suite.yml --matrix matrix.yml --repetitions 3 --budget 2.00 --seed 42
+```
+
+A **suite** lists tasks and how each is judged. Assertions (`contains`,
+`not_contains`, `equals`, `matches`) and scorer commands never reach the
+candidate. `held_out: true` keeps a task for confirmation.
+
+```yaml
+name: arithmetic
+version: "1"
+estimated_cost_per_run: 0.002      # USD; an unpriced run counts at this, never as 0
+judge: {version: "1", error_rate: 0.02}
+tasks:
+  - {id: add, input: "What is 2 + 2? Reply with the number.", assertions: [{type: contains, value: "4"}]}
+  - {id: hard, input: "…", scorer: score.rb, held_out: true}
+```
+
+A scorer reads `{"task_id", "input", "output"}` as JSON on stdin and prints
+`{"passed": true|false}`. It runs in an empty scratch directory with only
+`PATH` set, so it has no keys and no git history, and its SHA-256 is
+taken at the start: a scorer edited mid-trial scores nothing.
+
+A **matrix** names factors and their levels. The first level is the
+reference. A level can add instruction fragments, mount a content block at
+`instructions`, `input` or `tool` (offered as `read_<block>`), add
+capabilities, or switch `{name, provider, settings}` for the model. The
+decision rule is declared here, before the run:
+
+```yaml
+name: placement
+base: {role: a careful assistant, instructions: Answer the question., model: gpt-4o-mini, provider: openai,
+       settings: {temperature: 0}}
+blocks:
+  index: {version: "1", content: "…the docs index…"}
+factors:
+  - name: placement
+    levels:
+      - {name: none}
+      - {name: instructions, blocks: [{block: index, mount: instructions}]}
+      - {name: tool, blocks: [{block: index, mount: tool}]}
+design: {type: full}               # full, fractional (design.generators), leave_one_out, verdict; design.dominant
+effect_of_interest: 0.12           # or {main: 0.12, interaction: 0.15}
+baseline_pass_rate: 0.5
+decision: {min_gain: 0.10, alpha: 0.05}
+validity: {days: 90, scope: these models, this suite}
+```
+
+Before any run, the trial:
+
+1. **Prints its power.** That's the smallest detectable main effect and
+   pairwise interaction, at 80% power and a two-sided 5% test. For a
+   verdict, it also prints the tasks needed, as `7.85 × s² / gain² × 1.33`.
+   A design that can't detect the declared effect is refused unless you
+   pass `--underpowered`, which is recorded.
+2. **Builds every condition's request without sending it**, and hashes it.
+   If two conditions produce identical requests, the difference between
+   them never reaches the model, so the design is refused (#160). That's
+   the case for two capability versions on the default path. `--dry-run`
+   stops here.
+3. **Writes `manifest.json`**: the design, seed, power, decision rule,
+   judge and starting commit. Nothing is summarized until the schedule ends.
+
+Then it runs the schedule in a seeded random order. A verdict interleaves
+both versions per task. Each trial gets a journal, `trials/tNNNNN.jsonl`,
+holding:
+
+* the factor levels;
+* each part's version, mount point, and whether it was seen and opened;
+* the request hashes and raw requests;
+* the model: requested, reported, provider, host and settings;
+* the judge;
+* tokens and cost;
+* `completed`, `passed` and `failed`, recorded separately (completing a
+  task is never a pass);
+* a validity limit;
+* the raw output.
+
+The trial stops starting runs once the journaled cost reaches `--budget`.
+
+`summary.json` reports:
+
+* per condition, the pass rate with a bootstrap interval that resamples
+  tasks;
+* main effects and pairwise interactions, in points and log-odds;
+* leave-one-assembly-out error for additive, pairwise and dominant-part-only
+  models;
+* for a verdict, the per-task difference with its SE, a sign-flip
+  permutation test (exact McNemar at one run per task), the task-difficulty
+  correlation, and the outcome: `promote`, `reject` or `inconclusive`.
+
+If the suite has held-out tasks, the summary reports them separately, and
+only their verdict is the confirmation. Effects hold for that composition
+set, those models and that suite, not as fixed properties of a part.
+
+Trials never touch the composition ledger unless you pass `--fold`. Even
+then, only a judged pass counts as a success. `Agentic::Trials.run(suite:,
+matrix:, ...)` is the same thing from Ruby. `Agentic::Trials::Replay` reads
+a trial journal's recorded requests for step-by-step replay (#158). Sending
+them to another model isn't built in yet: you pass a `step:` callable.
+
 ## Configuration
 
 ### Choosing a provider

@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Added
+- **The trial runner (ADR-026, #154).** `agentic trial SUITE --matrix MATRIX --repetitions N --budget USD [--seed S] [--fold] [--underpowered] [--dry-run] [--out DIR]`, and `Agentic::Trials.run`. A suite (JSON or YAML) holds tasks with assertions or a scorer and a `held_out` flag. A matrix holds named factors whose levels add instruction fragments, mount content blocks (at instructions, input or tool), add capabilities, or switch the model. Designs are full and fractional factorial (`Trials::Design`, with resolution), leave-one-out, and a two-version verdict that is interleaved and fresh
+- Trials print their power first (`Trials::Power`) and refuse a design too small for the declared effect unless `--underpowered` is passed, which is recorded. They render every condition's request without sending it and refuse conditions with identical request hashes (#160)
+- Scorers run in a separate, bare process with no keys and no git history (`Trials::Judge`). A scorer edited after the start leaves runs unscored
+- One `ExecutionJournal` per trial records the factor levels, each part's version, mount point and whether it was seen and opened, the request hashes and raw requests, the model's identity, the judge, tokens and cost, `completed`, `passed` and `failed` kept separate, a validity limit and the raw output
+- `--budget` stops new trials once the journaled cost reaches it. An unpriced run counts at the suite's `estimated_cost_per_run`
+- `Trials::Statistics`: task-resampled bootstrap intervals; main effects and pairwise interactions in points and log-odds; leave-one-assembly-out error with a dominant-part-only baseline; the verdict difference with its SE, a sign-flip permutation test or exact McNemar, and promote, reject or inconclusive
+- `Trials::Replay`: the recording format and stop-at-first-difference loop for E4 (#158). Sending a recorded request to another model is left to a `step:` callable
+- Trials never fold into the composition ledger unless `--fold` is passed. Even then, only a judged pass counts as a success
+- `RubyLlmChat.new(on_request:)`, an opt-in observer of every rendered payload (via RubyLLM's `before_request`), and `RubyLlmChat.from_configuration(configuration, **overrides)`. `LlmClient.new(..., transport:)`. All are off or unchanged by default
+- `Errors::TrialRefusedError` with `#reasons`
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
