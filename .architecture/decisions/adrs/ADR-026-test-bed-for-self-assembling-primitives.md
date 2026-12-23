@@ -22,7 +22,7 @@ The landscape research of December 2026 found weaknesses that the 0.5 design can
 * **LLM runs are noisy.** One measured loop (pi-autoresearch) scores improvements against noise, but only as advice, and a verdict between two versions needs on the order of 100 tasks × 3 runs to detect about a 9-point gain (research agenda, Step 4 report "Proof under noise", derived rather than published).
 * **Agents can tamper with their own evaluators.** 2026 preprints report it, though the often-quoted "about half of natural runs" comes from one preprint on two small models and may be an artefact of its harness, so it isn't a general rate. In another study, letting an agent see later git history moved a score from 78.8% to 57.3%.
 * **Where knowledge sits may matter as much as what it says.** Vercel's figures (100% with an AGENTS.md index, 79% with a skill plus explicit instructions) are confirmed, but its arms didn't hold the knowledge fixed, so they motivate E3 rather than give an effect size (research agenda, Step 1 report "Units of composition"). Placement seems to matter mainly by deciding whether text is seen.
-* **Teams of a single model may share blind spots.** All Purpose reports a mixed-model team winning 85% of matchups and an all-Opus team 0%. This is company-reported, with the full paper pending.
+* **Teams of a single model may share blind spots, but diversity's benefit is unproven at equal cost.** All Purpose reports a mixed-model team winning 85% of matchups. That is company-reported, with no intervals and three attempts per problem, and its cost advantage holds against two of the single-model teams but not the cheapest. Mixed teams usually beat their average member, not their best, and no dollar-matched comparison against the best single model was found (research agenda, Step 11 report "Collective intelligence and monoculture").
 
 A 13-step research agenda, followed by a synthesis step, is now asking what the primitives should be, for software systems in general. Its two deciding questions are whether parts compose (Step 2) and how much evidence a verdict needs (Step 4). Redesigning agentic's primitives before those answers exist would mean guessing twice.
 
@@ -81,7 +81,7 @@ agentic becomes the first test bed for those questions. It measures before it re
 | E2 (#155) | 4 | How noisy are runs, and how many repetitions does a verdict need? | Trial runner (repetitions) |
 | E3 (#157) | 1 | Does where knowledge is placed (capability, instructions, input) change results? | Trial runner (placement factor) |
 | E4 (#158) | 6 | Is replay divergence on a new model version an early warning that a verdict has drifted? | Trial runner, recorded journals, replay mode |
-| E5 (#159) | 11 | Do mixed-model compositions fail less in correlated ways than single-model ones? | Trial runner (model factor) |
+| E5 (#159) | 11 | Does a mixed-model team beat the best single model at the same budget, through lower joint failure? | Trial runner (model factor, dollar cap per task) |
 
 E2 comes first: its noise estimate sets the repetition count for the others. The trial counts needed to detect small effects are large, so each experiment declares its effect of interest and budget before running, and reports what it could and couldn't detect.
 
