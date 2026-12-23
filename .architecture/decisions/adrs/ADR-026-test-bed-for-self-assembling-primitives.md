@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-23)
+Accepted (2026-12-23)
 
 Follows ADR-025 (the assembly loop, shipped in 0.5.0). Relates to the research agenda in `~/src/autogenetica/research-agenda-self-assembling-primitives.md`, which is outside this repo.
 
