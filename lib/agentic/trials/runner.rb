@@ -218,6 +218,8 @@ module Agentic
           "request_hash" => first["hash"], "request_hashes" => attempt.requests.map { |r| r["hash"] },
           "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || @suite.estimated_cost_per_run,
           "completed" => attempt.completed?,
+          "finish_reason" => attempt.finish_reason,
+          "truncated" => attempt.truncated?,
           "passed" => verdict["passed"] == true,
           "failed" => verdict["passed"] == false,
           "scored" => !verdict["passed"].nil?,
@@ -304,11 +306,13 @@ module Agentic
 
       def section(records, conditions)
         stats = Statistics.new(records, conditions: conditions, factors: @matrix.factors, seed: @seed)
-        result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => stats.per_condition}
+        result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => stats.per_condition,
+                  "truncation" => truncation(records, conditions)}
         if @matrix.verdict?
           decision = @matrix.decision
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
             min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f)
+          flag_truncation!(result["verdict"], result["truncation"])
         else
           result["effects"] = stats.effects
           result["model_comparison"] = stats.model_comparison
@@ -316,10 +320,32 @@ module Agentic
         result
       end
 
+      # Per condition: runs cut off by the output limit, and their share
+      def truncation(records, conditions)
+        conditions.to_h do |condition|
+          rs = records.select { |r| r["condition_id"] == condition.id }
+          cut = rs.count { |r| r["truncated"] }
+          [condition.id, {"runs" => rs.size, "truncated" => cut, "rate" => rs.empty? ? 0.0 : cut.fdiv(rs.size)}]
+        end
+      end
+
+      # A verdict whose conditions were cut off by the output limit more often
+      # than the matrix allows (max_truncation, default 0) compares truncation,
+      # not the change, so it is marked invalid whatever its outcome (#166)
+      def flag_truncation!(verdict, truncation)
+        limit = @matrix.max_truncation
+        over = truncation.select { |_, t| t["rate"] > limit }
+        verdict["valid"] = over.empty?
+        return if over.empty?
+
+        cut = over.map { |id, t| "#{id} #{t["truncated"]}/#{t["runs"]}" }.join(", ")
+        verdict["invalid_reason"] = "cut off by the output limit above #{(limit * 100).round(1)}%: #{cut}"
+      end
+
       def outcomes(records)
         {"completed" => records.count { |r| r["completed"] }, "not_completed" => records.count { |r| !r["completed"] },
          "passed" => records.count { |r| r["passed"] }, "failed" => records.count { |r| r["failed"] },
-         "unscored" => records.count { |r| !r["scored"] }}
+         "unscored" => records.count { |r| !r["scored"] }, "truncated" => records.count { |r| r["truncated"] }}
       end
 
       def usage(records, spent)
@@ -341,7 +367,7 @@ module Agentic
 
       def print_summary(summary, dir)
         o = summary["outcomes"]
-        say "#{summary["runs_started"]} runs: #{o["passed"]} passed, #{o["failed"]} failed, #{o["unscored"]} unscored, #{o["not_completed"]} did not complete"
+        say "#{summary["runs_started"]} runs: #{o["passed"]} passed, #{o["failed"]} failed, #{o["unscored"]} unscored, #{o["not_completed"]} did not complete (#{o["truncated"]} cut off by the output limit)"
         summary["sections"].each do |name, section|
           section["per_condition"].each do |id, c|
             next unless c["pass_rate"]
@@ -350,7 +376,9 @@ module Agentic
             say format("  [%s] %s %s: %.1f%% (95%% CI %s)", name, id, c["label"], c["pass_rate"] * 100,
               lo ? format("%.1f-%.1f", lo * 100, hi * 100) : "n/a")
           end
-          say "  [#{name}] verdict: #{section["verdict"]["outcome"]}" if section["verdict"]
+          if (verdict = section["verdict"])
+            say "  [#{name}] verdict: #{verdict["outcome"]}#{" (INVALID: #{verdict["invalid_reason"]})" if verdict["valid"] == false}"
+          end
         end
         say format("Cost: $%.4f known, %d run(s) unpriced; budget used $%.4f", summary.dig("usage", "cost_known"),
           summary.dig("usage", "runs_cost_unknown"), summary.dig("usage", "budget_spent"))

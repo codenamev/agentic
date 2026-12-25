@@ -118,7 +118,7 @@ RSpec.describe Agentic::Trials::Runner do
 
       expect(add).to include("completed" => true, "passed" => true, "failed" => false, "scored" => true)
       expect(mul).to include("completed" => true, "passed" => false, "failed" => true, "scored" => true)
-      expect(result.summary["outcomes"]).to eq("completed" => 4, "not_completed" => 0, "passed" => 2, "failed" => 2, "unscored" => 0)
+      expect(result.summary["outcomes"]).to eq("completed" => 4, "not_completed" => 0, "passed" => 2, "failed" => 2, "unscored" => 0, "truncated" => 0)
     end
 
     it "never retries a failed attempt: each request is one recorded trial the budget counts" do
@@ -129,6 +129,45 @@ RSpec.describe Agentic::Trials::Runner do
       requests = WebMock::RequestRegistry.instance.requested_signatures.hash.values.sum
       expect(requests).to eq(result.records.size)
       expect(result.records).to all(include("completed" => false))
+    end
+
+    # #166: a reply stopped by the output limit measures the limit, not the
+    # change (the E2 pilot's Haiku arm)
+    def stub_truncated(text)
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return(status: 200, headers: {"Content-Type" => "application/json"},
+        body: {id: "resp_t", object: "response", model: "test-model-2026-01-01", status: "incomplete",
+               incomplete_details: {reason: "max_output_tokens"},
+               output: [{type: "message", id: "msg_t", role: "assistant", content: [{type: "output_text", text: text}]}],
+               usage: {input_tokens: 10, output_tokens: 800, total_tokens: 810}}.to_json)
+    end
+
+    it "records a reply cut off by the output limit as truncated: not completed, not scored, not passed" do
+      stub_truncated("4 and")
+      result = runner.run
+      record = result.records.first
+
+      expect(record).to include("finish_reason" => "max_tokens", "truncated" => true, "completed" => false,
+        "passed" => false, "failed" => false, "scored" => false)
+      expect(result.summary["outcomes"]["truncated"]).to eq(result.records.size)
+    end
+
+    it "marks a verdict invalid when its conditions were truncated beyond max_truncation" do
+      stub_truncated("4 and")
+      verdict_matrix = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05})
+      section = runner(matrix: verdict_matrix).run.summary["sections"].values.first
+
+      expect(section["truncation"].values).to all(include("rate" => 1.0))
+      expect(section["verdict"]).to include("valid" => false)
+      expect(section["verdict"]["invalid_reason"]).to include("cut off by the output limit")
+    end
+
+    it "keeps a verdict valid when nothing was truncated" do
+      stub_model
+      verdict_matrix = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05})
+      section = runner(matrix: verdict_matrix).run.summary["sections"].values.first
+
+      expect(section["verdict"]).to include("valid" => true)
+      expect(section["verdict"]).not_to have_key("invalid_reason")
     end
 
     it "records a run that didn't complete as neither passed nor failed" do
