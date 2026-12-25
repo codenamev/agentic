@@ -1,0 +1,26 @@
+# E2 (#155) pilot, openai. Identical to the other matrix except for the model.
+name: e2-pilot-openai
+base:
+  role: a careful Ruby programmer
+  instructions: Write the requested Ruby method.
+  model: gpt-4o-mini
+  provider: openai
+  settings: {max_tokens: 800}   # provider-default temperature: the pilot measures realistic run-to-run noise
+factors:
+  - name: version
+    levels:
+      - name: current           # the reference version
+      - name: candidate         # a real candidate change: an edge-case instruction
+        instructions:
+          - id: edge-cases
+            version: "1"
+            text: >-
+              Before writing the method, list to yourself the edge cases the description implies
+              (empty input, invalid input, boundaries, unusual formats), then make sure the method
+              handles each one. Reply with only the method in a ruby code block.
+design: {type: verdict}
+effect_of_interest: 0.10
+baseline_pass_rate: 0.6
+decision: {min_gain: 0.10, alpha: 0.05}
+difference_sd: 0.39             # assumed (#155) until this pilot measures it
+validity: {days: 30, scope: "E2 pilot: 25 Ruby method tasks, gpt-4o-mini"}

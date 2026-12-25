@@ -1,0 +1,304 @@
+{
+  "suite": {
+    "name": "e2-ruby-methods",
+    "version": "1",
+    "sha256": "fc2018570881c3bbf81b3e9837a653dcdf49fb24954a36eeaddccc3c11983f74",
+    "tasks": [
+      {
+        "id": "parse_duration",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "roman_to_int",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "semver_compare",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "csv_split",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "luhn_valid",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "ipv4",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "rle_decode",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "balanced",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "title_case",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "human_bytes",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "normalize_phone",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "flatten_keys",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "merge_intervals",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "parse_query",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "int_to_words",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "version_bump",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "dedupe_words",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "time_ago",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "mask_email",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "chunk_by_sum",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "camel_to_snake",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "next_weekday",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "business_days",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "word_wrap",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "luhn_check_digit",
+        "version": "1",
+        "held_out": false
+      }
+    ]
+  },
+  "matrix": {
+    "name": "e2-pilot-openrouter-002",
+    "base": {
+      "role": "a careful Ruby programmer",
+      "instructions": "Write the requested Ruby method.",
+      "model": "anthropic/claude-haiku-5.5",
+      "provider": "openrouter",
+      "settings": {
+        "max_tokens": 8000
+      }
+    },
+    "factors": [
+      {
+        "name": "version",
+        "levels": [
+          {
+            "name": "current"
+          },
+          {
+            "name": "candidate",
+            "instructions": [
+              {
+                "id": "edge-cases",
+                "version": "1",
+                "text": "Before writing the method, list to yourself the edge cases the description implies (empty input, invalid input, boundaries, unusual formats), then make sure the method handles each one. Reply with only the method in a ruby code block."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "design": {
+      "type": "verdict"
+    },
+    "effect_of_interest": 0.1,
+    "baseline_pass_rate": 0.6,
+    "decision": {
+      "min_gain": 0.1,
+      "alpha": 0.05
+    },
+    "difference_sd": 0.39,
+    "max_truncation": 0.0,
+    "validity": {
+      "days": 30,
+      "scope": "E2 pilot 002: 25 Ruby method tasks, anthropic/claude-haiku-5.5, max_tokens 8000"
+    },
+    "sha256": "36122184c530e544d62071f4c049ff9ce0ba4b7f522bfc02e01e330fa3311941"
+  },
+  "design": {
+    "type": "verdict",
+    "resolution": null,
+    "conditions": [
+      {
+        "id": "c01",
+        "levels": {
+          "version": "current"
+        }
+      },
+      {
+        "id": "c02",
+        "levels": {
+          "version": "candidate"
+        }
+      }
+    ],
+    "repetitions": 3,
+    "seed": 20261223,
+    "interleaved": true
+  },
+  "power": {
+    "tasks": 25,
+    "difference_sd": 0.39,
+    "main": 0.25203174800012795,
+    "interaction": null,
+    "tasks_needed": {
+      "0.05": 636,
+      "0.1": 159,
+      "0.2": 40
+    },
+    "runs": 150,
+    "effect_of_interest": {
+      "main": 0.1
+    },
+    "underpowered": true,
+    "reasons": [
+      "the smallest detectable main effect is 25.2 points, larger than the declared 10.0"
+    ]
+  },
+  "underpowered_override": true,
+  "decision": {
+    "alpha": 0.05,
+    "rule": "default",
+    "min_gain": 0.1
+  },
+  "effect_of_interest": {
+    "main": 0.1
+  },
+  "budget": 2.0,
+  "estimated_cost_per_run": 0.002,
+  "fold": false,
+  "judge": {
+    "version": "1",
+    "error_rate": 0.0,
+    "baseline": null,
+    "model": null,
+    "assertions_sha256": "1ebdda3ef2d196cd3c10769ba5644a5e692633ab2e857e6b8fc33de62d4d9030",
+    "scorers": {
+      "score.rb": "ca1a9821834a543b1b7cccd29d686057c486ae02b7162cd8a28667cfa8de23f8"
+    },
+    "started_commit": "c275af2110c61bbdce9061b41e958b7ac9bd2375",
+    "process": "separate"
+  },
+  "request_hashes": {
+    "c01": {
+      "parse_duration": "97a33ea63003164378ebd1cbcbb0843adc4994c6db9658cabae3f99c0be5ef46",
+      "roman_to_int": "025a9fd8e12f9119dd6ffd2c58812b5c863e6a01f683ece78a16ee86383f2a8d",
+      "semver_compare": "7d37b0a69f80c5c9ad3c5f54322b8df1f1dd43f02353970d64275ad5be1f9ec3",
+      "csv_split": "58cf5afacd09a33a90a1b02ae96d48126bff6bc1aec3c494f98fe9b3938bd4a3",
+      "luhn_valid": "f8c3839ba698183b1e7523f83e0914823465cba100c8b0cd1beb8f64d18b2cc4",
+      "ipv4": "225ff7a6c009794eb5584bef5fd9700398533f7f8d8b767c0324d365fa045184",
+      "rle_decode": "4ded80b436a88e62f380a9702126d0e4cdf09e3d927bf3d3c530c93db8d6b8ab",
+      "balanced": "2e6cd538e71fb07b2bdb8697d2253c6f9a310838315c360e8ed3823f4bc56ca5",
+      "title_case": "0b47e9b0052446c45de7ed91b22566dd6dd55ac8f2016e9d0a81f463ef16294e",
+      "human_bytes": "093e67a81d8a5011ba9f6e16ccaac59cf4011a60bac65a81ca7aed89b137e9e0",
+      "normalize_phone": "603d660ef0959ca5cfa0906eca10ed890ae2a677c7b6fa67f0fc7844fad7a077",
+      "flatten_keys": "40284202ae1163de4385f2c5181f64e06fbc03d8ca1b750dd5355a315d7f2174",
+      "merge_intervals": "3d41f2c9a5ad6407b010fd2bc350fb1042854bae331f8d2ebb061301fd37735e",
+      "parse_query": "acdb2f4912d19b41d891092bc3a0ce228e3a1d946a77629daea04a1e474c9f92",
+      "int_to_words": "27bb48d91e69147aced649264c555212e8ad780125688c857fe8f1dc4485332f",
+      "version_bump": "d8106817f436a2354026c30d104fc23f1ea64f88a3b8fb5d570c01e161f062a0",
+      "dedupe_words": "a3afe0b7a3fdf3789262be17b8e65128d89fb9b206bfb4184d4cbeb71b1c490d",
+      "time_ago": "1d5f6c222ceebd424fbe95fdcede14d8e8393616af382c9fbd7fdbbe6bbf33c2",
+      "mask_email": "39c6f46f3260947c7d9f5de073a800ae90e618136fdd4af287b9945103604177",
+      "chunk_by_sum": "ea6ecea3bd1a46b6ba08741be9d202bd0fdc79af3d8eb945fa1ed532c02713bd",
+      "camel_to_snake": "378307f273d2c52b0c4ac9e67f8b7c6982250465ca582b842cf931e6aaa4ede5",
+      "next_weekday": "a3e4e8b12111c7ac95ac518b70e4eca9eb97f932b2504dc0c30889e96acc28de",
+      "business_days": "3d24001629ba3ac7ca6f36100d93f395cf6fbc026fcce8dfbcf5eed3b27b742b",
+      "word_wrap": "1cdc9105cdb0c54b6c25ff9b141f062156b3639c22d0fa88f39ea3373f50f03d",
+      "luhn_check_digit": "d5609329124f654c7f6374923ace65b81d368930ce9bc9d20d38c9e290be06d3"
+    },
+    "c02": {
+      "parse_duration": "8ecf2b611418434b1f7d3a1ad6cab2402b068b6ce3ee7504b0cbbd934c88b17c",
+      "roman_to_int": "b973f86e3d60b8962c0741ff53f1f2e55fcf82aaf148db6050b1ce8c5a09b152",
+      "semver_compare": "4d8b25d9e89fd6bb2a0a05e8f3cd4eb23375e7900520109d58125176f7accb73",
+      "csv_split": "b9f2aeb4b251d76318326e947d3c669fbf60ac96bad54dc262e5eb0f6a811c19",
+      "luhn_valid": "83482896f0e39f9caffada7ce7418bc27e133943346d98c3fca457858a243f34",
+      "ipv4": "4b1de909ac0248615701b1a1bc4fa0d4e11adb17517fe990e0d13b3cd9c07fc2",
+      "rle_decode": "36cb7173456e2f541a3e1a7ca1457a3764bff7fb677d6e1885f5a5a3b3658e91",
+      "balanced": "3331c46639a7c9f9a7cc662d13d09f763a48747f7e0174a656e9e81193fd90ee",
+      "title_case": "5103da60b1f0bc265b4e3bbaca557f1b226c4d1260aacd8c2dc89b830267eee2",
+      "human_bytes": "a8228852be763f095823659d205542677db4dfcb0e9aaf083c3fb0320174f30c",
+      "normalize_phone": "572cfb91e02bd8eaa668a386d3053455a77a7886e41501472ab137fe2183dfd4",
+      "flatten_keys": "a6c3f0ffc048778442e6953f7a5e5493282276df50382d076a6f151583fc3f8e",
+      "merge_intervals": "4025641f0d80fc0f5036eab19107df2c7a68f3bdb0b054aca1d0bd365e7d623d",
+      "parse_query": "6a87aa255690337798837bbada3315e53a427109d4b173e77623c65e38e8aa38",
+      "int_to_words": "9f6fa82bd0fd5496d13f2320190d7be75c4a88b5704150ca4028c301d83b4613",
+      "version_bump": "b54e28df853b8cc174d2992b1fbf80e792f97557b1e14578a7103004e4fe987e",
+      "dedupe_words": "4b5d41fdbc37facb37cde21b761c9c4af28e0224eb40bda0ae65c800e0b70ffe",
+      "time_ago": "e74252d257ae1d2b33fc55f0ac6f0fb83e88a58029c016ec7ee7daede2ec7b4c",
+      "mask_email": "76e5e2695891fc7d0e9c4adf55020c87207c0b764943640ec40a7cc038ff2e34",
+      "chunk_by_sum": "94b41bd9ed48e4482094a6c92242219237634a2d4f400050789db2fa6f88b632",
+      "camel_to_snake": "d08f6445f49ded8c7d628b90288dc935a2b7e388840c9f03f344de0600682775",
+      "next_weekday": "348c51d474ea3e3d638e060be39bd8ce9a24021db08e2b5552afc16036e98cd1",
+      "business_days": "2dafcd13afff61fb761bd9864cfe22aede0490192fab5c31d5326d135feffc2d",
+      "word_wrap": "972186d70b8a50e261cc1faa458345d4266e9382c2968f2d4bf657bd9f142704",
+      "luhn_check_digit": "c784f588ca10f8657b573fdd13cbdc9faf412edd72a4b02c3aaecf91fb62bb48"
+    }
+  },
+  "started_at": "2026-12-25T01:28:59Z",
+  "started_commit": "c275af2110c61bbdce9061b41e958b7ac9bd2375"
+}

@@ -1,0 +1,303 @@
+{
+  "suite": {
+    "name": "e2-ruby-methods",
+    "version": "1",
+    "sha256": "fc2018570881c3bbf81b3e9837a653dcdf49fb24954a36eeaddccc3c11983f74",
+    "tasks": [
+      {
+        "id": "parse_duration",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "roman_to_int",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "semver_compare",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "csv_split",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "luhn_valid",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "ipv4",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "rle_decode",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "balanced",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "title_case",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "human_bytes",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "normalize_phone",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "flatten_keys",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "merge_intervals",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "parse_query",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "int_to_words",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "version_bump",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "dedupe_words",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "time_ago",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "mask_email",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "chunk_by_sum",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "camel_to_snake",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "next_weekday",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "business_days",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "word_wrap",
+        "version": "1",
+        "held_out": false
+      },
+      {
+        "id": "luhn_check_digit",
+        "version": "1",
+        "held_out": false
+      }
+    ]
+  },
+  "matrix": {
+    "name": "e2-pilot-openai",
+    "base": {
+      "role": "a careful Ruby programmer",
+      "instructions": "Write the requested Ruby method.",
+      "model": "gpt-4o-mini",
+      "provider": "openai",
+      "settings": {
+        "max_tokens": 800
+      }
+    },
+    "factors": [
+      {
+        "name": "version",
+        "levels": [
+          {
+            "name": "current"
+          },
+          {
+            "name": "candidate",
+            "instructions": [
+              {
+                "id": "edge-cases",
+                "version": "1",
+                "text": "Before writing the method, list to yourself the edge cases the description implies (empty input, invalid input, boundaries, unusual formats), then make sure the method handles each one. Reply with only the method in a ruby code block."
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "design": {
+      "type": "verdict"
+    },
+    "effect_of_interest": 0.1,
+    "baseline_pass_rate": 0.6,
+    "decision": {
+      "min_gain": 0.1,
+      "alpha": 0.05
+    },
+    "difference_sd": 0.39,
+    "validity": {
+      "days": 30,
+      "scope": "E2 pilot: 25 Ruby method tasks, gpt-4o-mini"
+    },
+    "sha256": "280a29ab4555342bd921fec36e8b440519468e87bd9c5eb4a60091f9275da34d"
+  },
+  "design": {
+    "type": "verdict",
+    "resolution": null,
+    "conditions": [
+      {
+        "id": "c01",
+        "levels": {
+          "version": "current"
+        }
+      },
+      {
+        "id": "c02",
+        "levels": {
+          "version": "candidate"
+        }
+      }
+    ],
+    "repetitions": 3,
+    "seed": 20261223,
+    "interleaved": true
+  },
+  "power": {
+    "tasks": 25,
+    "difference_sd": 0.39,
+    "main": 0.25203174800012795,
+    "interaction": null,
+    "tasks_needed": {
+      "0.05": 636,
+      "0.1": 159,
+      "0.2": 40
+    },
+    "runs": 150,
+    "effect_of_interest": {
+      "main": 0.1
+    },
+    "underpowered": true,
+    "reasons": [
+      "the smallest detectable main effect is 25.2 points, larger than the declared 10.0"
+    ]
+  },
+  "underpowered_override": true,
+  "decision": {
+    "alpha": 0.05,
+    "rule": "default",
+    "min_gain": 0.1
+  },
+  "effect_of_interest": {
+    "main": 0.1
+  },
+  "budget": 2.0,
+  "estimated_cost_per_run": 0.002,
+  "fold": false,
+  "judge": {
+    "version": "1",
+    "error_rate": 0.0,
+    "baseline": null,
+    "model": null,
+    "assertions_sha256": "1ebdda3ef2d196cd3c10769ba5644a5e692633ab2e857e6b8fc33de62d4d9030",
+    "scorers": {
+      "score.rb": "ca1a9821834a543b1b7cccd29d686057c486ae02b7162cd8a28667cfa8de23f8"
+    },
+    "started_commit": "0655d4dd4444aea7b1a64a53fffe1d5cc2b56c21",
+    "process": "separate"
+  },
+  "request_hashes": {
+    "c01": {
+      "parse_duration": "2e6fb64624e1c7cfb987bc50cdb75310f7c66154e3a060eb90c430f87d1d48f0",
+      "roman_to_int": "8dea58d57bb72508fe8d7635675fd77d40d0efd65895d3b97fa0fd31fc85ae61",
+      "semver_compare": "fafaa5d70756fc5443ee7ad079e2a4ff722456589f4da7801f146b8f29ea20d8",
+      "csv_split": "b6cd4bef39aa2d75ec5aefc1aff2e11fbf5b07d7740017e782b6668ae98d1150",
+      "luhn_valid": "6a6d94b0be891812e0aba6bc9625105cb2ea4032a3b51d5861de388942fbbddb",
+      "ipv4": "b0b0e6377e70106043086f410ac245a855bd86521681062beff0f0cf1efa1aad",
+      "rle_decode": "6a1e9cfd3390b7292c7ac5246e58dc1c53e0827c24d07aaac9cf11364c5df8b9",
+      "balanced": "a1dbd6b120f0c443e6f5e61d7185877887c43a53922b615aa7d6d1377af64d70",
+      "title_case": "72727bb93a21fc19eb2d93bd07455b5669b410836e89df9567f34f29fd563891",
+      "human_bytes": "b847d28a77137e24e8e2a8f3d053614588d503bf006a973742102bc37b8902f4",
+      "normalize_phone": "953ec0bbb22c1293fc3189e0936a853001d461c4869492133079dd34d785bb95",
+      "flatten_keys": "db3a2d8c8d1cfdf544ab3536fca2679a60a92f785d20f5afb9a574fb9e7645e2",
+      "merge_intervals": "7cea4f6013651de245f2294954abffad491e334210e65f9fe5ab67b6901a3c91",
+      "parse_query": "b6e7ec316bb58a4c374490e24d820a2e2aa5ac852aa5dad6b5ab78cc17d28137",
+      "int_to_words": "f96359d3b6a2b0f40f144dd0fc792277bf16418e99a4c43f64a8c42fbce236eb",
+      "version_bump": "c7e44dbcba6b0b856b9f2f14fd804c98033d190c06c3f54efffbd6254ca63ba9",
+      "dedupe_words": "d68ea878e1aa58114b00b7dfd0bec6afc200f9fd67fc7ab0ff913d72c0043c1d",
+      "time_ago": "d9090c994bef2d4718bf57bcdf1b0f301b7a6b08cc5e1de99fa34d83bb20faaf",
+      "mask_email": "238274344d5b776423267b6ae178fe9a4e3b71fbb3e965a24d8fabd05b56ace6",
+      "chunk_by_sum": "1725be71385aab4c7d090cf6fad956df68be434827e80be14828b50fce324c88",
+      "camel_to_snake": "2d23dd2ea4593b80870fea070e6d7c228b21ab906635eab514634b7b8e4f907d",
+      "next_weekday": "461e4d2d53e35cab0c766b93c85d6f79ab989440a600a5a368ec884066888e0b",
+      "business_days": "81bfa83fb895ab121ee1b8a88fd94e75f1975f717d5a174af1d8e91955253cc0",
+      "word_wrap": "f31f19130b1c6196eca6a1fb54bf1f23024fbfad197d3438cc0763cf9bb2a7c0",
+      "luhn_check_digit": "9de5a05fa05d7780630295f975fa85893b5de101991810213444714bfc5bcd17"
+    },
+    "c02": {
+      "parse_duration": "c617026d50bbdec7423e0787bea883f1acd04fc533937114ac776f68d760b5a8",
+      "roman_to_int": "f8e4b8a8205b1087e77c2b624920db3bb9771e9910629eed4e5b2e39b81974bb",
+      "semver_compare": "28872bd5c2f6d98ae6c224736e47918fed01a3e0c70062b114b2cca2537d0d39",
+      "csv_split": "a3c55a7c04d59af83b69096b44315895cfd4286ed7585e3f298e0f1b1705938f",
+      "luhn_valid": "7320620fb71a366debab01df5100d1db2d69baa3efa9c63719c127544a46709e",
+      "ipv4": "0af632b800e10aab9ac9621d9391d9def027f13b332a6e0c2a17a8e239133bd6",
+      "rle_decode": "92bd62f2570ccc60852b1a048c4263e88c723454eb1e815ca22d4599767c4c45",
+      "balanced": "cf0b8de41a8f01a6bce7dc664a25f22e5c92792802f274e389f3844e3323bb4d",
+      "title_case": "96fbcf4694d793240d12a4519de2cce786d9dc31e1646939083822971f94c150",
+      "human_bytes": "0087b6cb69c4c0c73a80297ca6f7e26633a3f8b2373b8d2d4bc8ac5a81741a30",
+      "normalize_phone": "7a0111267a3d82eea5244d369b6a529c141b041c4110314bd2a8b1ffe04fcba7",
+      "flatten_keys": "9beb3aa9637a67cc516edd9ff859fda8c6e65895ab2c486e98e991726a587106",
+      "merge_intervals": "8f543b3b51194826f92ff4d2227babde7d69b159e9a77810a5d398049f823ed6",
+      "parse_query": "3597e52fac76b633716bdac8a4d30eeffe1d112c313d23d3a2e5c1062e41e309",
+      "int_to_words": "7962e3f4d6914ca43be7527641e9a093e5944fcc5a68ec503c960e39c67076a9",
+      "version_bump": "359cf91bd9f8fc5f742a42817ab9d66a14a4ff1f55eee12aebf5b4f33ab83c7c",
+      "dedupe_words": "2197e766d925e5c010592d6ebe7142ee158af93b8ff22f2615177fd04e2f0b27",
+      "time_ago": "dcd876e832ad9f2eac54599a0962f67bf778eb5d56c2caabb21a2d8f24ed2599",
+      "mask_email": "be9780fba9f537c7f8913886246e69b73a971fd9f02716822af9ac8212cd9312",
+      "chunk_by_sum": "f2e19082dff918173299e3f2a875ad6970607c35ab711230d9071a5249609b7d",
+      "camel_to_snake": "1cdb166a0f410f4387a81224d634a01e483492df606f8a91962e2038862e67be",
+      "next_weekday": "7f6190517e436c6a54a5b14e235e0fe6d53b8af88717102eff11cf4f1ad93102",
+      "business_days": "3f995a33b391794d8603c0a639f2ae255b8a7dfe8a5de83d05c39bbc7e66e072",
+      "word_wrap": "59ad27fa545048a7fe8d547b0a4eebc1e27cc57dcb6603e19f4dba7b37b9b774",
+      "luhn_check_digit": "7b727ea4c4723a122bfe8548e25cecdf3887d3a99e12add3de45baf8c36da7df"
+    }
+  },
+  "started_at": "2026-12-23T22:01:13Z",
+  "started_commit": "0655d4dd4444aea7b1a64a53fffe1d5cc2b56c21"
+}
