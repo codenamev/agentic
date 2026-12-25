@@ -143,6 +143,13 @@ module Agentic
         (@data["difference_sd"] || 0.39).to_f
       end
 
+      # @return [Float] the share of a condition's runs that may be cut off by
+      #   the output limit before its verdict is marked invalid (#166); 0 by
+      #   default, since a truncated reply measures the limit, not the change
+      def max_truncation
+        (@data["max_truncation"] || 0.0).to_f
+      end
+
       # @return [Array<Hash>] which parts share an information source or state
       def shares
         Array(@data["shares"])

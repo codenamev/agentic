@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 ### Added
+- Trials record why each reply ended (`finish_reason`). A reply stopped by the output limit is recorded as `truncated`: not completed, not scored, never a pass. The summary reports truncation per condition, and a verdict whose conditions were truncated beyond the matrix's `max_truncation` (default 0) is marked `"valid": false`, with the reason. `ChatTurn#finish_reason` and `GenerationStats#finish_reason` expose the stop reason (#166, found by the E2 pilot)
 - **The trial runner (ADR-026, #154).** `agentic trial SUITE --matrix MATRIX --repetitions N --budget USD [--seed S] [--fold] [--underpowered] [--dry-run] [--out DIR]`, and `Agentic::Trials.run`. A suite (JSON or YAML) holds tasks with assertions or a scorer and a `held_out` flag. A matrix holds named factors whose levels add instruction fragments, mount content blocks (at instructions, input or tool), add capabilities, or switch the model. Designs are full and fractional factorial (`Trials::Design`, with resolution), leave-one-out, and a two-version verdict that is interleaved and fresh
 - Trials print their power first (`Trials::Power`) and refuse a design too small for the declared effect unless `--underpowered` is passed, which is recorded. They render every condition's request without sending it and refuse conditions with identical request hashes (#160)
 - Scorers run in a separate, bare process with no keys and no git history (`Trials::Judge`). A scorer edited after the start leaves runs unscored

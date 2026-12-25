@@ -28,6 +28,10 @@ module Agentic
     #   it; nil when the model has no known pricing (never a false zero)
     attr_reader :cost
 
+    # @return [String, nil] Why the reply ended ("stop", "max_tokens", ...);
+    #   "max_tokens" means it was cut off by the output limit. nil when unknown
+    attr_reader :finish_reason
+
     # Initializes a new generation statistics object
     # @param id [String] The ID of the generation
     # @param prompt_tokens [Integer] The number of prompt tokens
@@ -38,8 +42,10 @@ module Agentic
     #   false when the counts are zero-filled placeholders
     # @param model [String, nil] The model that produced the generation
     # @param cost [Float, nil] USD, nil when unknown
-    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true, model: nil, cost: nil)
+    # @param finish_reason [String, nil] why the reply ended, nil when unknown
+    def initialize(id:, prompt_tokens:, completion_tokens:, total_tokens:, raw_stats: {}, usage_reported: true, model: nil, cost: nil, finish_reason: nil)
       @id = id
+      @finish_reason = finish_reason
       @model = model
       @cost = cost
       @prompt_tokens = prompt_tokens
@@ -65,7 +71,8 @@ module Agentic
         completion_tokens: @completion_tokens,
         total_tokens: @total_tokens,
         model: @model,
-        cost: @cost
+        cost: @cost,
+        finish_reason: @finish_reason
       }.compact
     end
 
@@ -87,7 +94,8 @@ module Agentic
         raw_stats: body&.fetch("usage", nil) || {},
         usage_reported: turn.usage_reported?,
         model: turn.model,
-        cost: turn.respond_to?(:cost) ? turn.cost : nil
+        cost: turn.respond_to?(:cost) ? turn.cost : nil,
+        finish_reason: turn.respond_to?(:finish_reason) ? turn.finish_reason : nil
       )
     end
   end

@@ -26,9 +26,21 @@ module Agentic
       # @!attribute [r] duration
       #   @return [Float] seconds
       Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration) do
-        # @return [Boolean] whether the candidate returned a reply
+        # @return [Boolean] whether the candidate returned a whole reply. A
+        #   reply cut off by the output limit is not complete (#166)
         def completed?
-          error.nil? && !output.nil?
+          error.nil? && !output.nil? && !truncated?
+        end
+
+        # @return [Boolean] whether the reply stopped at the output limit
+        #   (RubyLLM's normalized finish reason "max_tokens")
+        def truncated?
+          finish_reason == "max_tokens"
+        end
+
+        # @return [String, nil] why the reply ended, nil when unknown
+        def finish_reason
+          stats.respond_to?(:finish_reason) ? stats.finish_reason : nil
         end
       end
 

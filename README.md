@@ -806,6 +806,12 @@ holding:
 * tokens and cost;
 * `completed`, `passed` and `failed`, recorded separately (completing a
   task is never a pass);
+* `finish_reason`, and `truncated` when the reply stopped at the output
+  limit. A truncated reply isn't complete and isn't scored. If a
+  condition's truncation rate exceeds the matrix's `max_truncation`
+  (default 0), its verdict is marked `"valid": false`, because it would
+  measure the limit rather than the change. Output limits and reasoning
+  settings are part of what a verdict is valid for;
 * a validity limit;
 * the raw output.
 
