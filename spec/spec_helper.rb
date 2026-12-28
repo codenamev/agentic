@@ -86,6 +86,15 @@ RSpec.configure do |config|
     raise "Spec attempted to exit the process (status #{e.status})"
   end
 
+  # The capability registry is a singleton, and a name and version can't be
+  # registered again with other content (ADR-027 point 7). Start every
+  # example from an empty registry and uninitialized assembly, so one
+  # spec's text_generation 1.0.0 never meets another's
+  config.before(:each) do
+    Agentic::AgentCapabilityRegistry.instance.clear
+    %i[@agent_capability_registry @agent_store @agent_assembly_engine].each { |ivar| Agentic.instance_variable_set(ivar, nil) }
+  end
+
   # VCR configuration
   config.around(:each, :vcr) do |example|
     name = example.metadata[:cassette_name] || example.full_description.downcase.gsub(/\W+/, "_")
