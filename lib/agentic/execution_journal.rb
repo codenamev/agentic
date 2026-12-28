@@ -403,13 +403,21 @@ module Agentic
           builds[entry[:task_id]] = entry
         when "task_succeeded"
           task_id = entry[:task_id]
+          state.tokens[task_id] = entry.slice(:prompt_tokens, :completion_tokens, :total_tokens) if entry.key?(:total_tokens)
+          state.models[task_id] = entry[:model] if entry[:model]
+          if Outcome.truncated?(entry[:finish_reason], entry[:truncated])
+            # Half an answer is not a completed task: --resume runs it again
+            unless state.completed_task_ids.include?(task_id)
+              state.failed_task_ids << task_id unless state.failed_task_ids.include?(task_id)
+              state.failures[task_id] = {message: "the reply was cut off by the output limit", type: "truncated", retryable: nil}
+            end
+            next
+          end
           state.completed_task_ids << task_id unless state.completed_task_ids.include?(task_id)
           state.failed_task_ids.delete(task_id)
           state.failures.delete(task_id)
           state.awaiting_human.delete(task_id)
           state.outputs[task_id] = entry[:output]
-          state.tokens[task_id] = entry.slice(:prompt_tokens, :completion_tokens, :total_tokens) if entry.key?(:total_tokens)
-          state.models[task_id] = entry[:model] if entry[:model]
           if entry[:description] && entry[:duration]
             state.durations[entry[:description]] = entry[:duration]
             state.duration_samples[entry[:description]] << entry[:duration]
@@ -489,7 +497,7 @@ module Agentic
     # @return [Hash] completed:, truncated:, and finish_reason: when known
     def outcome_fields(stats)
       reason = stats.respond_to?(:finish_reason) ? stats.finish_reason : nil
-      truncated = reason == "max_tokens"
+      truncated = Outcome.truncated?(reason)
       {completed: !truncated, truncated: truncated, finish_reason: reason}.compact
     end
 

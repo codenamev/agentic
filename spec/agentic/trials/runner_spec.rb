@@ -118,7 +118,8 @@ RSpec.describe Agentic::Trials::Runner do
 
       expect(add).to include("completed" => true, "passed" => true, "failed" => false, "scored" => true)
       expect(mul).to include("completed" => true, "passed" => false, "failed" => true, "scored" => true)
-      expect(result.summary["outcomes"]).to eq("completed" => 4, "not_completed" => 0, "passed" => 2, "failed" => 2, "unscored" => 0, "truncated" => 0)
+      expect(result.summary["outcomes"]).to eq("completed" => 4, "not_completed" => 0, "passed" => 2, "failed" => 2, "unscored" => 0,
+        "truncated" => 0, "errored" => 0)
     end
 
     it "never retries a failed attempt: each request is one recorded trial the budget counts" do
@@ -141,13 +142,13 @@ RSpec.describe Agentic::Trials::Runner do
                usage: {input_tokens: 10, output_tokens: 800, total_tokens: 810}}.to_json)
     end
 
-    it "records a reply cut off by the output limit as truncated: not completed, not scored, not passed" do
+    it "records a reply cut off by the output limit as truncated: not completed, not scored, a failure as the ledger counts it" do
       stub_truncated("4 and")
       result = runner.run
       record = result.records.first
 
       expect(record).to include("finish_reason" => "max_tokens", "truncated" => true, "completed" => false,
-        "passed" => false, "failed" => false, "scored" => false)
+        "passed" => false, "failed" => true, "errored" => false, "scored" => false)
       expect(result.summary["outcomes"]["truncated"]).to eq(result.records.size)
     end
 
@@ -171,14 +172,19 @@ RSpec.describe Agentic::Trials::Runner do
       expect(section["verdict"]).not_to have_key("invalid_reason")
     end
 
-    it "records a run that didn't complete as neither passed nor failed" do
+    it "records the composition's error (an invalid request) as a failure, and an outage as errored" do
       stub_request(:post, TrialsHelpers::ENDPOINT).to_return(status: 400, body: {error: {message: "bad"}}.to_json,
         headers: {"Content-Type" => "application/json"})
       record = runner.run.records.first
 
-      expect(record).to include("completed" => false, "passed" => false, "failed" => false, "scored" => false)
+      expect(record).to include("completed" => false, "passed" => false, "failed" => true, "errored" => false, "scored" => false)
       expect(record["error"]["type"]).to start_with("Agentic::Errors::")
       expect(record["budget_cost"]).to eq(0.01)
+
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return(status: 503, body: {error: {message: "overloaded"}}.to_json,
+        headers: {"Content-Type" => "application/json"})
+      outage = runner.run.records.first
+      expect(outage).to include("completed" => false, "passed" => false, "failed" => false, "errored" => true)
     end
 
     it "records model identity, parts, exposure and the request hash the dry run predicted" do

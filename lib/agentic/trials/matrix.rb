@@ -34,6 +34,8 @@ module Agentic
     #   difference_sd: 0.39           # verdict mode: SD of per-task differences, from a pilot
     #   ceiling: 0.9                  # a pass rate above it (or below floor) can't
     #   floor: 0.1                    #   show a difference: the verdict is invalid
+    #   max_truncation: 0.0           # share of runs that may be cut off, per condition
+    #   max_errors: 0.0               # share of runs that may end in an error, per condition
     #   shares: [{parts: [index, terse], reason: same source}]
     #   validity: {days: 90, scope: arithmetic tasks, these models}
     #
@@ -172,6 +174,14 @@ module Agentic
       #   default, since a truncated reply measures the limit, not the change
       def max_truncation
         (@data["max_truncation"] || 0.0).to_f
+      end
+
+      # @return [Float] the share of a condition's runs that may end in an
+      #   error (an outage, a timeout: no answer) before its verdict is
+      #   marked invalid; 0 by default. Errored runs are left out of the
+      #   pass rates either way (Outcome)
+      def max_errors
+        (@data["max_errors"] || 0.0).to_f
       end
 
       # @return [Array<Hash>] which parts share an information source or state

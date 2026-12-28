@@ -25,6 +25,7 @@ RSpec.describe Agentic::CLI::LedgerCommands do
   end
 
   before do
+    plan!(ledger)
     journal = Agentic::ExecutionJournal.new(path: journal_path)
     journal.record(:agent_built, task_id: "t1", description: "Write", signature: "writer:summarize",
       composition_id: composition.id, composition: composition.to_h, chosen_by: "default", reason: "r")

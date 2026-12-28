@@ -90,6 +90,7 @@ module Agentic
         usage = []
         usage << "#{entry.unjudged} unjudged" if entry.unjudged.positive?
         usage << "#{entry.truncated} truncated" if entry.truncated.positive?
+        usage << "#{entry.errored} errored" if entry.errored.positive?
         usage << "#{entry.declines} declined" if entry.declines.positive?
         usage << "#{entry.tokens} tokens" if entry.tokens
         usage << format("$%.4f", entry.cost) if entry.cost

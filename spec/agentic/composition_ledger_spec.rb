@@ -17,7 +17,9 @@ RSpec.describe Agentic::CompositionLedger do
   after { FileUtils.remove_entry(dir) }
 
   # Writes one journal holding a plan per element of runs, each a list of
-  # [composition, outcome] pairs, and replays it
+  # [composition, outcome] pairs, and replays it. :failure is a reply cut
+  # off by the output limit (a failure no verdict source has to name);
+  # :error is an attempt that ended in an error (it moves no score).
   def replay(*runs, cost: nil, tokens: nil)
     path = File.join(dir, "run-#{SecureRandom.hex(3)}.jsonl")
     journal = Agentic::ExecutionJournal.new(path: path)
@@ -31,7 +33,11 @@ RSpec.describe Agentic::CompositionLedger do
         extra.merge!(prompt_tokens: 1, completion_tokens: tokens - 1, total_tokens: tokens) if tokens
         case outcome
         when :success then journal.record(:task_succeeded, task_id: task_id, description: "Write", output: "ok", **extra)
-        when :failure then journal.record(:task_failed, task_id: task_id, description: "Write", error: "boom", **extra)
+        when :failure
+          journal.record(:task_succeeded, task_id: task_id, description: "Write", output: "half an", completed: false,
+            truncated: true, finish_reason: "max_tokens", **extra)
+        when :error
+          journal.record(:task_failed, task_id: task_id, description: "Write", error: "429", error_type: "Agentic::Errors::LlmRateLimitError", **extra)
         when :decline then journal.record(:task_declined, task_id: task_id, description: "Write", error: "no")
         when :paused then journal.record(:task_awaiting_human, task_id: task_id, description: "Write", message: "?")
         end
@@ -61,10 +67,29 @@ RSpec.describe Agentic::CompositionLedger do
       expect(standing[b.id]).to have_attributes(runs: 1, successes: 1, failures: 0, evaluated: 1, tokens: 10, cost: 0.25, record: "1/1")
       expect(standing[b.id].composition).to eq(b)
       expect(standing[b.id].score).to be_within(1e-9).of(2.0 / 3)
-      expect(ledger.trials.map { |t| t.slice("completed", "passed", "failed", "truncated", "declined", "verdict_source") }).to eq([
-        {"completed" => false, "passed" => false, "failed" => true, "truncated" => false, "declined" => false, "verdict_source" => "no answer"},
-        {"completed" => true, "passed" => true, "failed" => false, "truncated" => false, "declined" => false, "verdict_source" => "evaluation"}
+      expect(ledger.trials.map { |t| t.slice("completed", "passed", "failed", "truncated", "errored", "declined", "verdict_source") }).to eq([
+        {"completed" => false, "passed" => false, "failed" => true, "truncated" => true, "errored" => false, "declined" => false,
+         "verdict_source" => "cut off by the output limit"},
+        {"completed" => true, "passed" => true, "failed" => false, "truncated" => false, "errored" => false, "declined" => false,
+         "verdict_source" => "evaluation"}
       ])
+    end
+
+    it "records an errored attempt apart: an outage or a pause for a person moves no score" do
+      path = File.join(dir, "outage.jsonl")
+      journal = Agentic::ExecutionJournal.new(path: path)
+      {"t1" => "Agentic::Errors::LlmRateLimitError", "t2" => "Agentic::Errors::LlmServerError",
+       "t3" => "Agentic::Errors::LlmAuthenticationError"}.each do |task_id, type|
+        journal.record(:agent_built, task_id: task_id, signature: signature, composition_id: a.id, composition: a.to_h, chosen_by: "default", reason: "r")
+        journal.record(:task_failed, task_id: task_id, description: "d", error: "no", error_type: type)
+      end
+      journal.record(:task_awaiting_human, task_id: "t3", description: "d", message: "rotate the key")
+      journal.record(:plan_completed, plan_id: "p", status: "awaiting_human")
+
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 0, failures: 0, errored: 3, score: 0.5)
+      expect(ledger.trials).to all(include("errored" => true, "passed" => nil, "failed" => false))
     end
 
     it "records a completed attempt nothing judged as unjudged: it moves no score" do
@@ -189,6 +214,7 @@ RSpec.describe Agentic::CompositionLedger do
 
       missing = ledger.record_verdict(Agentic::Verdict.new(plan: unrecorded.reference, outcome: "promote", trials: trials,
         signature: signature, candidate: b.id, validity: validity))
+      sleep 0.005 # times are kept to the millisecond
       postdated = promote!(ledger, signature: signature, candidate: b)
 
       expect(missing.invalid_reasons).to eq(["its plan is not in the ledger"])

@@ -3,6 +3,7 @@
 require "spec_helper"
 require "tmpdir"
 require_relative "../support/ledger_helpers"
+require_relative "../support/trials_helpers"
 
 # Regression specs for the adversarial review of ADR-027 Phase 1 (PR #174,
 # .architecture/reviews/adr-027-phase-1-adversarial.md). Each example is
@@ -146,6 +147,136 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       ledger.record_verdict(verdict(outcome: "inconclusive", trials: ids))
 
       expect(ledger.lookup(signature).promoted_id).to be_nil
+    end
+  end
+
+  # B3: outages and errors count as composition failures (systems R6, domain outage_spec, r_resume.rb)
+  describe "B3: an error that isn't the composition's moves no score" do
+    let(:registry) { Agentic::AgentCapabilityRegistry.instance }
+    let(:requirements) { {"summarize" => {importance: 1.0, version_constraint: nil}} }
+    let(:strategy) { Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai) }
+
+    before do
+      %w[1.0.0 1.1.0].each do |version|
+        spec = Agentic::CapabilitySpecification.new(name: "summarize", description: "Summarizes", version: version)
+        registry.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
+      end
+    end
+
+    def runs(composition, lines)
+      path = File.join(dir, "run-#{SecureRandom.hex(3)}.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      lines.each do |task_id, event, payload|
+        j.record(:agent_built, task_id: task_id, description: "d", signature: "writer:summarize", composition_id: composition.id,
+          composition: composition.to_h, chosen_by: "default", reason: "r")
+        j.record(event, task_id: task_id, description: "d", **payload)
+      end
+      j.record(:plan_completed, plan_id: "p", status: "completed")
+      fold(path)
+    end
+
+    it "keeps the default after 20 good runs and one rate limit (R6)" do
+      default, _variant = strategy.candidates(requirements, registry)
+      lines = (1..20).map { |i| ["ok#{i}", :task_succeeded, {output: "fine"}] }
+      lines << ["rl", :task_failed, {error: "429", error_type: "Agentic::Errors::LlmRateLimitError"}]
+      runs(default, lines)
+
+      expect(ledger.lookup("writer:summarize")[default.id]).to have_attributes(runs: 0, failures: 0)
+      expect(strategy.choose(requirements, registry).composition.id).to eq(default.id)
+    end
+
+    it "doesn't charge an auth error that pauses the task for a person as a failure (r_resume.rb, ADR-023)" do
+      default, _variant = strategy.candidates(requirements, registry)
+      runs(default, [["t", :task_failed, {error: "401", error_type: "Agentic::Errors::LlmAuthenticationError"}]])
+
+      expect(ledger.lookup("writer:summarize")[default.id]).to have_attributes(runs: 0, failures: 0)
+      expect(strategy.choose(requirements, registry).composition.id).to eq(default.id)
+    end
+  end
+
+  # M2: truncation is worked out in three places (maintainability M4, domain runner_ledger_spec)
+  describe "M2: one rule for truncation, shared by the journal, replay, the ledger and the runner" do
+    include TrialsHelpers
+
+    around do |example|
+      @trial_dir = dir
+      VCR.turned_off { example.run }
+    ensure
+      WebMock.reset!
+    end
+
+    it "doesn't replay a truncated reply as completed, so --resume runs it again" do
+      path = File.join(dir, "cut.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      j.record(:task_succeeded, task_id: "t", description: "d", output: "half an ans", completed: false, truncated: true,
+        finish_reason: "max_tokens")
+      state = Agentic::ExecutionJournal.replay(path: path)
+
+      expect(state.completed_task_ids).to be_empty
+      expect(state.outputs).to be_empty
+      expect(state.completed?("d")).to be(false)
+    end
+
+    def reply(text, incomplete: false)
+      body = {id: "r", object: "response", model: "test-model-2026-01-01", status: incomplete ? "incomplete" : "completed",
+              output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: text}]}],
+              usage: {input_tokens: 10, output_tokens: 800, total_tokens: 810}}
+      body[:incomplete_details] = {reason: "max_output_tokens"} if incomplete
+      {status: 200, headers: {"Content-Type" => "application/json"}, body: body.to_json}
+    end
+
+    it "records a trial the way the ledger folds it: truncated is a failure in both, an outage in neither" do
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return do |request|
+        if !request.body.include?("step by step") then reply("4 and 9")
+        elsif request.body.include?("2 + 2") then reply("4 and", incomplete: true)
+        else {status: 503, headers: {"Content-Type" => "application/json"}, body: {error: {message: "overloaded"}}.to_json}
+        end
+      end
+      m = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05}, "ceiling" => 1.0, "floor" => 0.0)
+      result = runner(matrix: m, ledger: ledger, fold: true).run
+      trials = ledger.trials.to_h { |t| [t["id"], t] }
+
+      result.records.select { |r| r["condition_id"] == "c02" }.each do |record|
+        expect(trials.fetch(record["trial_id"]).values_at("failed", "truncated")).to eq(record.values_at("failed", "truncated"))
+        expect(trials.fetch(record["trial_id"])["errored"]).to eq(record["errored"]) if record.key?("errored")
+      end
+      expect(result.records.find { |r| r["truncated"] }).to include("failed" => true)
+      outage = trials.values.find { |t| t["error_type"].to_s.end_with?("LlmServerError") }
+      expect(outage).to include("failed" => false, "passed" => nil)
+    end
+  end
+
+  # M3: errors give a valid verdict (domain verdict_edges_spec, "outage")
+  describe "M3: a verdict with provider errors above the matrix's max_errors is invalid" do
+    include TrialsHelpers
+
+    around do |example|
+      @trial_dir = dir
+      VCR.turned_off { example.run }
+    ensure
+      WebMock.reset!
+    end
+
+    it "marks a verdict invalid when the candidate hit 503s on half its tasks" do
+      ok = ->(text) {
+        {status: 200, headers: {"Content-Type" => "application/json"},
+         body: {id: "r", object: "response", model: "test-model-2026-01-01", status: "completed",
+                output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: text}]}],
+                usage: {input_tokens: 10, output_tokens: 2, total_tokens: 12}}.to_json}
+      }
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return do |request|
+        hint = request.body.include?("step by step")
+        n = request.body[/Task (\d+)\?/, 1].to_i
+        if n <= 3 then ok.call("no")
+        elsif hint && n <= 13 then {status: 503, headers: {"Content-Type" => "application/json"}, body: {error: {message: "overloaded"}}.to_json}
+        else ok.call("ok")
+        end
+      end
+      tasks = (1..20).map { |i| {"id" => "t#{i}", "input" => "Task #{i}?", "assertions" => [{"type" => "contains", "value" => "ok"}]} }
+      m = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05})
+      result = runner(suite: suite(tasks: tasks), matrix: m).run
+
+      expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive")
     end
   end
 end

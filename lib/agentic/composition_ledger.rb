@@ -14,12 +14,15 @@ module Agentic
   # always be recomputed and audited. Evidence is keyed by composition id;
   # the signature is only a label for the slot.
   #
-  # Outcomes are kept apart: completed, passed, failed, truncated and
-  # declined. A whole answer counts as a success only when a verdict source
-  # (a trial judge, assertions or an evaluation report) says it passed, and
-  # as a failure when one says it didn't. A completed attempt nothing judged
-  # is unjudged and moves no score. An attempt that gave no whole answer
-  # (an error, or a reply cut off by the output limit) counts as a failure.
+  # Outcomes are kept apart ({Outcome}): completed, passed, failed,
+  # truncated, errored and declined. A whole answer counts as a success
+  # only when a verdict source (a trial judge, assertions or an evaluation
+  # report) says it passed, and as a failure when one says it didn't. A
+  # completed attempt nothing judged is unjudged and moves no score. So
+  # does an errored one (an outage, a timeout, a pause for a person): an
+  # error is not a judgement of the answer. A reply cut off by the output
+  # limit, or the composition's own error (an invalid request, a refusal,
+  # an unparseable reply), is a failure.
   # A person's no (a decline) is counted, but is not a run.
   #
   # A composition is promoted for its signature only when its latest valid
@@ -59,7 +62,7 @@ module Agentic
     # @!attribute [r] composition
     #   @return [Composition]
     # @!attribute [r] runs
-    #   @return [Integer] successes + failures (judged runs and runs with no answer)
+    #   @return [Integer] successes + failures: judged answers and truncated replies
     # @!attribute [r] successes
     #   @return [Integer] runs a verdict source passed
     # @!attribute [r] failures
@@ -72,6 +75,9 @@ module Agentic
     #   @return [Integer] completed runs nothing judged; they move no score
     # @!attribute [r] truncated
     #   @return [Integer] runs cut off by the output limit
+    # @!attribute [r] errored
+    #   @return [Integer] attempts that ended in an error (an outage, a
+    #     timeout, a pause for a person, ...); they move no score
     # @!attribute [r] tokens
     #   @return [Integer, nil] total tokens over trials that reported them
     # @!attribute [r] cost
@@ -81,7 +87,7 @@ module Agentic
     # @!attribute [r] trial_ids
     #   @return [Array<String>] the trials the totals were computed from
     Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated,
-      :unjudged, :truncated, :tokens, :cost, :last_seen, :trial_ids) do
+      :unjudged, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids) do
       # @return [Float] (successes + 1) / (runs + 2)
       def score
         CompositionLedger.score(successes, runs)
@@ -432,7 +438,7 @@ module Agentic
       id = build[:composition_id] || composition.id
       data["compositions"][id] ||= JSON.parse(JSON.generate(composition.to_h))
       line = attempt.outcome
-      outcome(line, judged[attempt.task_id]).merge(
+      Outcome.classify(line, judged[attempt.task_id]).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
         "signature" => build[:signature], "composition_id" => id, "chosen_by" => build[:chosen_by],
         "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
@@ -440,26 +446,6 @@ module Agentic
         "tokens" => line[:total_tokens].is_a?(Integer) ? line[:total_tokens] : nil,
         "llm_attempts" => line[:llm_attempts], "started_at" => build[:at], "at" => line[:at], "journal" => state.path
       ).reject { |key, value| value.nil? && !KEPT_NIL.include?(key) }
-    end
-
-    # completed, passed, failed, truncated, declined and finish_reason
-    def outcome(line, verdict)
-      truncated = line[:truncated] == true || line[:finish_reason] == "max_tokens"
-      base = {"completed" => false, "truncated" => truncated, "declined" => false, "finish_reason" => line[:finish_reason]}
-      case line[:event]
-      when "task_declined"
-        base.merge("declined" => true, "passed" => nil, "failed" => false)
-      when "task_succeeded"
-        if truncated
-          base.merge("passed" => false, "failed" => true, "verdict_source" => "no answer")
-        elsif verdict.nil?
-          base.merge("completed" => true, "passed" => nil, "failed" => false)
-        else
-          base.merge("completed" => true, "passed" => verdict[:passed], "failed" => !verdict[:passed], "verdict_source" => verdict[:source])
-        end
-      else
-        base.merge("passed" => false, "failed" => true, "verdict_source" => "no answer")
-      end
     end
 
     def entry(id, composition, pairs)
@@ -472,7 +458,7 @@ module Agentic
         runs: runs.size, successes: runs.count { |t| t["passed"] == true }, failures: runs.count { |t| t["passed"] == false },
         declines: trials.count { |t| t["declined"] },
         evaluated: runs.count { |t| t["completed"] }, unjudged: trials.count { |t| t["completed"] && t["passed"].nil? },
-        truncated: trials.count { |t| t["truncated"] },
+        truncated: trials.count { |t| t["truncated"] }, errored: trials.count { |t| t["errored"] },
         tokens: tokens.empty? ? nil : tokens.sum, cost: costs.empty? ? nil : costs.sum,
         last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first)
       )

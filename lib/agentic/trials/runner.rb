@@ -28,7 +28,7 @@ module Agentic
     #    the suite's estimate, never as zero.
     # 5. Writes the summary and, for a verdict design, the verdict
     #    (verdict.json), pointing to its plan. An invalid verdict (truncation,
-    #    a ceiling or a floor) is inconclusive, never a rejection. Records
+    #    errors, a ceiling or a floor) is inconclusive, never a rejection. Records
     #    the trials and the verdict in the composition ledger only with
     #    fold: true, and then a run counts as a success only if it passed.
     #
@@ -223,11 +223,12 @@ module Agentic
         name = summary["sections"].key?("held_out") ? "held_out" : "all"
         decided = summary["sections"][name]["verdict"]
         held = name == "held_out"
-        trials = records.select { |r| !held || r["held_out"] }
+        # An errored trial gave no answer to judge: the verdict doesn't rest on it
+        trials = records.select { |r| (!held || r["held_out"]) && !r["errored"] }
         current, candidate = conditions.first(2).map { |c| Assembly.new(@matrix, c).composition }
         reasons = [decided["invalid_reason"]].compact
         reasons << "the budget stopped the run before the planned sample" if status == :budget_stopped
-        Verdict.new(plan: plan.reference, judge: judge.identity, outcome: decided["test_outcome"] || decided["outcome"],
+        Verdict.new(plan: plan.reference, judge: judge.identity, outcome: decided["test_outcome"],
           valid: decided["valid"] != false, invalid_reasons: reasons, trials: trials.map { |r| r["trial_id"] },
           model: trials.group_by { |r| r["condition_id"] }.transform_values { |rs| rs.first["model"] },
           validity: trials.first&.fetch("validity", nil) || validity, current: current.id, candidate: candidate.id,
@@ -264,11 +265,15 @@ module Agentic
           "parts" => attempt.parts, "shares" => @matrix.shares,
           "request_hash" => first["hash"], "request_hashes" => attempt.requests.map { |r| r["hash"] },
           "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || @suite.estimated_cost_per_run,
+          # How the run ended, by the rule the ledger folds it with (Outcome):
+          # a truncated reply or the composition's error is a failure; any
+          # other error moves no score
           "completed" => attempt.completed?,
           "finish_reason" => attempt.finish_reason,
           "truncated" => attempt.truncated?,
+          "errored" => attempt.errored?,
           "passed" => verdict["passed"] == true,
-          "failed" => verdict["passed"] == false,
+          "failed" => verdict["passed"] == false || attempt.truncated? || attempt.composition_error?,
           "scored" => !verdict["passed"].nil?,
           "error" => attempt.error, "judge_detail" => verdict["detail"], "judge_error" => verdict["error"],
           "validity" => validity, "duration" => attempt.duration,
@@ -356,14 +361,15 @@ module Agentic
       def section(records, conditions)
         stats = Statistics.new(records, conditions: conditions, factors: @matrix.factors, seed: @seed)
         result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => bounded(stats.per_condition),
-                  "truncation" => truncation(records, conditions)}
+                  "truncation" => share(records, conditions, "truncated"), "errors" => share(records, conditions, "errored")}
         if @matrix.verdict?
           decision = @matrix.decision
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
-            min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f)
-          flag_truncation!(result["verdict"], result["truncation"])
+            min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f).merge("valid" => true)
+          flag_share!(result["verdict"], result["truncation"], @matrix.max_truncation, "cut off by the output limit")
+          flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "ended in an error (no answer)")
           flag_bounds!(result["verdict"], result["per_condition"])
-          inconclusive_if_invalid!(result["verdict"])
+          decide_validity!(result["verdict"])
         else
           result["effects"] = stats.effects
           result["model_comparison"] = stats.model_comparison
@@ -371,26 +377,28 @@ module Agentic
         result
       end
 
-      # Per condition: runs cut off by the output limit, and their share
-      def truncation(records, conditions)
+      # Per condition: runs with this flag (truncated, errored), and their share
+      def share(records, conditions, flag)
         conditions.to_h do |condition|
           rs = records.select { |r| r["condition_id"] == condition.id }
-          cut = rs.count { |r| r["truncated"] }
-          [condition.id, {"runs" => rs.size, "truncated" => cut, "rate" => rs.empty? ? 0.0 : cut.fdiv(rs.size)}]
+          hit = rs.count { |r| r[flag] }
+          [condition.id, {"runs" => rs.size, flag => hit, "rate" => rs.empty? ? 0.0 : hit.fdiv(rs.size)}]
         end
       end
 
-      # A verdict whose conditions were cut off by the output limit more often
-      # than the matrix allows (max_truncation, default 0) compares truncation,
-      # not the change, so it is marked invalid whatever its outcome (#166)
-      def flag_truncation!(verdict, truncation)
-        limit = @matrix.max_truncation
-        over = truncation.select { |_, t| t["rate"] > limit }
-        verdict["valid"] = over.empty?
+      # A verdict whose conditions were cut off by the output limit (#166),
+      # or ended in errors, more often than the matrix allows
+      # (max_truncation, max_errors; default 0) compares those, not the
+      # change, so it is marked invalid whatever its outcome
+      def flag_share!(verdict, shares, limit, what)
+        over = shares.select { |_, t| t["rate"] > limit }
         return if over.empty?
 
-        cut = over.map { |id, t| "#{id} #{t["truncated"]}/#{t["runs"]}" }.join(", ")
-        verdict["invalid_reason"] = "cut off by the output limit above #{(limit * 100).round(1)}%: #{cut}"
+        verdict["valid"] = false
+
+        counts = over.map { |id, t| "#{id} #{t.values_at("truncated", "errored").compact.first}/#{t["runs"]}" }.join(", ")
+        reason = "#{what} above #{(limit * 100).round(1)}%: #{counts}"
+        verdict["invalid_reason"] = [verdict["invalid_reason"], reason].compact.join("; ")
       end
 
       # Marks each condition's pass rate at a ceiling (above matrix ceiling,
@@ -418,19 +426,19 @@ module Agentic
         verdict["invalid_reason"] = [verdict["invalid_reason"], reason].compact.join("; ")
       end
 
-      # Invalid means inconclusive, never reject (ADR-027 point 4, #171):
-      # what the test said is kept as test_outcome
-      def inconclusive_if_invalid!(verdict)
-        return unless verdict["valid"] == false
-
+      # Invalid means inconclusive, never reject (ADR-027 point 4, #171),
+      # by the one rule Verdict keeps: what the test said is kept as
+      # test_outcome
+      def decide_validity!(verdict)
         verdict["test_outcome"] = verdict["outcome"]
-        verdict["outcome"] = "inconclusive"
+        verdict["outcome"] = Verdict.decided_outcome(verdict["test_outcome"], verdict["valid"] != false)
       end
 
       def outcomes(records)
         {"completed" => records.count { |r| r["completed"] }, "not_completed" => records.count { |r| !r["completed"] },
          "passed" => records.count { |r| r["passed"] }, "failed" => records.count { |r| r["failed"] },
-         "unscored" => records.count { |r| !r["scored"] }, "truncated" => records.count { |r| r["truncated"] }}
+         "unscored" => records.count { |r| !r["scored"] }, "truncated" => records.count { |r| r["truncated"] },
+         "errored" => records.count { |r| r["errored"] }}
       end
 
       def usage(records, spent)
@@ -459,7 +467,8 @@ module Agentic
 
       def print_summary(summary, dir)
         o = summary["outcomes"]
-        say "#{summary["runs_started"]} runs: #{o["passed"]} passed, #{o["failed"]} failed, #{o["unscored"]} unscored, #{o["not_completed"]} did not complete (#{o["truncated"]} cut off by the output limit)"
+        say "#{summary["runs_started"]} runs: #{o["passed"]} passed, #{o["failed"]} failed, #{o["unscored"]} unscored, " \
+          "#{o["not_completed"]} did not complete (#{o["truncated"]} cut off by the output limit, #{o["errored"]} errors)"
         summary["sections"].each do |name, section|
           section["per_condition"].each do |id, c|
             next unless c["pass_rate"]

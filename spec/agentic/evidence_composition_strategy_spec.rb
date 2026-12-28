@@ -23,7 +23,7 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
   end
 
   # Folds one plan in which each [composition, outcome] ran once; a judge
-  # passed each success
+  # passed each success and failed each failure
   def evidence(*runs, into: ledger)
     path = File.join(dir, "run-#{SecureRandom.hex(3)}.jsonl")
     journal = Agentic::ExecutionJournal.new(path: path)
@@ -32,12 +32,8 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
       task_id = SecureRandom.uuid
       journal.record(:agent_built, task_id: task_id, description: "d", signature: signature,
         composition_id: composition.id, composition: composition.to_h, chosen_by: "default", reason: "r")
-      if outcome == :success
-        journal.record(:task_succeeded, task_id: task_id, description: "d", output: "ok")
-        passed[task_id] = true
-      else
-        journal.record(:task_failed, task_id: task_id, description: "d", error: "boom")
-      end
+      journal.record(:task_succeeded, task_id: task_id, description: "d", output: "ok")
+      passed[task_id] = outcome == :success
     end
     journal.record(:plan_completed, plan_id: SecureRandom.uuid, status: "completed")
     into.fold(Agentic::ExecutionJournal.replay(path: path), evaluation: evaluation(passed))

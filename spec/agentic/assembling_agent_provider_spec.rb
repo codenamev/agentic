@@ -38,7 +38,8 @@ RSpec.describe Agentic::AssemblingAgentProvider do
     path = File.join(dir, "run-#{SecureRandom.hex(3)}.jsonl")
     journal = Agentic::ExecutionJournal.new(path: path)
     journal.record(:agent_built, task_id: "t", description: "d", **agent.assembly.to_journal)
-    journal.record((outcome == :success) ? :task_succeeded : :task_failed, task_id: "t", description: "d", output: "x", error: "e")
+    journal.record((outcome == :success) ? :task_succeeded : :task_failed, task_id: "t", description: "d", output: "x", error: "e",
+      error_type: "Agentic::Errors::LlmInvalidRequestError")
     journal.record(:plan_completed, plan_id: SecureRandom.uuid, status: "completed")
     ledger.fold(Agentic::ExecutionJournal.replay(path: path))
   end

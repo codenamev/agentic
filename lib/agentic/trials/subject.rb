@@ -33,9 +33,21 @@ module Agentic
         end
 
         # @return [Boolean] whether the reply stopped at the output limit
-        #   (RubyLLM's normalized finish reason "max_tokens")
+        #   ({Outcome.truncated?})
         def truncated?
-          finish_reason == "max_tokens"
+          Outcome.truncated?(finish_reason)
+        end
+
+        # @return [Boolean] whether the run ended in an error that isn't the
+        #   composition's ({Outcome}): it moves no score
+        def errored?
+          !error.nil? && !truncated? && !composition_error?
+        end
+
+        # @return [Boolean] whether the run ended in the composition's error
+        #   ({Outcome::COMPOSITION_ERRORS}): a failure
+        def composition_error?
+          !error.nil? && Outcome.composition_error?(error["type"])
         end
 
         # @return [String, nil] why the reply ended, nil when unknown

@@ -707,12 +707,20 @@ survived (ADR-025).
    a label. Folding the same journal again changes nothing.
 
    **Completing a task is never success.** Each trial keeps `completed`,
-   `passed`, `failed`, `truncated` and `declined` apart. A whole answer
-   counts as a success only when a verdict source says it passed: a trial
-   judge, assertions, or an evaluation report. An answer nothing judged is
-   **unjudged** and moves no score. An attempt with no whole answer (an
-   error, or a reply cut off by the output limit) counts as a failure. A
-   later fold that carries an evaluation re-scores the trials it judges.
+   `passed`, `failed`, `truncated`, `errored` and `declined` apart
+   (`Agentic::Outcome` is the one rule, shared by the journal, its replay,
+   the ledger and the trial runner). A whole answer counts as a success
+   only when a verdict source says it passed: a trial judge, assertions, or
+   an evaluation report. An answer nothing judged is **unjudged** and moves
+   no score. A reply cut off by the output limit is a failure (output
+   limits are part of the composition), and so is the composition's own
+   error: an invalid request, a refusal, an unparseable reply or a used-up
+   tool-round limit. Any other error (a rate limit, a 5xx, a timeout, a
+   network error, an authentication error that pauses the task for a
+   person, or an error of unknown cause) is **errored**: counted apart, and
+   it moves no score. Replay doesn't treat a truncated reply as completed,
+   so `--resume` runs it again. A later fold that carries an evaluation
+   re-scores the trials it judges.
 
    The score is `(successes + 1) / (runs + 2)`, so an untried composition
    scores 0.5. **Only a verdict promotes**: a valid, unexpired
@@ -878,8 +886,14 @@ can share a ledger), holding:
   condition's truncation rate exceeds the matrix's `max_truncation`
   (default 0), its verdict is marked `"valid": false`, because it would
   measure the limit rather than the change. Output limits and reasoning
-  settings are part of what a verdict is valid for;
-* a validity limit;
+  settings are part of what a verdict is valid for. A truncated reply is a
+  failure, as the ledger counts it;
+* `errored` when the run ended in an error that isn't the composition's
+  (an outage, a timeout). An errored run is left out of the pass rates and
+  the verdict's trials, and if a condition's error rate exceeds the
+  matrix's `max_errors` (default 0) its verdict is marked invalid, for the
+  same reason as truncation;
+* a validity limit (`validity.days`; a verdict holds until it expires);
 * the raw output.
 
 The trial stops starting runs once the journaled cost reaches `--budget`.

@@ -81,10 +81,8 @@ module Agentic
       statistics = plain.call(statistics)
       reasons = Array(invalid_reasons).map(&:to_s)
       valid = valid == true && reasons.empty?
-      unless valid
-        statistics["test_outcome"] ||= outcome.to_s
-        outcome = "inconclusive"
-      end
+      statistics["test_outcome"] ||= outcome.to_s unless valid
+      outcome = self.class.decided_outcome(outcome, valid)
       super(id: id || "v-#{SecureRandom.uuid}", plan: plain.call(plan), judge: plain.call(judge), model: plain.call(model),
             trials: Array(trials).map(&:to_s), outcome: outcome.to_s, valid: valid, invalid_reasons: reasons,
             validity: plain.call(validity), current: current, candidate: candidate, signature: signature,
@@ -128,4 +126,14 @@ module Agentic
 
   # What a verdict can say
   Verdict::OUTCOMES = %w[promote reject inconclusive].freeze
+
+  # The one rule for an invalid comparison (ADR-027 point 4, #171): it is
+  # inconclusive, never a rejection or a promotion. The trial runner's
+  # summary and every Verdict use it.
+  # @param test_outcome [String] what the decision rule said
+  # @param valid [Boolean]
+  # @return [String] test_outcome when valid, else "inconclusive"
+  def Verdict.decided_outcome(test_outcome, valid)
+    valid ? test_outcome.to_s : "inconclusive"
+  end
 end

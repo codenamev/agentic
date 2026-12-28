@@ -392,8 +392,7 @@ module Agentic
       # AuthenticationError.
       # ToolInputRequiredError is a tool inside the agent's chat asking a
       # person something (ADR-023 point 7).
-      %w[AuthenticationError LlmAuthenticationError PermissionDeniedError ConfigurationError ToolInputRequiredError]
-        .include?(failure.type.to_s.split("::").last)
+      Outcome.pause?(failure.type)
     end
 
     # Applies a delay based on the backoff strategy before retrying

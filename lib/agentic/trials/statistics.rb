@@ -4,7 +4,7 @@ module Agentic
   module Trials
     # The summary math (ADR-026 point 2 and 6, #154). A run passes only when
     # its judge said so: a completed but unscored or failed run counts as
-    # not passed, never as a pass.
+    # not passed, never as a pass. An errored run (no answer) isn't counted.
     #
     # Intervals come from a bootstrap that resamples tasks, not runs
     # (repeated seeds aren't new tasks). One set of resamples, drawn from
@@ -33,7 +33,10 @@ module Agentic
         @factors = factors
         @seed = seed
         @counts = Hash.new { |h, task| h[task] = Hash.new { |c, cid| c[cid] = [0, 0] } }
-        records.each do |r|
+        # An errored run gave no answer to judge: it is left out, not
+        # counted as a fail (Outcome). Too many make the verdict invalid
+        # (Runner, max_errors).
+        records.reject { |r| r["errored"] }.each do |r|
           cell = @counts[r["task_id"]][r["condition_id"]]
           cell[0] += 1 if r["passed"] == true
           cell[1] += 1
