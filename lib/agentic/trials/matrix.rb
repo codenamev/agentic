@@ -32,8 +32,8 @@ module Agentic
     #   baseline_pass_rate: 0.5
     #   decision: {min_gain: 0.10, alpha: 0.05}
     #   difference_sd: 0.39           # verdict mode: SD of per-task differences, from a pilot
-    #   ceiling: 0.9                  # a pass rate above it (or below floor) can't
-    #   floor: 0.1                    #   show a difference: the verdict is invalid
+    #   ceiling: 0.9                  # a pass rate above it (or below floor) blocks
+    #   floor: 0.1                    #   the verdict's direction it makes impossible
     #   max_truncation: 0.0           # share of runs that may be cut off, per condition
     #   max_errors: 0.0               # share of runs that may end in an error, per condition
     #   shares: [{parts: [index, terse], reason: same source}]

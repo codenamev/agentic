@@ -368,7 +368,7 @@ module Agentic
             min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f).merge("valid" => true)
           flag_share!(result["verdict"], result["truncation"], @matrix.max_truncation, "cut off by the output limit")
           flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "ended in an error (no answer)")
-          flag_bounds!(result["verdict"], result["per_condition"])
+          flag_bounds!(result["verdict"], result["per_condition"], conditions[0].id, conditions[1].id)
           decide_validity!(result["verdict"])
         else
           result["effects"] = stats.effects
@@ -414,16 +414,31 @@ module Agentic
         end
       end
 
-      # A verdict whose conditions sit at a ceiling or floor can't show a
-      # difference, so it is invalid, the same way truncation makes it (#168)
-      def flag_bounds!(verdict, per_condition)
-        at = per_condition.select { |_, c| c["bound"] }
-        return if at.empty?
+      # A bound blocks only the direction it makes impossible (#168):
+      # * both conditions at the same bound: the difference is about zero by
+      #   construction, so any outcome is invalid;
+      # * the current condition at the ceiling leaves no room to show a
+      #   gain: a promote, or a reject for falling short of min_gain, is
+      #   invalid; a reject for significant harm stands;
+      # * the current condition at the floor leaves no room to show harm: a
+      #   reject for harm is invalid; a promote stands.
+      # The candidate's bound alone blocks nothing.
+      def flag_bounds!(verdict, per_condition, current, candidate)
+        at = ->(id) { per_condition.dig(id, "bound") }
+        outcome = verdict["outcome"]
+        harm = outcome == "reject" && verdict["p_value"].to_f <= verdict["alpha"].to_f && verdict["mean_difference"].to_f.negative?
+        blocked = if at.call(current) && at.call(current) == at.call(candidate)
+          "both conditions at the #{at.call(current)}: the comparison can't show a difference"
+        elsif at.call(current) == "ceiling" && (outcome == "promote" || (outcome == "reject" && !harm))
+          "the current condition at the ceiling leaves no room to show a gain"
+        elsif at.call(current) == "floor" && harm
+          "the current condition at the floor leaves no room to show harm"
+        end
+        return unless blocked
 
-        reason = "at a #{at.map { |id, c| "#{c["bound"]} (#{id} #{(c["pass_rate"] * 100).round(1)}%)" }.join(", ")}: " \
-          "the comparison can't show a difference"
+        rates = [current, candidate].map { |id| "#{id} #{(per_condition.dig(id, "pass_rate").to_f * 100).round(1)}%" }.join(", ")
         verdict["valid"] = false
-        verdict["invalid_reason"] = [verdict["invalid_reason"], reason].compact.join("; ")
+        verdict["invalid_reason"] = [verdict["invalid_reason"], "#{blocked} (#{rates})"].compact.join("; ")
       end
 
       # Invalid means inconclusive, never reject (ADR-027 point 4, #171),

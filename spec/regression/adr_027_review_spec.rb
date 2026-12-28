@@ -534,4 +534,48 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       expect(code).not_to include("putobject", "leave", "getlocal")
     end
   end
+
+  # M4: the ceiling and floor rule is too broad (domain verdict_edges_spec)
+  describe "M4: a bound blocks only the direction it makes impossible" do
+    include TrialsHelpers
+
+    around do |example|
+      @trial_dir = dir
+      VCR.turned_off { example.run }
+    ensure
+      WebMock.reset!
+    end
+
+    # behaviour.call(candidate?, task number) => :pass or :fail, over 20 tasks
+    def verdict_for(behaviour)
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return do |request|
+        text = (behaviour.call(request.body.include?("step by step"), request.body[/Task (\d+)\?/, 1].to_i) == :pass) ? "ok" : "no"
+        {status: 200, headers: {"Content-Type" => "application/json"},
+         body: {id: "r", object: "response", model: "test-model-2026-01-01", status: "completed",
+                output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: text}]}],
+                usage: {input_tokens: 10, output_tokens: 2, total_tokens: 12}}.to_json}
+      end
+      tasks = (1..20).map { |i| {"id" => "t#{i}", "input" => "Task #{i}?", "assertions" => [{"type" => "contains", "value" => "ok"}]} }
+      m = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05})
+      runner(suite: suite(tasks: tasks), matrix: m).run.verdict
+    end
+
+    it "lets a current condition at the ceiling still reject a clear regression" do
+      verdict = verdict_for(->(candidate, n) { (candidate && n <= 12) ? :fail : :pass })
+
+      expect(verdict).to have_attributes(valid: true, outcome: "reject")
+    end
+
+    it "lets a current condition at the floor still promote a clear improvement" do
+      verdict = verdict_for(->(candidate, n) { (!candidate || n > 12) ? :fail : :pass })
+
+      expect(verdict).to have_attributes(valid: true, outcome: "promote")
+    end
+
+    it "doesn't invalidate a verdict because the candidate alone sits above the ceiling" do
+      verdict = verdict_for(->(candidate, n) { ((candidate && n <= 1) || (!candidate && n <= 2)) ? :fail : :pass })
+
+      expect(verdict.valid).to be(true)
+    end
+  end
 end

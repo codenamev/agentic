@@ -952,7 +952,13 @@ The trial stops starting runs once the journaled cost reaches `--budget`.
   models;
 * per condition, whether its pass rate sits at a `ceiling` (above the
   matrix's `ceiling`, default 0.9) or a `floor` (below `floor`, default
-  0.1). A verdict whose conditions sit at either is marked invalid (#168);
+  0.1). A bound marks a verdict invalid only in the direction it makes
+  impossible (#168): both conditions at the same bound invalidate any
+  outcome; the current condition at the ceiling invalidates a promote, or
+  a reject for falling short of `min_gain`, but not a reject for
+  significant harm; the current condition at the floor invalidates a
+  reject for harm, but not a promote. The candidate's bound alone blocks
+  nothing;
 * for a verdict, the per-task difference with its SE, a sign-flip
   permutation test (exact McNemar at one run per task), the task-difficulty
   correlation, and the outcome: `promote`, `reject` or `inconclusive`. An
