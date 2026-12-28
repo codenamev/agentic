@@ -60,7 +60,12 @@ bundle exec rake
 
 # Autofix linter issues with StandardRB
 standardrb --fix
+
+# Everything CI runs, locally: Ruby 3.3/3.4/latest in Docker plus host, StandardRB, bundler-audit
+bin/ci-local
 ```
+
+GitHub Actions may be unavailable (no credits). Run `bin/ci-local` on a PR's branch before merging it, and say so in the merge note.
 
 ### Release
 
