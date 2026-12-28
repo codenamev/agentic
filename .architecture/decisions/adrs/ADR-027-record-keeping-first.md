@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-24; revised 2026-12-28 after the synthesis review and E8 stage A)
+Accepted (2026-12-28). Proposed 2026-12-24; revised 2026-12-28 after the synthesis review and E8 stage A.
 
 Ends the design freeze of ADR-026 for the record-keeping changes in Phase 1 only. Phases 2 and 3 stay frozen until their experiments report. Draws on:
 * the research synthesis "Self assembling primitives synthesis" (`~/src/autogenetica/reports/`, December 2026);
