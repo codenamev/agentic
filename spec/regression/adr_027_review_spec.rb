@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require "tmpdir"
+require "agentic/cli"
 require_relative "../support/ledger_helpers"
 require_relative "../support/trials_helpers"
 
@@ -277,6 +278,34 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       result = runner(suite: suite(tasks: tasks), matrix: m).run
 
       expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive")
+    end
+  end
+
+  # B4: the workspace can overwrite authoritative records (security C1, C3; #175)
+  describe "B4: a run refuses to start with a record inside its workspace" do
+    let(:workspace) { File.join(dir, "ws").tap { |path| FileUtils.mkdir_p(path) } }
+
+    def start(**options)
+      allow(Agentic.configuration).to receive(:agent_store_path).and_return(options.delete(:store) || File.join(dir, "store"))
+      Agentic::CLI.new([], {workspace: workspace, quiet: true}.merge(options)).send(:create_workspace_if_specified)
+    end
+
+    it "refuses a ledger the workspace holds (C1)" do
+      allow(Agentic::CompositionLedger).to receive(:disabled_by_env?).and_return(false)
+      expect { start(store: File.join(workspace, "agents")) }.to raise_error(Thor::Error, /ledger.*inside the workspace/m)
+    end
+
+    it "refuses a journal inside the workspace (C3)" do
+      expect { start(journal: File.join(workspace, "run.json")) }.to raise_error(Thor::Error, /journal/)
+    end
+
+    it "refuses a journal that reaches the workspace through a symlink" do
+      File.symlink(workspace, File.join(dir, "elsewhere"))
+      expect { start(journal: File.join(dir, "elsewhere", "run.json")) }.to raise_error(Thor::Error, /journal/)
+    end
+
+    it "starts when every record is outside the workspace" do
+      expect(start(journal: File.join(dir, "run.jsonl"))).to be_a(Agentic::Workspace)
     end
   end
 end

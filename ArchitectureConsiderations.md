@@ -110,7 +110,7 @@ The parallel `Learning` stack (`ExecutionHistoryStore`, `PatternRecognizer`, `St
 
 ## Records and the Outside Items (ADR-027 Phase 1)
 
-**Records**: the journal (one line per event, each with a stable id; every attempt kept), trial records in the composition ledger (one per attempt, keyed by that id, with `completed`, `passed`, `failed`, `truncated`, `declined` and `finish_reason` kept apart), verdicts (`Agentic::Verdict`) and analysis plans (`Agentic::AnalysisPlan`). Ledger totals are computed from trial records on read, never stored. Evidence is keyed by composition id; a composition's identity covers each part's name, version, content hash and mount, the instructions, the settings and the requested model. The signature is a label. A completed run nothing judged is unjudged and moves no score; only a valid, unexpired verdict promotes.
+**Records**: the journal (one line per event, each with a stable id; every attempt kept), trial records in the composition ledger (one per attempt, keyed by that id, with `completed`, `passed`, `failed`, `truncated`, `errored`, `declined` and `finish_reason` kept apart by one rule, `Agentic::Outcome`), verdicts (`Agentic::Verdict`) and analysis plans (`Agentic::AnalysisPlan`). Ledger totals are computed from trial records on read, never stored. Evidence is keyed by composition id; a composition's identity covers each part's name, version, content hash and mount, the instructions, the settings and the requested model. The signature is a label. A completed run nothing judged is unjudged and moves no score, and so is an errored one (an outage, a pause for a person); a truncated reply or the composition's own error is a failure. A composition is promoted only while its latest valid verdict is an unexpired promote, resting on judged trials and on a plan the ledger stored before them.
 
 **Outside items**: eight things stay outside the system's control. Where each lives, and who writes it:
 
@@ -125,7 +125,7 @@ The parallel `Learning` stack (`ExecutionHistoryStore`, `PatternRecognizer`, `St
 | Budget | `agentic trial --budget`; tool round and call limits | a person, through options and configuration |
 | Restore copy | none in agentic; keep journals and `ledger.json` under version control or backup | a person |
 
-Nothing in the runtime writes the judge, the hidden checks, the rules of proof, the safety floor, the budget or the restore copy. Two places still let the runtime touch an authoritative record, both Phase 2 work: `ExecutionJournal` is written by the run it records, and folds into the ledger at `plan_completed`; and a run given a workspace that contains its own journal or ledger could have an agent write over them.
+Nothing in the runtime writes the judge, the hidden checks, the rules of proof, the safety floor, the budget or the restore copy. A run given a workspace refuses to start when its journal, ledger or agent store resolves inside it, symlinks followed (`Agentic::OutsideRecords`, #175), so the agent's artifacts can't overwrite them. One place still lets the runtime touch an authoritative record, Phase 2 work: `ExecutionJournal` is written by the run it records, and folds into the ledger at `plan_completed`.
 
 ## Observability System
 

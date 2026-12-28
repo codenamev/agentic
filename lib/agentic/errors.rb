@@ -135,6 +135,28 @@ module Agentic
       end
     end
 
+    # Raised when an authoritative record (ADR-027's outside items: the
+    # journal, the ledger, the agent store, a trial's output) would sit
+    # inside the agent's workspace, where artifacts it writes could
+    # overwrite it (#175)
+    class RecordInWorkspaceError < ConfigurationError
+      # @return [Hash{String=>String}] record name => its resolved path
+      attr_reader :records
+
+      # @return [String] the workspace's resolved path
+      attr_reader :workspace
+
+      # @param workspace [String]
+      # @param records [Hash{String=>String}]
+      def initialize(workspace, records)
+        @workspace = workspace
+        @records = records
+        named = records.map { |name, path| "the #{name} (#{path})" }.join(", ")
+        super("#{named} would be inside the workspace #{workspace}, where the agent's artifacts could overwrite it; " \
+          "put the workspace somewhere else, or move the record out of it")
+      end
+    end
+
     # Raised when a capability's inputs or outputs violate its declared
     # specification. Collects every violation instead of failing on the
     # first, so callers can fix a bad payload in one round trip.

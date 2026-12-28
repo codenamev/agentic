@@ -750,6 +750,12 @@ agentic ledger forget 'summarizer:summarize+text_generation'
 agentic ledger reset                     # asks first; --yes to skip
 ```
 
+The journal, the ledger and the agent store are authoritative records the
+agent must not reach: a run given `--workspace` refuses to start when any
+of them resolves inside the workspace (symlinks followed), since an
+artifact could overwrite it. `Agentic::OutsideRecords.check!(workspace,
+"ledger" => path, ...)` is the same check for your own runs.
+
 The ledger is plain JSON you can read or audit. A `ledger.json` written
 before 0.6 is kept as legacy, unjudged evidence: shown as such, never
 counted. `agentic ledger reset` clears it. Turn learning off with
