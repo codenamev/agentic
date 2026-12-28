@@ -57,7 +57,30 @@ RSpec.describe Agentic::AssemblingAgentProvider do
 
     expect(agent.assembly).to have_attributes(chosen_by: "default", signature: start_with("writer:"))
     expect(agent.assembly.composition.model).to eq("model-a")
-    expect(agent.assembly.composition.capabilities).to include({name: "summarize", version: "1.0.0"})
+    expect(agent.assembly.composition.capabilities).to include(a_hash_including(name: "summarize", version: "1.0.0",
+      sha256: registry.content_hash("summarize", "1.0.0")))
+    expect(agent.assembly.composition.instructions).to match(/\A\h{64}\z/)
+    expect(agent.assembly.composition.settings).to include("temperature" => 0.2)
+    expect(agent.assembly).not_to be_mismatch
+  end
+
+  # ADR-027 point 9: a part that fails to attach is recorded as absent
+  it "records what attached, and what was requested, when a part fails to attach" do
+    ghost = Class.new(Agentic::AgentCompositionStrategy) do
+      def select_capabilities(*) = [{name: "summarize", version: "1.0.0"}, {name: "ghost", version: "1.0.0"}]
+    end
+    allow(Agentic::DefaultCompositionStrategy).to receive(:new).and_return(ghost.new)
+    allow(Agentic.logger).to receive(:warn)
+
+    agent = described_class.new(llm_config, ledger: ledger, store: false).get_agent_for_task(task)
+    choice = agent.assembly
+
+    expect(agent.capabilities.keys).to eq(["summarize"])
+    expect(choice.composition.capabilities.map { |c| c[:name] }).to eq(["summarize"])
+    expect(choice.requested.capabilities.map { |c| c[:name] }).to eq(%w[ghost summarize])
+    expect(choice.to_journal).to include(parts_mismatch: true, requested_composition_id: choice.requested.id,
+      composition_id: choice.composition.id)
+    expect(Agentic.logger).to have_received(:warn).with(/failed to attach/)
   end
 
   it "configures the LLM client for the composition evidence picks" do

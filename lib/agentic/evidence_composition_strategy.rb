@@ -39,8 +39,13 @@ module Agentic
     #   ({model:, provider:} hashes or model names)
     # @param default [AgentCompositionStrategy] picks the default capabilities
     # @param retire_below [Float] see {DEFAULT_RETIRE_BELOW}
+    # @param instructions [String, nil] SHA-256 of the agent's instructions,
+    #   part of every candidate's identity (ADR-027 point 2)
+    # @param settings [Hash] the run's settings ({Composition.settings_of})
     def initialize(ledger:, role:, model: nil, provider: nil, candidate_models: [],
-      default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW)
+      default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW, instructions: nil, settings: {})
+      @instructions = instructions
+      @settings = settings
       @ledger = ledger
       @role = role
       @model = model
@@ -64,7 +69,7 @@ module Agentic
     # @return [Array<Hash>] {name:, version:} of the chosen composition
     def select_capabilities(requirements, registry)
       @last_choice = choose(requirements, registry)
-      @last_choice.composition.capabilities.map(&:dup)
+      @last_choice.composition.capabilities.map { |c| c.slice(:name, :version) }
     end
 
     # Every composition that can fill the task's slot, in default order
@@ -72,11 +77,12 @@ module Agentic
     # @param registry [AgentCapabilityRegistry] the capability registry
     # @return [Array<Composition>] the default first; no duplicates
     def candidates(requirements, registry)
-      default = Composition.new(capabilities: @default.select_capabilities(requirements, registry),
-        model: @model, provider: @provider)
+      default = composition(registry, @default.select_capabilities(requirements, registry))
 
       variants = default.capabilities.flat_map do |capability|
-        other_versions(registry, capability).map { |version| default.with_capability_version(capability[:name], version) }
+        other_versions(registry, capability).map do |version|
+          default.with_capability_version(capability[:name], version, sha256: registry.content_hash(capability[:name], version))
+        end
       end
       models = @candidate_models.filter_map do |candidate|
         next if run_model?(candidate)
@@ -121,14 +127,23 @@ module Agentic
     # The choice for an agent the store supplied (no evidence to say otherwise)
     # @param agent [Agent] the stored agent
     # @param requirements [Hash] the task's requirements
+    # @param registry [AgentCapabilityRegistry] for the parts' content hashes
     # @return [AssemblyChoice]
-    def store_choice(agent, requirements)
+    def store_choice(agent, requirements, registry = AgentCapabilityRegistry.instance)
       capabilities = agent.capabilities.map do |name, info|
         {name: name, version: info[:specification]&.version}
       end
       signature = signature_for(requirements)
-      composition = Composition.new(capabilities: capabilities, model: @model, provider: @provider)
-      choice(composition, signature, "store", "stored agent #{agent.role.inspect} matched; no evidence for #{signature}")
+      choice(composition(registry, capabilities), signature, "store", "stored agent #{agent.role.inspect} matched; no evidence for #{signature}")
+    end
+
+    # A composition of these capabilities with the run's model, instructions and settings
+    # @param registry [AgentCapabilityRegistry]
+    # @param capabilities [Array<Hash>] {name:, version:}
+    # @return [Composition]
+    def composition(registry, capabilities)
+      parts = capabilities.map { |c| Composition.capability_part(registry, c[:name], c[:version]) }
+      Composition.new(capabilities: parts, model: @model, provider: @provider, instructions: @instructions, settings: @settings)
     end
 
     private

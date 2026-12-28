@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+require "json"
 require "singleton"
 
 module Agentic
@@ -19,17 +21,64 @@ module Agentic
 
     attr_reader :capabilities, :providers
 
+    # The content hash of a capability: its specification plus its
+    # implementation's code (ADR-027 point 2). Code is read as compiled
+    # instructions, so moving it to another line changes nothing, but
+    # changing it does. Values a Proc closes over can't be read, so two
+    # closures from the same code hash alike; their specifications must
+    # differ for the registry to tell them apart.
+    # @param capability [CapabilitySpecification]
+    # @param provider [CapabilityProvider, nil]
+    # @return [String] SHA-256 hex digest
+    def self.content_hash(capability, provider)
+      spec = capability.to_h.merge(rules: capability.rules.keys.map(&:to_s).sort)
+      Digest::SHA256.hexdigest(JSON.generate([JSON.parse(JSON.generate(spec)), implementation_code(provider&.implementation)]))
+    end
+
+    # @param implementation [Proc, Class, nil]
+    # @return [String] the implementation's code, without file paths or line numbers
+    def self.implementation_code(implementation)
+      code = case implementation
+      when Proc then [instructions_of(implementation)]
+      when Class
+        methods = implementation.instance_methods(false) + implementation.private_instance_methods(false)
+        [implementation.name.to_s] + methods.sort.map { |m| instructions_of(implementation.instance_method(m)) }
+      else [implementation.class.name]
+      end
+      code.join("\n")
+    end
+
+    # @param callable [Proc, UnboundMethod]
+    # @return [String]
+    def self.instructions_of(callable)
+      if defined?(RubyVM::InstructionSequence) && (iseq = RubyVM::InstructionSequence.of(callable))
+        iseq.disasm.lines.reject { |l| l.start_with?("== disasm") }
+          .map { |l| l.gsub(/\(\s*\d+\)/, "").gsub(/\[[A-Za-z]+\]/, "").rstrip }.join("\n")
+      else
+        callable.source_location.inspect
+      end
+    end
+
     def initialize
       @capabilities = {}
       @providers = {}
+      @hashes = {}
     end
 
-    # Register a capability with the registry
+    # Register a capability with the registry. Registering the same content
+    # again is a no-op; different content under a name and version already
+    # registered is refused (ADR-027 point 7).
     # @param capability [CapabilitySpecification] The capability to register
     # @param provider [CapabilityProvider] The provider of the capability
     # @return [CapabilitySpecification] The registered capability
+    # @raise [Errors::CapabilityConflictError] for different content under an existing name and version
     def register(capability, provider)
       validate_capability!(capability)
+      hash = self.class.content_hash(capability, provider)
+      existing = @hashes.dig(capability.name, capability.version)
+      raise Errors::CapabilityConflictError.new(capability.name, capability.version) if existing && existing != hash
+
+      (@hashes[capability.name] ||= {})[capability.version] = hash
 
       # Store by name and version
       # Delete before storing so a re-registered version moves to the end of
@@ -46,6 +95,14 @@ module Agentic
       Agentic.logger.info("Registered capability: #{capability.name} v#{capability.version}")
 
       capability
+    end
+
+    # @param name [String]
+    # @param version [String, nil] nil for the latest
+    # @return [String, nil] the registered capability's content hash
+    def content_hash(name, version = nil)
+      version ||= get_latest_version(name)
+      @hashes.dig(name, version)
     end
 
     # Get a capability by name and version
@@ -207,6 +264,7 @@ module Agentic
     def clear
       @capabilities = {}
       @providers = {}
+      @hashes = {}
     end
 
     private

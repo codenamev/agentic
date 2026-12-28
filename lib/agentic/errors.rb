@@ -206,6 +206,18 @@ module Agentic
       end
     end
 
+    # Raised when different content is registered under a capability name
+    # and version that already exist (ADR-027 point 7). Names and versions
+    # are never reused: a changed capability needs a new version, or its
+    # predecessor's evidence would carry over to it.
+    class CapabilityConflictError < AgentError
+      # @param name [String]
+      # @param version [String]
+      def initialize(name, version)
+        super("#{name} v#{version} is already registered with different content; register the change under a new version")
+      end
+    end
+
     # Raised when a structured-output schema is requested from an agent
     # whose execution path cannot honor it
     class SchemaNotSupportedError < AgentError; end

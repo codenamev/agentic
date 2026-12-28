@@ -50,19 +50,34 @@ module Agentic
       requirements = engine.analyze_requirements(task)
       use_store = @store && !strategy.evidence?(requirements, engine.registry)
       agent = engine.assemble_agent(task, strategy: strategy, store: use_store)
-      choice = strategy.last_choice || strategy.store_choice(agent, requirements)
+      choice = strategy.last_choice || strategy.store_choice(agent, requirements, engine.registry)
 
-      configure(agent, task.agent_spec, choice)
+      configure(agent, task.agent_spec, attached(choice, agent, strategy, engine.registry))
     end
 
     private
 
     def strategy_for(task)
+      spec = task.agent_spec
+      instructions = spec && Composition.digest(JSON.generate([spec.name, spec.description, spec.instructions]))
       EvidenceCompositionStrategy.new(
-        ledger: @ledger, role: task.agent_spec&.name,
+        ledger: @ledger, role: spec&.name,
         model: @llm_config.model, provider: @llm_config.provider,
-        candidate_models: @candidate_models, retire_below: @retire_below
+        candidate_models: @candidate_models, retire_below: @retire_below,
+        instructions: instructions, settings: Composition.settings_of(@llm_config)
       )
+    end
+
+    # The choice as it attached: a requested part that didn't attach is
+    # recorded as absent, and flagged (ADR-027 point 9)
+    def attached(choice, agent, strategy, registry)
+      parts = agent.capabilities.map { |name, info| {name: name, version: info[:specification]&.version} }
+      attached = strategy.composition(registry, parts).with_model(choice.composition.model, choice.composition.provider)
+      result = choice.attached(attached)
+      if result.mismatch?
+        Agentic.logger.warn("Assembled #{attached} instead of the chosen #{result.requested}: a part failed to attach")
+      end
+      result
     end
 
     # The agent_spec's identity, as DefaultAgentProvider sets it, and an LLM

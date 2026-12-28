@@ -87,10 +87,18 @@ module Agentic
         @fragments.map { |f| f["text"] } + @placements.map { |b| b["content"] } + @capabilities.map { |c| c["name"] }
       end
 
-      # @return [Composition] the condition as the ledger sees it
-      def composition
-        Composition.new(capabilities: @capabilities.map { |c| {name: c["name"], version: c["version"]} },
-          model: @model, provider: @provider)
+      # The condition as the ledger sees it: every part with its content
+      # hash and mount, the instructions, the settings and the model
+      # requested (ADR-027 point 2), so two conditions that differ in any of
+      # them never share an identity
+      # @param registry [AgentCapabilityRegistry] for capability content hashes
+      # @return [Composition]
+      def composition(registry = AgentCapabilityRegistry.instance)
+        others = parts.reject { |p| p["kind"] == "capability" }
+          .map { |p| {kind: p["kind"], id: p["id"], version: p["version"], sha256: p["sha256"], mount: p["mount"]} }
+        Composition.new(capabilities: @capabilities.map { |c| Composition.capability_part(registry, c["name"], c["version"]) },
+          parts: others, model: @model, provider: @provider, instructions: Composition.digest(instructions),
+          settings: Composition.settings_of(llm_config))
       end
 
       private
