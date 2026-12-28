@@ -57,6 +57,14 @@ module Agentic
       message.model
     end
 
+    # @return [String, nil] why the reply ended, as RubyLLM normalized it
+    #   ("stop", "max_tokens", "tool_calls", ...); nil when unknown.
+    #   "max_tokens" means the reply was cut off by the output limit
+    def finish_reason
+      reason = message.respond_to?(:finish_reason) ? message.finish_reason : nil
+      reason&.to_s
+    end
+
     # @return [Boolean] whether a person denied one of the turn's tool calls
     def denied?
       denied == true

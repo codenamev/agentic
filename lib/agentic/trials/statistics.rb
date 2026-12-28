@@ -1,0 +1,319 @@
+# frozen_string_literal: true
+
+module Agentic
+  module Trials
+    # The summary math (ADR-026 point 2 and 6, #154). A run passes only when
+    # its judge said so: a completed but unscored or failed run counts as
+    # not passed, never as a pass.
+    #
+    # Intervals come from a bootstrap that resamples tasks, not runs
+    # (repeated seeds aren't new tasks). One set of resamples, drawn from
+    # the seed, serves every statistic, so the summary is reproducible.
+    # Effects are reported in percentage points and in log-odds (with a 0.5
+    # continuity correction), since the scale can change whether parts look
+    # additive. They hold only for this composition set, these models and
+    # this suite.
+    class Statistics
+      # Resamples per bootstrap interval
+      DEFAULT_RESAMPLES = 2000
+
+      # Sign-flip permutation draws when exact enumeration is too large
+      PERMUTATIONS = 10_000
+
+      # Tasks up to which the sign-flip test enumerates every sign pattern
+      EXACT_LIMIT = 16
+
+      # @param records [Array<Hash>] "condition_id", "task_id", "passed"
+      # @param conditions [Array<Design::Condition>]
+      # @param factors [Array<Matrix::Factor>]
+      # @param seed [Integer]
+      # @param resamples [Integer]
+      def initialize(records, conditions:, factors:, seed:, resamples: DEFAULT_RESAMPLES)
+        @conditions = conditions
+        @factors = factors
+        @seed = seed
+        @counts = Hash.new { |h, task| h[task] = Hash.new { |c, cid| c[cid] = [0, 0] } }
+        records.each do |r|
+          cell = @counts[r["task_id"]][r["condition_id"]]
+          cell[0] += 1 if r["passed"] == true
+          cell[1] += 1
+        end
+        @tasks = @counts.keys.sort
+        random = Random.new(seed)
+        @resamples = Array.new(@tasks.empty? ? 0 : resamples) { Array.new(@tasks.size) { @tasks[random.rand(@tasks.size)] } }
+      end
+
+      # @return [Hash{String=>Hash}] condition id => "runs", "passes",
+      #   "pass_rate" and "ci" (95%, resampling tasks)
+      def per_condition
+        totals = aggregate(@tasks)
+        @conditions.to_h do |c|
+          passes, runs = totals[c.id]
+          [c.id, {"label" => c.label, "runs" => runs, "passes" => passes, "pass_rate" => ratio(passes, runs),
+                  "ci" => interval { |agg| ratio(*agg[c.id]) }}]
+        end
+      end
+
+      # Main effects of each non-reference level against its factor's first
+      # level, and pairwise interactions (difference of differences), each
+      # in points and log-odds with a 95% task-bootstrap interval
+      # @return [Hash] "main" and "interactions"
+      def effects
+        main = @factors.flat_map do |f|
+          f.level_names.drop(1).map do |level|
+            on = ids(f.name => level)
+            off = ids(f.name => f.level_names.first)
+            {"factor" => f.name, "level" => level, "reference" => f.level_names.first,
+             "points" => estimate { |agg| diff(rate(agg, on), rate(agg, off)) },
+             "log_odds" => estimate { |agg| diff(logit(agg, on), logit(agg, off)) }}
+          end
+        end
+        {"main" => main, "interactions" => interactions}
+      end
+
+      # Leave-one-assembly-out error of three models of the condition pass
+      # rates: additive (main effects), pairwise (plus interactions) and the
+      # dominant part only (the factor with the largest main effect). Each
+      # condition is predicted from a fit to the others; nil when the
+      # remaining conditions can't identify the model.
+      # @return [Hash] "additive", "pairwise", "dominant_only" (RMSE), "dominant_factor"
+      def model_comparison
+        dominant = dominant_factor
+        {"additive" => loao(@factors), "pairwise" => loao(@factors, pairs: true),
+         "dominant_only" => dominant && loao([dominant]), "dominant_factor" => dominant&.name}
+      end
+
+      # Two-version verdict: the per-task pass-rate difference (candidate
+      # minus current) averaged over tasks, its SE across tasks, and a
+      # two-sided task-level sign-flip permutation test; with one run per
+      # task per version, an exact McNemar test.
+      #
+      # Rule: promote when p <= alpha and the mean gain reaches min_gain;
+      # reject when p <= alpha and the change hurts, or when the interval's
+      # upper end falls short of min_gain; otherwise inconclusive.
+      #
+      # @param current [String] condition id of the current version
+      # @param candidate [String] condition id of the candidate
+      # @param min_gain [Float] the minimum worthwhile gain, declared before the run
+      # @param alpha [Float]
+      # @return [Hash]
+      def verdict(current:, candidate:, min_gain:, alpha: 0.05)
+        paired = @tasks.select { |t| @counts[t][current][1].positive? && @counts[t][candidate][1].positive? }
+        a = paired.map { |t| ratio(*@counts[t][current]) }
+        b = paired.map { |t| ratio(*@counts[t][candidate]) }
+        d = b.zip(a).map { |x, y| x - y }
+        return {"tasks" => 0, "outcome" => "inconclusive", "reason" => "no task ran both versions"} if d.empty?
+
+        mean = d.sum / d.size
+        sd = Statistics.sd(d)
+        se = sd && sd / Math.sqrt(d.size)
+        single = paired.all? { |t| @counts[t][current][1] == 1 && @counts[t][candidate][1] == 1 }
+        test, p = single ? ["exact McNemar", Statistics.mcnemar(d.count { |x| x.negative? }, d.count(&:positive?))] : ["sign-flip permutation", sign_flip(d)]
+        low, high = se ? [mean - 1.96 * se, mean + 1.96 * se] : [nil, nil]
+        {"tasks" => d.size, "current" => current, "candidate" => candidate, "mean_difference" => mean,
+         "sd" => sd, "se" => se, "ci" => [low, high], "test" => test, "p_value" => p,
+         "difficulty_correlation" => Statistics.correlation(a, b),
+         "tasks_needed" => sd ? [0.05, 0.10, 0.20].to_h { |g| [g.to_s, Power.tasks_needed(sd, g)] } : nil,
+         "min_gain" => min_gain, "alpha" => alpha,
+         "outcome" => Statistics.decide(mean, high, p, min_gain, alpha)}
+      end
+
+      # @param mean [Float] the mean gain
+      # @param upper [Float, nil] the interval's upper end
+      # @param p [Float] two-sided p-value
+      # @param min_gain [Float]
+      # @param alpha [Float]
+      # @return [String] promote, reject or inconclusive
+      def self.decide(mean, upper, p, min_gain, alpha)
+        if p <= alpha && mean >= min_gain
+          "promote"
+        elsif (p <= alpha && mean.negative?) || (upper && upper < min_gain)
+          "reject"
+        else
+          "inconclusive"
+        end
+      end
+
+      # Exact two-sided McNemar test on the discordant pairs
+      # @param b [Integer] tasks the current version passed and the candidate failed
+      # @param c [Integer] tasks the candidate passed and the current version failed
+      # @return [Float]
+      def self.mcnemar(b, c)
+        n = b + c
+        return 1.0 if n.zero?
+
+        tail = (0..[b, c].min).sum { |k| binomial(n, k) }
+        [1.0, Rational(2 * tail, 2**n).to_f].min
+      end
+
+      # @return [Integer] n choose k
+      def self.binomial(n, k)
+        (1..k).reduce(1) { |acc, i| acc * (n - k + i) / i }
+      end
+
+      # @param values [Array<Float>]
+      # @return [Float, nil] the sample SD; nil for fewer than two values
+      def self.sd(values)
+        return nil if values.size < 2
+
+        mean = values.sum / values.size
+        Math.sqrt(values.sum { |v| (v - mean)**2 } / (values.size - 1))
+      end
+
+      # @return [Float, nil] Pearson correlation; nil when either side is constant
+      def self.correlation(xs, ys)
+        return nil if xs.size < 2
+
+        mx = xs.sum / xs.size
+        my = ys.sum / ys.size
+        cov = xs.zip(ys).sum { |x, y| (x - mx) * (y - my) }
+        vx = xs.sum { |x| (x - mx)**2 }
+        vy = ys.sum { |y| (y - my)**2 }
+        (vx.zero? || vy.zero?) ? nil : cov / Math.sqrt(vx * vy)
+      end
+
+      # Ordinary least squares by the normal equations
+      # @param x [Array<Array<Float>>] rows of features
+      # @param y [Array<Float>]
+      # @return [Array<Float>, nil] coefficients; nil when x can't identify them
+      def self.least_squares(x, y)
+        k = x.first&.size.to_i
+        return nil if k.zero? || x.size < k
+
+        a = Array.new(k) { |i| Array.new(k) { |j| x.sum { |row| row[i] * row[j] } } + [x.zip(y).sum { |row, v| row[i] * v }] }
+        k.times do |col|
+          pivot = (col...k).max_by { |r| a[r][col].abs }
+          return nil if a[pivot][col].abs < 1e-9
+
+          a[col], a[pivot] = a[pivot], a[col]
+          (0...k).each do |r|
+            next if r == col
+
+            factor = a[r][col] / a[col][col]
+            a[r] = a[r].zip(a[col]).map { |v, p| v - factor * p }
+          end
+        end
+        (0...k).map { |i| a[i][k] / a[i][i] }
+      end
+
+      private
+
+      def interactions
+        @factors.combination(2).flat_map do |f, g|
+          f.level_names.drop(1).product(g.level_names.drop(1)).map do |fl, gl|
+            cells = [[fl, gl], [fl, g.level_names.first], [f.level_names.first, gl], [f.level_names.first, g.level_names.first]]
+              .map { |a, b| ids(f.name => a, g.name => b) }
+            {"factors" => [f.name, g.name], "levels" => [fl, gl],
+             "points" => estimate { |agg| contrast(cells.map { |c| rate(agg, c) }) },
+             "log_odds" => estimate { |agg| contrast(cells.map { |c| logit(agg, c) }) }}
+          end
+        end
+      end
+
+      # @return [Hash] "estimate" on all tasks and "ci" over the resamples
+      def estimate(&stat)
+        {"estimate" => stat.call(aggregate(@tasks)), "ci" => interval(&stat)}
+      end
+
+      def interval
+        values = @resamples.filter_map { |sample| yield aggregate(sample) }.sort
+        return [nil, nil] if values.empty?
+
+        [quantile(values, 0.025), quantile(values, 0.975)]
+      end
+
+      def quantile(sorted, q)
+        position = (sorted.size - 1) * q
+        low = sorted[position.floor]
+        high = sorted[position.ceil]
+        low + (high - low) * (position - position.floor)
+      end
+
+      # condition id => [passes, runs], summed over the (resampled) tasks
+      def aggregate(tasks)
+        totals = Hash.new { |h, k| h[k] = [0, 0] }
+        tasks.each do |t|
+          @counts[t].each do |cid, (passes, runs)|
+            totals[cid][0] += passes
+            totals[cid][1] += runs
+          end
+        end
+        totals
+      end
+
+      def ids(levels)
+        @conditions.select { |c| levels.all? { |f, l| c.levels[f] == l } }.map(&:id)
+      end
+
+      def pooled(agg, cids)
+        cids.map { |cid| agg.key?(cid) ? agg[cid] : [0, 0] }.reduce([0, 0]) { |(p, n), (x, m)| [p + x, n + m] }
+      end
+
+      def rate(agg, cids)
+        ratio(*pooled(agg, cids))
+      end
+
+      def logit(agg, cids)
+        passes, runs = pooled(agg, cids)
+        return nil if runs.zero?
+
+        Math.log((passes + 0.5) / (runs - passes + 0.5))
+      end
+
+      def ratio(passes, runs)
+        runs.to_i.zero? ? nil : passes.to_f / runs
+      end
+
+      def diff(a, b)
+        (a.nil? || b.nil?) ? nil : a - b
+      end
+
+      def contrast(values)
+        return nil if values.any?(&:nil?)
+
+        values[0] - values[1] - values[2] + values[3]
+      end
+
+      def sign_flip(d)
+        observed = d.sum.abs - 1e-12
+        if d.size <= EXACT_LIMIT
+          hits = [-1, 1].repeated_permutation(d.size).count { |signs| d.zip(signs).sum { |x, s| x * s }.abs >= observed }
+          hits.to_f / 2**d.size
+        else
+          random = Random.new(@seed)
+          hits = PERMUTATIONS.times.count { d.sum { |x| random.rand(2).zero? ? x : -x }.abs >= observed }
+          (hits + 1.0) / (PERMUTATIONS + 1)
+        end
+      end
+
+      def dominant_factor
+        main = effects["main"].select { |e| e["points"]["estimate"] }
+        best = main.max_by { |e| e["points"]["estimate"].abs }
+        best && @factors.find { |f| f.name == best["factor"] }
+      end
+
+      # Root mean squared error of each condition's rate predicted from the others
+      def loao(factors, pairs: false)
+        rows = @conditions.filter_map do |c|
+          r = rate(aggregate(@tasks), [c.id])
+          r && [features(c, factors, pairs), r]
+        end
+        errors = rows.each_index.map do |i|
+          train = rows.reject.with_index { |_, j| j == i }
+          beta = Statistics.least_squares(train.map(&:first), train.map(&:last))
+          return nil unless beta
+
+          rows[i][0].zip(beta).sum { |x, b| x * b } - rows[i][1]
+        end
+        errors.empty? ? nil : Math.sqrt(errors.sum { |e| e**2 } / errors.size)
+      end
+
+      def features(condition, factors, pairs)
+        dummies = factors.map { |f| f.level_names.drop(1).map { |l| (condition.levels[f.name] == l) ? 1.0 : 0.0 } }
+        row = [1.0] + dummies.flatten
+        row += dummies.combination(2).flat_map { |a, b| a.product(b).map { |x, y| x * y } } if pairs
+        row
+      end
+    end
+  end
+end

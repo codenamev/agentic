@@ -1,0 +1,158 @@
+---
+name: e2-ruby-methods
+version: '1'
+estimated_cost_per_run: 0.002
+judge:
+  version: '1'
+  error_rate: 0.0
+tasks:
+- id: parse_duration
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `parse_duration(str)` that converts a duration such as "1h30m15s", "90s", "2h" or "1h 5m" (spaces allowed between parts) into total seconds as an Integer. Units are h, m and s, each at most once and in that order. Return nil for anything else, including an empty string.
+  scorer: score.rb
+- id: roman_to_int
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `roman_to_int(str)` that converts a canonical Roman numeral (I, V, X, L, C, D, M; values 1 to 3999) to an Integer. Return nil for non-canonical or invalid input such as "IIII", "VX", "IC" or "".
+  scorer: score.rb
+- id: semver_compare
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `semver_compare(a, b)` that compares two Semantic Versioning 2.0.0 strings and returns -1, 0 or 1. Follow the spec's precedence rules, including pre-release identifiers (numeric identifiers compare numerically and rank below alphanumeric ones; a version without a pre-release ranks above one with it). Build metadata (after +) is ignored.
+  scorer: score.rb
+- id: csv_split
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `csv_split(line)` that splits one CSV line into an Array of field strings. Fields are separated by commas; a field may be wrapped in double quotes, in which case it may contain commas, and a doubled quote ("") inside it stands for one quote. Empty fields are empty strings. Do not use the csv library.
+  scorer: score.rb
+- id: luhn_valid
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `luhn_valid?(str)` that returns true if the string passes the Luhn checksum. Spaces are ignored. Any other non-digit character makes it invalid, and so does a string with fewer than two digits after removing spaces.
+  scorer: score.rb
+- id: ipv4
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `ipv4?(str)` that returns true only for a dotted-decimal IPv4 address: exactly four parts, each an integer 0 to 255 written without leading zeros ("0" itself is fine) and without signs or spaces.
+  scorer: score.rb
+- id: rle_decode
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `rle_decode(str)` that expands run-length encoding where each run is a positive count followed by one letter, e.g. "3a2b" becomes "aaabb" and "12z" becomes twelve z's. Return nil if the input is not a sequence of such runs (a missing count, a zero count, or a trailing count). An empty string decodes to "".
+  scorer: score.rb
+- id: balanced
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `balanced?(str)` that returns true if the brackets (), [] and {} in the string are balanced and properly nested. Characters inside double-quoted spans are ignored entirely (assume quotes come in pairs).
+  scorer: score.rb
+- id: title_case
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `title_case(str)` that capitalizes the first letter of each word and lowercases the rest, except that the minor words a, an, the, of, in, on, and, or, but stay lowercase unless they are the first or last word. In hyphenated words, capitalize each part by the same rule.
+  scorer: score.rb
+- id: human_bytes
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `human_bytes(n)` that formats a byte count with 1024-based units B, KB, MB, GB, TB, using the largest unit whose value is at least 1, rounded to one decimal place, with a trailing ".0" dropped, and a space before the unit. Negative counts keep their sign.
+  scorer: score.rb
+- id: normalize_phone
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `normalize_phone(str)` that turns a US phone number in any common format (spaces, dashes, dots, parentheses, an optional leading +1 or 1) into "+1" followed by its 10 digits. Return nil if it does not contain exactly 10 digits after removing an optional leading country code 1, or if it contains letters.
+  scorer: score.rb
+- id: flatten_keys
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `flatten_keys(hash)` that flattens nested Hashes and Arrays into a single Hash with dot-joined String keys: {"a" => {"b" => 1}} becomes {"a.b" => 1}, and Array elements use their index, so {"a" => [10, 20]} becomes {"a.0" => 10, "a.1" => 20}. Empty Hashes and Arrays are kept as values.
+  scorer: score.rb
+- id: merge_intervals
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `merge_intervals(intervals)` that takes an Array of [start, end] Integer pairs, in any order, and returns them merged and sorted by start. Intervals that overlap or touch (one ends where the next starts) are merged.
+  scorer: score.rb
+- id: parse_query
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `parse_query(str)` that parses a URL query string into a Hash of String keys. Values are percent-decoded and + means space. A key that appears more than once maps to an Array of its values in order; otherwise to a single String. A key with no "=" maps to "". An empty string gives {}.
+  scorer: score.rb
+- id: int_to_words
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `int_to_words(n)` that writes an Integer from 0 to 999999 in English words, lowercase, with no "and" and with hyphens between tens and ones ("twenty-one"). Examples: 105 is "one hundred five", 12000 is "twelve thousand".
+  scorer: score.rb
+- id: version_bump
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `version_bump(version, part)` for a "MAJOR.MINOR.PATCH" string with an optional "-prerelease" suffix. part is "major", "minor" or "patch"; bump it and reset lower parts to 0. Bumping always drops a pre-release suffix, except that bumping patch on a pre-release version just drops the suffix ("1.2.3-rc.1" patch gives "1.2.3").
+  scorer: score.rb
+- id: dedupe_words
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `dedupe_words(words)` that removes case-insensitive duplicates from an Array of Strings, keeping the first occurrence of each word with its original casing, in the original order.
+  scorer: score.rb
+- id: time_ago
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `time_ago(seconds)` that describes a non-negative elapsed time: under 45 seconds is "just now"; under 90 seconds is "1 minute ago"; under 45 minutes is "N minutes ago" (N rounded to the nearest minute); under 90 minutes is "1 hour ago"; under 22 hours is "N hours ago" (rounded); under 36 hours is "yesterday"; otherwise "N days ago" (rounded).
+  scorer: score.rb
+- id: mask_email
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `mask_email(email)` that masks the part before @: keep its first and last characters and replace each character between them with "*". A local part of 1 or 2 characters is replaced entirely by "*" characters of the same length. The domain is unchanged. Return nil if there is not exactly one @ or either side is empty.
+  scorer: score.rb
+- id: chunk_by_sum
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `chunk_by_sum(nums, max)` that splits an Array of non-negative Integers, in order, into consecutive chunks greedily: keep adding to the current chunk while its sum stays at most max. An element larger than max goes alone into its own chunk.
+  scorer: score.rb
+- id: camel_to_snake
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `camel_to_snake(str)` that converts CamelCase or camelCase to snake_case, treating a run of capitals as one word: "HTTPServerError" becomes "http_server_error", "getHTTPResponseCode" becomes "get_http_response_code", and digits stay attached to the preceding word ("version2Name" becomes "version2_name").
+  scorer: score.rb
+- id: next_weekday
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `next_weekday(date_string, weekday)` that, given an ISO date "YYYY-MM-DD" and a weekday name such as "monday" (any case), returns the ISO date of the next such weekday strictly after the given date.
+  scorer: score.rb
+- id: business_days
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `business_days(from, to)` for two ISO date strings that returns the number of weekdays (Monday to Friday) after `from` up to and including `to`. If `to` is before `from`, return the negative of business_days(to, from). Equal dates give 0.
+  scorer: score.rb
+- id: word_wrap
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `word_wrap(text, width)` that wraps text into lines of at most `width` characters, breaking only at spaces and joining lines with "\n". Runs of spaces count as one break and are not kept at line ends. A word longer than width goes on its own line, unbroken. Empty text gives "".
+  scorer: score.rb
+- id: luhn_check_digit
+  input: |-
+    Write the Ruby method described below. Reply with only the method definition in a ```ruby code block.
+
+    Define `luhn_check_digit(digits)` that, given a String of digits, returns the single digit (as an Integer) that, appended to the end, makes the whole string pass the Luhn checksum.
+  scorer: score.rb

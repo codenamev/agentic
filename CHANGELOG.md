@@ -1,9 +1,22 @@
 ## [Unreleased]
 
+### Added
+- Trials record why each reply ended (`finish_reason`). A reply stopped by the output limit is recorded as `truncated`: not completed, not scored, never a pass. The summary reports truncation per condition, and a verdict whose conditions were truncated beyond the matrix's `max_truncation` (default 0) is marked `"valid": false`, with the reason. `ChatTurn#finish_reason` and `GenerationStats#finish_reason` expose the stop reason (#166, found by the E2 pilot)
+- **The trial runner (ADR-026, #154).** `agentic trial SUITE --matrix MATRIX --repetitions N --budget USD [--seed S] [--fold] [--underpowered] [--dry-run] [--out DIR]`, and `Agentic::Trials.run`. A suite (JSON or YAML) holds tasks with assertions or a scorer and a `held_out` flag. A matrix holds named factors whose levels add instruction fragments, mount content blocks (at instructions, input or tool), add capabilities, or switch the model. Designs are full and fractional factorial (`Trials::Design`, with resolution), leave-one-out, and a two-version verdict that is interleaved and fresh
+- Trials print their power first (`Trials::Power`) and refuse a design too small for the declared effect unless `--underpowered` is passed, which is recorded. They render every condition's request without sending it and refuse conditions with identical request hashes (#160)
+- Scorers run in a separate, bare process with no keys and no git history (`Trials::Judge`). A scorer edited after the start leaves runs unscored
+- One `ExecutionJournal` per trial records the factor levels, each part's version, mount point and whether it was seen and opened, the request hashes and raw requests, the model's identity, the judge, tokens and cost, `completed`, `passed` and `failed` kept separate, a validity limit and the raw output
+- `--budget` stops new trials once the journaled cost reaches it. An unpriced run counts at the suite's `estimated_cost_per_run`
+- `Trials::Statistics`: task-resampled bootstrap intervals; main effects and pairwise interactions in points and log-odds; leave-one-assembly-out error with a dominant-part-only baseline; the verdict difference with its SE, a sign-flip permutation test or exact McNemar, and promote, reject or inconclusive
+- `Trials::Replay`: the recording format and stop-at-first-difference loop for E4 (#158). Sending a recorded request to another model is left to a `step:` callable
+- Trials never fold into the composition ledger unless `--fold` is passed. Even then, only a judged pass counts as a success
+- `RubyLlmChat.new(on_request:)`, an opt-in observer of every rendered payload (via RubyLLM's `before_request`), and `RubyLlmChat.from_configuration(configuration, **overrides)`. `LlmClient.new(..., transport:)`. All are off or unchanged by default
+- `Errors::TrialRefusedError` with `#reasons`
+
 ### Fixed
 - Adjusting a plan in `agentic plan` keeps its graph. Every adjustment used to drop each task's `id`, `depends_on`, `needs`, `on_failure` and `capabilities`, so the adjusted plan ran flat. The CLI now lists any wiring the adjustment changed before you confirm, and keeps the original plan when the reply can't be used
 
-## [0.5.0] - 2026-12-18
+## [0.5.0] - 2026-12-21
 
 ### Added
 - **The assembly loop closes (ADR-025).** Two runs of the same seed now pick differently, on the record, because of the first run's evidence. `spec/integration/assembly_loop_spec.rb` proves it offline
