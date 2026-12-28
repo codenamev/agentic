@@ -3,8 +3,11 @@
 require "spec_helper"
 require "stringio"
 require "tmpdir"
+require_relative "../../support/ledger_helpers"
 
 RSpec.describe Agentic::CLI::LedgerCommands do
+  include LedgerHelpers
+
   let(:dir) { Dir.mktmpdir("agentic_ledger_cli") }
   let(:ledger_path) { File.join(dir, "ledger.json") }
   let(:ledger) { Agentic::CompositionLedger.new(path: ledger_path) }
@@ -38,8 +41,8 @@ RSpec.describe Agentic::CLI::LedgerCommands do
     cli("fold", journal_path)
     cli("fold", journal_path)
 
-    expect(output.string).to include("#{journal_path}: folded 1 plan(s)", "#{journal_path}: nothing new to fold")
-    expect(ledger.lookup("writer:summarize")[composition.id].runs).to eq(1)
+    expect(output.string).to include("#{journal_path}: recorded 1 trial(s)", "#{journal_path}: nothing new to fold")
+    expect(ledger.lookup("writer:summarize")[composition.id]).to have_attributes(runs: 0, unjudged: 1)
   end
 
   it "refuses a missing journal" do
@@ -47,13 +50,23 @@ RSpec.describe Agentic::CLI::LedgerCommands do
       .to raise_error(Thor::Error, /No journal at/)
   end
 
-  it "shows scores, usage and promotion per signature" do
-    cli("fold", journal_path)
+  it "shows totals computed from trials, usage, verdicts and promotion per signature" do
+    ledger.fold(Agentic::ExecutionJournal.replay(path: journal_path), evaluation: evaluation("t1" => true))
+    promote!(ledger, signature: "writer:summarize", candidate: composition)
     cli("show")
 
     text = output.string
     expect(text).to include("writer:summarize", composition.id, "0.67", "won 1/1", "15 tokens", "$0.0012",
-      "summarize@1.0.0 on model-b", "promoted")
+      "summarize@1.0.0 on model-b", "promoted", "verdict v-", "promote #{composition.id}")
+  end
+
+  it "says how many runs are unjudged, and that a legacy ledger is kept but not counted" do
+    File.write(ledger_path, JSON.generate("format" => 1, "folded_plans" => ["p"], "signatures" => {"old:x" => {}}))
+    cli("fold", journal_path)
+    cli("show")
+
+    expect(output.string).to include("won 0/0", "1 unjudged", "legacy, unjudged evidence and not counted", "agentic ledger reset")
+    expect(ledger.signatures).to eq(["writer:summarize"])
   end
 
   it "shows one signature, and says when the ledger is empty" do

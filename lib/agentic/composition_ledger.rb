@@ -6,60 +6,81 @@ require "securerandom"
 require "time"
 
 module Agentic
-  # What survived: journals folded into scores per composition, grouped by
-  # signature (ADR-025 point 4). Selection reads it
-  # (EvidenceCompositionStrategy); people read and edit it with
-  # `agentic ledger`.
+  # What survived, as records (ADR-025 point 4, ADR-027 points 1, 3 and 4).
   #
-  # The ledger is one JSON file, by default next to the agent store
-  # (`<agent_store_path>/../ledger.json`). Every change happens under an
-  # exclusive flock on `<path>.lock` and lands by writing a temp file and
-  # renaming it over the ledger, so a reader never sees half a ledger and two
-  # folding processes never lose each other's runs.
+  # The ledger keeps one trial record per journaled attempt, keyed by the
+  # attempt's stable id, and the verdicts decided on them. Totals are never
+  # stored: {#lookup} computes them from the trial records, so they can
+  # always be recomputed and audited. Evidence is keyed by composition id;
+  # the signature is only a label for the slot.
   #
-  # Scores are smoothed success rates, (successes + 1) / (runs + 2), so an
-  # untried composition sits at 0.5. A composition is promoted for its
-  # signature when it has the best score among those with at least
-  # +min_runs+ runs, and that score beats the untried prior (0.5): a
-  # composition that has only lost is never promoted just for being the one
-  # that ran.
+  # Outcomes are kept apart: completed, passed, failed, truncated and
+  # declined. A whole answer counts as a success only when a verdict source
+  # (a trial judge, assertions or an evaluation report) says it passed, and
+  # as a failure when one says it didn't. A completed attempt nothing judged
+  # is unjudged and moves no score. An attempt that gave no whole answer
+  # (an error, or a reply cut off by the output limit) counts as a failure.
+  # A person's no (a decline) is counted, but is not a run.
   #
-  # Declines (a person said no to a tool call) are counted, but are not runs:
-  # a person's no is not evidence that the composition can't do the job.
+  # A composition is promoted for its signature only by a valid, unexpired
+  # verdict that says promote ({#record_verdict}); a tally of runs never
+  # promotes anything. Selection reads the computed scores
+  # (EvidenceCompositionStrategy).
+  #
+  # The ledger is one JSON file, by default next to the agent store. Every
+  # change happens under an exclusive flock on `<path>.lock` and lands by
+  # rename. A ledger written before 0.6 (format 1, stored increments) is
+  # read as legacy, unjudged evidence: kept, never counted, and cleared by
+  # `agentic ledger reset`.
+  #
+  # The ledger is one of the authoritative records, an outside item
+  # (ADR-027). The runtime still writes it in-process when a journal is
+  # folded at plan_completed; moving it out of the candidate's reach is
+  # Phase 2 work.
   #
   # @example Fold a journal and read the standing of a slot
   #   ledger = Agentic::CompositionLedger.new
   #   ledger.fold(Agentic::ExecutionJournal.replay(path: "run.jsonl"))
-  #   ledger.lookup("writer:text_generation").promoted # => Entry or nil
+  #   ledger.lookup("writer:text_generation").entries # => composition id => Entry
   class CompositionLedger
     # Layout version written into the file
-    FORMAT = 1
+    FORMAT = 2
 
-    # Score of a composition with no runs
+    # Score of a composition with no judged runs
     UNTRIED_SCORE = 0.5
 
-    # One composition's record within a signature
+    # Trial fields kept when nil: nil says "unjudged" or "unknown"
+    KEPT_NIL = %w[passed finish_reason].freeze
+
+    # One composition's totals within a signature, computed from its trials
     # @!attribute [r] composition_id
     #   @return [String]
     # @!attribute [r] composition
     #   @return [Composition]
     # @!attribute [r] runs
-    #   @return [Integer] successes + failures
+    #   @return [Integer] successes + failures (judged runs and runs with no answer)
     # @!attribute [r] successes
-    #   @return [Integer]
+    #   @return [Integer] runs a verdict source passed
     # @!attribute [r] failures
     #   @return [Integer]
     # @!attribute [r] declines
     #   @return [Integer]
     # @!attribute [r] evaluated
-    #   @return [Integer] runs whose success an evaluation decided
+    #   @return [Integer] completed runs a verdict source decided
+    # @!attribute [r] unjudged
+    #   @return [Integer] completed runs nothing judged; they move no score
+    # @!attribute [r] truncated
+    #   @return [Integer] runs cut off by the output limit
     # @!attribute [r] tokens
-    #   @return [Integer, nil] total tokens over runs that reported them
+    #   @return [Integer, nil] total tokens over trials that reported them
     # @!attribute [r] cost
-    #   @return [Float, nil] USD over runs RubyLLM could price; nil if none
+    #   @return [Float, nil] USD over trials RubyLLM could price; nil if none
     # @!attribute [r] last_seen
-    #   @return [String, nil] ISO 8601 time of the last fold that touched it
-    Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated, :tokens, :cost, :last_seen) do
+    #   @return [String, nil] ISO 8601 time of its latest trial
+    # @!attribute [r] trial_ids
+    #   @return [Array<String>] the trials the totals were computed from
+    Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated,
+      :unjudged, :truncated, :tokens, :cost, :last_seen, :trial_ids) do
       # @return [Float] (successes + 1) / (runs + 2)
       def score
         CompositionLedger.score(successes, runs)
@@ -76,11 +97,27 @@ module Agentic
     #   @return [String]
     # @!attribute [r] entries
     #   @return [Hash{String=>Entry}] composition id => entry
-    # @!attribute [r] promoted_id
-    #   @return [String, nil] the promoted composition's id
-    # @!attribute [r] promoted_at
-    #   @return [String, nil] when it was promoted (ISO 8601)
-    Standing = Data.define(:signature, :entries, :promoted_id, :promoted_at) do
+    # @!attribute [r] verdicts
+    #   @return [Array<Verdict>] verdicts on its compositions, oldest first
+    Standing = Data.define(:signature, :entries, :verdicts) do
+      # The verdict that promotes a composition: the latest valid, unexpired
+      # one that says promote. A tally never promotes.
+      # @param now [Time]
+      # @return [Verdict, nil]
+      def promotion(now = Time.now)
+        verdicts.reverse.find { |verdict| verdict.promotes?(now) }
+      end
+
+      # @return [String, nil] the promoted composition's id
+      def promoted_id
+        promotion&.candidate
+      end
+
+      # @return [String, nil] when its verdict was decided (ISO 8601)
+      def promoted_at
+        promotion&.decided_at
+      end
+
       # @return [Entry, nil] the promoted composition's entry
       def promoted
         entries[promoted_id] if promoted_id
@@ -130,85 +167,126 @@ module Agentic
     # @return [String] absolute path of the ledger file
     attr_reader :path
 
-    # @return [Integer] runs a composition needs before it can be promoted
-    attr_reader :min_runs
-
     # @param path [String] the ledger file (created on first write)
-    # @param min_runs [Integer] runs a composition needs before promotion
-    # @raise [ArgumentError] unless min_runs is a positive Integer
-    def initialize(path: self.class.default_path, min_runs: 1)
-      unless min_runs.is_a?(Integer) && min_runs >= 1
-        raise ArgumentError, "min_runs must be a positive Integer, got #{min_runs.inspect}"
-      end
-
+    def initialize(path: self.class.default_path)
       @path = File.expand_path(path)
-      @min_runs = min_runs
     end
 
-    # Adds a replayed journal's runs to the ledger: per task that has an
-    # agent_built entry, its composition gains a success, failure or decline,
-    # plus its tokens and cost. Idempotent by plan id: plans already folded
-    # are skipped, so folding the same journal twice counts it once. Tasks
-    # after a journal's last plan_completed (a torn run) are not folded.
+    # Records a replayed journal's attempts as trials: one per attempt that
+    # ran under an agent_built entry and belongs to a finished plan (a torn
+    # run's tail is left out). Every attempt is its own trial, so a failure
+    # before a retry's success is kept.
+    #
+    # Folding again is safe: trials are keyed by the attempt's stable id, so
+    # nothing is counted or charged twice. A later fold carrying a verdict
+    # source re-scores the trials it judges; a fold without one never
+    # un-judges a trial.
+    #
+    # Verdict sources: trial_record lines in the journal (the trial
+    # runner's judge), then the evaluation report.
     #
     # @param state [ExecutionJournal::ReplayedState] a replayed journal
     # @param evaluation [RubyLLM::Evaluation::Report, nil] optional. Each
     #   trial names a task id (its case's metadata "task_id", else the case
-    #   name). A task the journal records as succeeded counts as a success
-    #   only if all its trials passed; tasks without trials keep the plain
-    #   outcome.
-    # @return [Array<String>] the plan ids folded by this call
+    #   name); a completed attempt of that task passes only if all its
+    #   trials passed.
+    # @return [Array<String>] ids of the trials this call added or re-scored
     # @raise [Errors::LedgerDamagedError] when the file isn't a ledger
     def fold(state, evaluation: nil)
-      verdicts = evaluation_verdicts(evaluation)
+      judged = journal_verdicts(state).merge(evaluation_verdicts(evaluation))
 
       update do |data|
-        now = Time.now.utc.iso8601
-        touched = []
-        folded = (state.plans || {}).filter_map do |plan_id, task_ids|
-          next if data["folded_plans"].include?(plan_id)
+        forgotten = data["forgotten"].to_h { |id| [id, true] }
+        (state.attempts || []).filter_map do |attempt|
+          next if forgotten[attempt.id]
 
-          task_ids.each do |task_id|
-            signature = fold_task(data, state, task_id, verdicts, now)
-            touched << signature if signature
+          record = trial_record(data, state, attempt, judged)
+          next unless record
+
+          record = JSON.parse(JSON.generate(record))
+          existing = data["trials"][attempt.id]
+          if existing && !existing["passed"].nil? && record["passed"].nil?
+            record = record.merge(existing.slice("passed", "failed", "verdict_source"))
           end
-          data["folded_plans"] << plan_id
-          plan_id
+          next if existing == record
+
+          data["trials"][attempt.id] = record
+          attempt.id
         end
-        touched.uniq.each { |signature| promote(data["signatures"][signature], now) }
-        folded
       end
     end
 
-    # @param plan_id [String]
-    # @return [Boolean] whether the plan's runs are already in the ledger
-    def folded?(plan_id)
-      read["folded_plans"].include?(plan_id)
+    # Records a verdict. It is marked invalid when it rests on trials the
+    # ledger doesn't hold, or when its plan was written after the first of
+    # them (ADR-027 point 8).
+    # @param verdict [Verdict]
+    # @return [Verdict] the verdict as recorded
+    def record_verdict(verdict)
+      update do |data|
+        held = verdict.trials.filter_map { |id| data["trials"][id] }
+        reasons = []
+        reasons << "#{verdict.trials.size - held.size} of its trials are not in the ledger" if held.size < verdict.trials.size
+        first = held.map { |t| t["started_at"] || t["at"] }.compact.min
+        planned = verdict.plan["created_at"]
+        if planned.nil? || (first && Time.iso8601(planned) > Time.iso8601(first))
+          reasons << "its plan was written after its first trial"
+        end
+        recorded = verdict.invalidate(*reasons)
+        data["verdicts"][recorded.id] = recorded.to_h
+        recorded
+      end
     end
 
-    # The evidence for a signature
+    # The evidence for a signature, computed from its trials
     # @param signature [String]
-    # @return [Standing, nil] nil when the ledger has no runs for it
+    # @return [Standing, nil] nil when the ledger has no trials or verdicts for it
     # @raise [Errors::LedgerDamagedError] when the file isn't a ledger
     def lookup(signature)
-      record = read["signatures"][signature]
-      record && standing(signature, record)
+      data = read
+      trials = data["trials"].select { |_, t| t["signature"] == signature }
+      verdicts = data["verdicts"].values.select { |v| v["signature"] == signature }
+      return nil if trials.empty? && verdicts.empty?
+
+      entries = trials.group_by { |_, t| t["composition_id"] }.to_h do |id, pairs|
+        [id, entry(id, data["compositions"][id], pairs)]
+      end
+      Standing.new(signature: signature, entries: entries,
+        verdicts: verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at))
+    end
+
+    # @param signature [String, nil] only this signature's
+    # @return [Array<Hash>] trial records, oldest first
+    def trials(signature: nil)
+      read["trials"].values.select { |t| signature.nil? || t["signature"] == signature }.sort_by { |t| t["at"].to_s }
     end
 
     # @return [Array<String>] every signature with evidence, sorted
     def signatures
-      read["signatures"].keys.sort
+      data = read
+      (data["trials"].values + data["verdicts"].values).map { |r| r["signature"] }.compact.uniq.sort
     end
 
-    # Erases a signature's evidence. Plans already folded stay folded, so
-    # refolding an old journal doesn't bring the evidence back.
+    # @return [Hash, nil] the pre-0.6 ledger kept as legacy, unjudged evidence
+    def legacy
+      read["legacy"]
+    end
+
+    # Erases a signature's trials and verdicts. Its trials stay forgotten,
+    # so refolding an old journal doesn't bring the evidence back.
     # @param signature [String]
     # @return [Boolean] whether there was anything to forget
     def forget(signature)
-      update { |data| !data["signatures"].delete(signature).nil? }
+      update do |data|
+        ids = data["trials"].select { |_, t| t["signature"] == signature }.keys
+        verdicts = data["verdicts"].select { |_, v| v["signature"] == signature }.keys
+        ids.each { |id| data["trials"].delete(id) }
+        verdicts.each { |id| data["verdicts"].delete(id) }
+        data["forgotten"] |= ids
+        !(ids.empty? && verdicts.empty?)
+      end
     end
 
-    # Erases the whole ledger, folded plan ids included
+    # Erases the whole ledger, legacy evidence included
     # @return [void]
     def reset!
       update { |data| data.replace(empty) }
@@ -223,20 +301,24 @@ module Agentic
     private
 
     def empty
-      {"format" => FORMAT, "folded_plans" => [], "signatures" => {}}
+      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "verdicts" => {}, "forgotten" => [], "legacy" => nil}
     end
 
     def read
       return empty unless File.exist?(@path)
 
       data = JSON.parse(File.read(@path))
-      unless data.is_a?(Hash) && data["signatures"].is_a?(Hash) && data["folded_plans"].is_a?(Array)
-        raise Errors::LedgerDamagedError.new(@path, "not a ledger")
-      end
+      return empty.merge(data) if data.is_a?(Hash) && data["format"] == FORMAT && data["trials"].is_a?(Hash)
+      return empty.merge("legacy" => data) if legacy?(data)
 
-      data
+      raise Errors::LedgerDamagedError.new(@path, "not a ledger")
     rescue JSON::ParserError => e
       raise Errors::LedgerDamagedError.new(@path, "unparseable JSON: #{e.message[0, 60]}")
+    end
+
+    # A format 1 ledger: stored increments per signature
+    def legacy?(data)
+      data.is_a?(Hash) && data["signatures"].is_a?(Hash) && data["folded_plans"].is_a?(Array)
     end
 
     # Read-modify-write under an exclusive lock, landing by rename
@@ -264,108 +346,81 @@ module Agentic
       FileUtils.rm_f(temp) if temp && File.exist?(temp)
     end
 
-    # @return [String, nil] the signature the task's run was added to
-    def fold_task(data, state, task_id, verdicts, now)
-      entry = (state.compositions || {})[task_id]
-      return nil unless entry && entry[:signature]
+    # The trial record of one attempt; nil for attempts that are not evidence
+    def trial_record(data, state, attempt, judged)
+      build = attempt.build
+      return nil unless build && build[:signature] && attempt.plan_id
 
-      outcome = outcome_of(state, task_id, verdicts)
-      return nil unless outcome
-
-      composition = Composition.from_h(entry[:composition] || {})
-      id = entry[:composition_id] || composition.id
-      signature = (data["signatures"][entry[:signature]] ||= {"compositions" => {}, "promoted" => nil})
-      record = (signature["compositions"][id] ||= new_record(composition, now))
-
-      add_outcome(record, outcome, evaluated: verdicts.key?(task_id))
-      add_usage(record, state, task_id)
-      record["last_seen"] = now
-      entry[:signature]
+      composition = Composition.from_h(build[:composition] || {})
+      id = build[:composition_id] || composition.id
+      data["compositions"][id] ||= JSON.parse(JSON.generate(composition.to_h))
+      line = attempt.outcome
+      outcome(line, judged[attempt.task_id]).merge(
+        "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
+        "signature" => build[:signature], "composition_id" => id, "chosen_by" => build[:chosen_by],
+        "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
+        "model" => line[:model], "cost" => line[:cost].is_a?(Numeric) ? line[:cost] : nil,
+        "tokens" => line[:total_tokens].is_a?(Integer) ? line[:total_tokens] : nil,
+        "llm_attempts" => line[:llm_attempts], "started_at" => build[:at], "at" => line[:at], "journal" => state.path
+      ).reject { |key, value| value.nil? && !KEPT_NIL.include?(key) }
     end
 
-    def new_record(composition, now)
-      {"composition" => JSON.parse(JSON.generate(composition.to_h)), "runs" => 0, "successes" => 0,
-       "failures" => 0, "declines" => 0, "evaluated" => 0, "tokens" => nil, "cost" => nil,
-       "first_seen" => now, "last_seen" => now}
-    end
-
-    # :success, :failure, :decline, or nil for tasks with no final outcome
-    # (paused for a human, or skipped)
-    def outcome_of(state, task_id, verdicts)
-      if state.completed_task_ids.include?(task_id)
-        (verdicts.fetch(task_id, true) == false) ? :failure : :success
-      elsif state.declined.key?(task_id)
-        :decline
-      elsif state.failed_task_ids.include?(task_id)
-        :failure
-      end
-    end
-
-    def add_outcome(record, outcome, evaluated:)
-      case outcome
-      when :success
-        record["runs"] += 1
-        record["successes"] += 1
-      when :failure
-        record["runs"] += 1
-        record["failures"] += 1
-      when :decline
-        record["declines"] += 1
-      end
-      record["evaluated"] = record["evaluated"].to_i + 1 if evaluated && outcome != :decline
-    end
-
-    def add_usage(record, state, task_id)
-      tokens = (state.tokens || {}).dig(task_id, :total_tokens)
-      record["tokens"] = record["tokens"].to_i + tokens if tokens.is_a?(Integer)
-
-      cost = (state.costs || {})[task_id]
-      record["cost"] = record["cost"].to_f + cost if cost.is_a?(Numeric)
-    end
-
-    # Promotes the best composition with enough runs whose score beats the
-    # untried prior; an incumbent keeps its place on a tie
-    def promote(signature, now)
-      eligible = signature["compositions"].select { |_, record| record["runs"] >= @min_runs }
-      ranked = eligible.sort_by { |id, record| [-score_of(record), -record["runs"], id] }
-      best_id, best = ranked.first
-      incumbent_id = signature.dig("promoted", "composition_id")
-      incumbent = eligible[incumbent_id]
-
-      if best.nil? || score_of(best) <= UNTRIED_SCORE
-        signature["promoted"] = nil
-      elsif incumbent && score_of(incumbent) >= score_of(best)
-        signature["promoted"]["score"] = score_of(incumbent)
+    # completed, passed, failed, truncated, declined and finish_reason
+    def outcome(line, verdict)
+      truncated = line[:truncated] == true || line[:finish_reason] == "max_tokens"
+      base = {"completed" => false, "truncated" => truncated, "declined" => false, "finish_reason" => line[:finish_reason]}
+      case line[:event]
+      when "task_declined"
+        base.merge("declined" => true, "passed" => nil, "failed" => false)
+      when "task_succeeded"
+        if truncated
+          base.merge("passed" => false, "failed" => true, "verdict_source" => "no answer")
+        elsif verdict.nil?
+          base.merge("completed" => true, "passed" => nil, "failed" => false)
+        else
+          base.merge("completed" => true, "passed" => verdict[:passed], "failed" => !verdict[:passed], "verdict_source" => verdict[:source])
+        end
       else
-        signature["promoted"] = {"composition_id" => best_id, "promoted_at" => now, "score" => score_of(best)}
+        base.merge("passed" => false, "failed" => true, "verdict_source" => "no answer")
       end
     end
 
-    def score_of(record)
-      self.class.score(record["successes"], record["runs"])
+    def entry(id, composition, pairs)
+      trials = pairs.map(&:last)
+      runs = trials.reject { |t| t["declined"] || t["passed"].nil? }
+      tokens = trials.filter_map { |t| t["tokens"] }
+      costs = trials.filter_map { |t| t["cost"] }
+      Entry.new(
+        composition_id: id, composition: Composition.from_h(composition || {}),
+        runs: runs.size, successes: runs.count { |t| t["passed"] == true }, failures: runs.count { |t| t["passed"] == false },
+        declines: trials.count { |t| t["declined"] },
+        evaluated: runs.count { |t| t["completed"] }, unjudged: trials.count { |t| t["completed"] && t["passed"].nil? },
+        truncated: trials.count { |t| t["truncated"] },
+        tokens: tokens.empty? ? nil : tokens.sum, cost: costs.empty? ? nil : costs.sum,
+        last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first)
+      )
     end
 
-    def standing(signature, record)
-      entries = record["compositions"].to_h do |id, stored|
-        [id, Entry.new(
-          composition_id: id,
-          composition: Composition.from_h(stored["composition"] || {}),
-          runs: stored["runs"].to_i, successes: stored["successes"].to_i, failures: stored["failures"].to_i,
-          declines: stored["declines"].to_i, evaluated: stored["evaluated"].to_i,
-          tokens: stored["tokens"], cost: stored["cost"], last_seen: stored["last_seen"]
-        )]
+    # task id => {passed:, source:} from the journal's own trial_record lines
+    def journal_verdicts(state)
+      Array(state.events).each_with_object({}) do |event, verdicts|
+        record = event[:record] if event[:event] == "trial_record"
+        next unless record.is_a?(Hash) && record[:scored] && record[:trial_id]
+
+        verdicts[record[:trial_id].to_s] = {passed: record[:passed] == true, source: "trial judge"}
       end
-      Standing.new(signature: signature, entries: entries,
-        promoted_id: record.dig("promoted", "composition_id"), promoted_at: record.dig("promoted", "promoted_at"))
     end
 
-    # task id => whether every trial for it passed
+    # task id => {passed:, source:}: passed only if every trial for it passed
     def evaluation_verdicts(report)
       return {} unless report
 
       Array(report.trials).each_with_object({}) do |trial, verdicts|
         task_id = trial_task_id(trial)
-        verdicts[task_id] = verdicts.fetch(task_id, true) && trial.passed? if task_id
+        next unless task_id
+
+        passed = verdicts.fetch(task_id, {passed: true})[:passed] && trial.passed?
+        verdicts[task_id] = {passed: passed, source: "evaluation"}
       end
     end
 

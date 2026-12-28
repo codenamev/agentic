@@ -6,7 +6,8 @@ require "json"
 
 # ADR-025's success test, and ADR-024's definition of 0.5: two runs of the
 # same seed produce a different, recorded selection on the second run
-# because of the first run's evidence.
+# because of the first run's evidence. Since ADR-027 a completed run that
+# nothing judged moves no score, and only a verdict promotes.
 #
 # Fully offline: the real planner, assembly, orchestrator, RubyLLM chat and
 # journal run, and only the provider's HTTP responses are stubbed (WebMock).
@@ -95,7 +96,7 @@ RSpec.describe "The assembly loop (ADR-025)" do
     state.events.select { |e| e[:event] == "agent_built" }.tap { |lines| expect(lines.size).to eq(1) }.first
   end
 
-  it "selects differently on the second run because of the first run's evidence, then keeps the winner" do
+  it "selects differently on the second run because of the first run's evidence, and promotes nothing without a verdict" do
     # Run 1: no evidence, so the default composition (A, the run's model) runs and fails
     result, state = run(1)
     first = built(state)
@@ -103,7 +104,7 @@ RSpec.describe "The assembly loop (ADR-025)" do
     expect(state.failed_task_ids.size).to eq(1)
     expect(first).to include(chosen_by: "default", signature: "summarizer:summarize+text_generation")
     expect(first[:composition]).to include(model: model_a)
-    expect(first[:composition][:capabilities]).to eq([{name: "summarize", version: "1.0.0"}])
+    expect(first[:composition][:capabilities]).to match([a_hash_including(name: "summarize", version: "1.0.0", mount: "capability")])
     a_id = first[:composition_id]
     expect(state.events.map { |e| e[:event] }).to include("agent_built", "task_failed")
     expect(state.events.find { |e| e[:event] == "task_failed" }).to include(model: model_a)
@@ -111,6 +112,7 @@ RSpec.describe "The assembly loop (ADR-025)" do
     # The journal was folded at plan_completed; folding it again counts nothing twice
     expect(ledger.fold(state)).to eq([])
     expect(ledger.lookup(first[:signature])[a_id]).to have_attributes(runs: 1, failures: 1)
+    expect(first[:composition][:capabilities].first[:sha256]).to match(/\A\h{64}\z/)
 
     # Run 2: evidence picks B, naming A's record, and B succeeds
     result, state = run(2)
@@ -124,14 +126,18 @@ RSpec.describe "The assembly loop (ADR-025)" do
     expect(succeeded).to include(output: "- one\n- two\n- three", total_tokens: 250)
     expect(succeeded[:model]).to start_with(model_b)
     expect(succeeded[:cost]).to be_a(Float).and be > 0
-    expect(ledger.lookup(second[:signature]).promoted_id).to eq(b_id)
+    expect(succeeded).to include(completed: true, truncated: false)
+    expect(succeeded[:llm_attempts]).to eq([{attempt: 1, outcome: "ok", error_type: nil, model: succeeded[:model], cost: succeeded[:cost]}])
+    # B completed, but nothing judged it: unjudged, no score, no promotion
+    expect(ledger.lookup(second[:signature])[b_id]).to have_attributes(runs: 0, unjudged: 1)
+    expect(ledger.lookup(second[:signature]).promoted_id).to be_nil
 
-    # Run 3: the promoted composition is picked again
+    # Run 3: A lost, so B is picked again, on evidence but not promoted
     result, state = run(3)
     third = built(state)
     expect(result.status).to eq(:completed)
-    expect(third).to include(chosen_by: "evidence", composition_id: b_id, reason: "#{b_id} promoted: won 1/1")
-    expect(ledger.lookup(third[:signature])[b_id]).to have_attributes(runs: 2, successes: 2)
+    expect(third).to include(chosen_by: "evidence", composition_id: b_id, reason: "#{a_id} lost 0/1; picking #{b_id} (0/0, scores 0.50)")
+    expect(ledger.lookup(third[:signature])[b_id]).to have_attributes(runs: 0, unjudged: 2)
 
     # The task requests went to A once, then to B
     task_models = requests.reject { |_, format_name| format_name }.map(&:first)
@@ -143,7 +149,7 @@ RSpec.describe "The assembly loop (ADR-025)" do
     Agentic.run(goal, model: model_a, journal: path, ledger: ledger, assembly: false)
 
     state = Agentic::ExecutionJournal.replay(path: path)
-    expect(state.compositions).to be_empty
+    expect(state.attempts.map(&:build).compact).to be_empty
     expect(ledger.signatures).to be_empty
   end
 end

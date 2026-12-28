@@ -2,8 +2,11 @@
 
 require "spec_helper"
 require "tmpdir"
+require_relative "../support/ledger_helpers"
 
 RSpec.describe Agentic::CompositionLedger do
+  include LedgerHelpers
+
   let(:dir) { Dir.mktmpdir("agentic_ledger") }
   let(:ledger_path) { File.join(dir, "ledger.json") }
   let(:ledger) { described_class.new(path: ledger_path) }
@@ -48,30 +51,42 @@ RSpec.describe Agentic::CompositionLedger do
   end
 
   describe "#fold" do
-    it "adds runs, outcomes, tokens and cost per composition under its signature" do
-      ledger.fold(replay([[a, :failure], [b, :success]], cost: 0.25, tokens: 10))
+    it "records one trial per attempt, with outcomes, tokens and cost; only a judged pass is a success" do
+      state = replay([[a, :failure], [b, :success]], cost: 0.25, tokens: 10)
+      ledger.fold(state, evaluation: evaluation(state.attempts.last.task_id => true))
 
       standing = ledger.lookup(signature)
-      # The journal carries tokens on successes only
-      expect(standing[a.id]).to have_attributes(runs: 1, successes: 0, failures: 1, tokens: nil, cost: 0.25)
-      expect(standing[b.id]).to have_attributes(runs: 1, successes: 1, failures: 0, tokens: 10, cost: 0.25, record: "1/1")
+      # A failed attempt's tokens count too: it was billed
+      expect(standing[a.id]).to have_attributes(runs: 1, successes: 0, failures: 1, tokens: 10, cost: 0.25)
+      expect(standing[b.id]).to have_attributes(runs: 1, successes: 1, failures: 0, evaluated: 1, tokens: 10, cost: 0.25, record: "1/1")
       expect(standing[b.id].composition).to eq(b)
       expect(standing[b.id].score).to be_within(1e-9).of(2.0 / 3)
+      expect(ledger.trials.map { |t| t.slice("completed", "passed", "failed", "truncated", "declined", "verdict_source") }).to eq([
+        {"completed" => false, "passed" => false, "failed" => true, "truncated" => false, "declined" => false, "verdict_source" => "no answer"},
+        {"completed" => true, "passed" => true, "failed" => false, "truncated" => false, "declined" => false, "verdict_source" => "evaluation"}
+      ])
     end
 
-    it "is idempotent by plan id" do
-      state = replay([[a, :success]])
+    it "records a completed attempt nothing judged as unjudged: it moves no score" do
+      ledger.fold(replay([[a, :success]]))
 
-      expect(ledger.fold(state)).to eq(state.plans.keys)
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 0, successes: 0, unjudged: 1, score: 0.5)
+      expect(ledger.trials.first).to include("completed" => true, "passed" => nil)
+    end
+
+    it "computes totals from trial records, so folding again counts and charges nothing twice" do
+      state = replay([[a, :failure]], cost: 0.5)
+
+      expect(ledger.fold(state)).to eq(state.attempts.map(&:id))
       expect(ledger.fold(state)).to eq([])
-      expect(ledger.lookup(signature)[a.id].runs).to eq(1)
-      expect(ledger.folded?(state.plans.keys.first)).to be true
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, cost: 0.5, trial_ids: state.attempts.map(&:id))
+      expect(ledger.to_h).not_to have_key("signatures")
     end
 
-    it "folds only the plans a growing journal adds" do
-      ledger.fold(replay([[a, :success]], [[a, :failure]]))
+    it "folds every plan of a growing journal" do
+      ledger.fold(replay([[a, :failure]], [[a, :failure]]))
 
-      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 2, successes: 1, failures: 1)
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 2, failures: 2)
     end
 
     it "counts declines apart from runs and skips tasks with no outcome" do
@@ -91,106 +106,110 @@ RSpec.describe Agentic::CompositionLedger do
 
       expect(ledger.signatures).to be_empty
     end
+
+    it "never un-judges a trial on a later fold without a verdict source" do
+      state = replay([[a, :success]])
+      ledger.fold(state, evaluation: evaluation(state.attempts.first.task_id => true))
+      ledger.fold(state)
+
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, successes: 1)
+    end
+
+    it "takes the trial runner's judge from trial_record lines" do
+      path = File.join(dir, "trial.jsonl")
+      journal = Agentic::ExecutionJournal.new(path: path)
+      journal.record(:agent_built, task_id: "run-t00001", signature: signature, composition_id: a.id, composition: a.to_h, chosen_by: "trial", reason: "r")
+      journal.record(:task_succeeded, task_id: "run-t00001", description: "add", output: "5")
+      journal.record(:trial_record, record: {trial_id: "run-t00001", scored: true, passed: false})
+      journal.record(:plan_completed, plan_id: "run-t00001", status: "completed")
+
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+
+      expect(ledger.trials.first).to include("passed" => false, "failed" => true, "verdict_source" => "trial judge")
+    end
+
+    it "counts a reply cut off by the output limit as a failure, whatever an evaluation says" do
+      path = File.join(dir, "cut.jsonl")
+      journal = Agentic::ExecutionJournal.new(path: path)
+      journal.record(:agent_built, task_id: "t", signature: signature, composition_id: a.id, composition: a.to_h, chosen_by: "default", reason: "r")
+      journal.record(:task_succeeded, task_id: "t", description: "d", output: "4 and", completed: false, truncated: true, finish_reason: "max_tokens")
+      journal.record(:plan_completed, plan_id: "p", status: "completed")
+
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path), evaluation: evaluation("t" => true))
+
+      expect(ledger.trials.first).to include("completed" => false, "truncated" => true, "passed" => false, "finish_reason" => "max_tokens")
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, failures: 1, truncated: 1)
+    end
   end
 
   describe "promotion" do
-    it "promotes the best composition once its score beats the untried prior" do
-      ledger.fold(replay([[a, :failure]]))
-      expect(ledger.lookup(signature).promoted).to be_nil
+    it "needs a verdict: a tally of passes never promotes" do
+      state = replay([[b, :success], [b, :success]])
+      ledger.fold(state, evaluation: evaluation(state.attempts.to_h { |at| [at.task_id, true] }))
 
-      ledger.fold(replay([[b, :success]]))
+      expect(ledger.lookup(signature)).to have_attributes(promoted_id: nil, promoted: nil)
+    end
+
+    it "promotes a verdict's candidate, and keeps the verdict apart from the totals" do
+      ledger.fold(replay([[a, :failure], [b, :failure]]))
+      verdict = promote!(ledger, signature: signature, candidate: b, current: a)
+
       standing = ledger.lookup(signature)
-      expect(standing.promoted_id).to eq(b.id)
-      expect(Time.iso8601(standing.promoted_at)).to be_within(5).of(Time.now)
+      expect(verdict).to have_attributes(valid: true, outcome: "promote")
+      expect(standing).to have_attributes(promoted_id: b.id, promoted_at: verdict.decided_at)
+      expect(standing.verdicts.map(&:id)).to eq([verdict.id])
+      expect(standing[b.id].record).to eq("0/1")
     end
 
-    it "keeps the incumbent on a tie and its promoted_at" do
-      ledger.fold(replay([[b, :success]]))
-      first = ledger.lookup(signature).promoted_at
-      ledger.fold(replay([[a, :success]]))
+    it "takes an expired verdict as unknown, and promotes nothing on it" do
+      ledger.fold(replay([[b, :failure]]))
+      verdict = promote!(ledger, signature: signature, candidate: b, validity: {"expires_at" => "2001-01-01T00:00:00Z"})
 
-      expect(ledger.lookup(signature)).to have_attributes(promoted_id: b.id, promoted_at: first)
-    end
-
-    it "moves to a better composition and drops one that falls to the prior" do
-      ledger.fold(replay([[a, :success]]))
-      ledger.fold(replay([[b, :success], [b, :success]]))
-      expect(ledger.lookup(signature).promoted_id).to eq(b.id)
-
-      ledger.fold(replay([[b, :failure], [b, :failure], [a, :failure]]))
+      expect(verdict.status).to eq("unknown")
       expect(ledger.lookup(signature).promoted_id).to be_nil
     end
 
-    it "waits for min_runs" do
-      strict = described_class.new(path: ledger_path, min_runs: 2)
-      strict.fold(replay([[b, :success]]))
-      expect(strict.lookup(signature).promoted).to be_nil
+    it "invalidates a verdict whose trials the ledger doesn't hold, or whose plan postdates its first trial" do
+      ledger.fold(replay([[b, :failure]]))
+      late = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed",
+        created_at: (Time.now.utc + 3600).iso8601(3))
+      trials = ledger.trials.map { |t| t["id"] }
 
-      strict.fold(replay([[b, :success]]))
-      expect(strict.lookup(signature).promoted_id).to eq(b.id)
-    end
+      postdated = ledger.record_verdict(Agentic::Verdict.new(plan: late.reference, outcome: "promote", trials: trials, signature: signature, candidate: b.id))
+      missing = promote!(ledger, signature: signature, candidate: b, trials: ["nope"])
 
-    it "refuses a min_runs below one" do
-      expect { described_class.new(path: ledger_path, min_runs: 0) }.to raise_error(ArgumentError, /min_runs/)
+      expect(postdated).to have_attributes(valid: false, outcome: "inconclusive", invalid_reasons: ["its plan was written after its first trial"])
+      expect(postdated.statistics).to include("test_outcome" => "promote")
+      expect(missing.invalid_reasons).to eq(["1 of its trials are not in the ledger"])
+      expect(ledger.lookup(signature).promoted_id).to be_nil
     end
   end
 
-  # Hand-built report doubles: RubyLLM::Evaluation's assertions need the
-  # minitest gem, which this bundle doesn't carry, and `evaluator false`
-  # without assertions leaves every trial :measured (never passed). The
-  # ledger reads only report.trials, trial.test_case and trial.passed?.
-  describe "evaluation override" do
-    def report(verdicts)
-      trials = verdicts.flat_map do |task_id, passes|
-        Array(passes).map do |passed|
-          test_case = RubyLLM::Evaluation::Case.new(name: "case-#{task_id}", inputs: {}, metadata: {"task_id" => task_id})
-          instance_double(RubyLLM::Evaluation::Trial, test_case: test_case, passed?: passed)
-        end
-      end
-      instance_double(RubyLLM::Evaluation::Report, trials: trials)
-    end
+  describe "a pre-0.6 ledger" do
+    it "is kept as legacy, unjudged evidence: never counted, and cleared by reset" do
+      old = {"format" => 1, "folded_plans" => ["p"], "signatures" => {signature => {"compositions" => {a.id => {"runs" => 9, "successes" => 9}},
+                                                                                    "promoted" => {"composition_id" => a.id}}}}
+      File.write(ledger_path, JSON.generate(old))
 
-    it "turns a success whose trial failed into a failure" do
-      state = replay([[a, :success], [b, :success]])
-      a_task, b_task = state.compositions.keys
+      expect(ledger.lookup(signature)).to be_nil
+      ledger.fold(replay([[a, :failure]]))
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, successes: 0)
+      expect(ledger.lookup(signature).promoted_id).to be_nil
+      expect(ledger.legacy).to eq(old)
 
-      ledger.fold(state, evaluation: report(a_task => false, b_task => [true, true]))
-
-      standing = ledger.lookup(signature)
-      expect(standing[a.id]).to have_attributes(successes: 0, failures: 1, evaluated: 1)
-      expect(standing[b.id]).to have_attributes(successes: 1, evaluated: 1)
-      expect(standing.promoted_id).to eq(b.id)
-    end
-
-    it "needs every repetition to pass and keeps the plain outcome for tasks without trials" do
-      state = replay([[a, :success], [b, :success]])
-      a_task, = state.compositions.keys
-
-      ledger.fold(state, evaluation: report(a_task => [true, false]))
-
-      expect(ledger.lookup(signature)[a.id]).to have_attributes(successes: 0, failures: 1)
-      expect(ledger.lookup(signature)[b.id]).to have_attributes(successes: 1, evaluated: 0)
-    end
-
-    it "names tasks by case name when metadata has no task_id" do
-      state = replay([[a, :success]])
-      task_id = state.compositions.keys.first
-      trial = instance_double(RubyLLM::Evaluation::Trial,
-        test_case: RubyLLM::Evaluation::Case.new(name: task_id, inputs: {}), passed?: false)
-
-      ledger.fold(state, evaluation: instance_double(RubyLLM::Evaluation::Report, trials: [trial]))
-
-      expect(ledger.lookup(signature)[a.id].failures).to eq(1)
+      ledger.reset!
+      expect(ledger.legacy).to be_nil
     end
   end
 
   describe "the file" do
-    it "is plain JSON written by rename, with no temp file left behind" do
+    it "is plain JSON of trial records, written by rename, with no temp file left behind" do
       ledger.fold(replay([[a, :success]]))
 
       data = JSON.parse(File.read(ledger_path))
-      expect(data).to include("format" => 1)
-      expect(data.dig("signatures", signature, "compositions", a.id, "successes")).to eq(1)
+      expect(data).to include("format" => 2)
+      expect(data["trials"].values.first).to include("composition_id" => a.id, "signature" => signature, "passed" => nil)
+      expect(data["compositions"][a.id]).to eq(JSON.parse(JSON.generate(a.to_h)))
       expect(Dir.children(dir).grep(/\.tmp\z/)).to be_empty
     end
 
@@ -204,7 +223,7 @@ RSpec.describe Agentic::CompositionLedger do
     end
 
     it "loses no runs when processes fold at the same time" do
-      states = Array.new(4) { replay([[a, :success]]) }
+      states = Array.new(4) { replay([[a, :failure]]) }
       pids = states.map do |state|
         fork do
           described_class.new(path: ledger_path).fold(state)
@@ -240,7 +259,7 @@ RSpec.describe Agentic::CompositionLedger do
       ledger.reset!
 
       expect(ledger.signatures).to be_empty
-      expect(ledger.to_h["folded_plans"]).to be_empty
+      expect(ledger.trials).to be_empty
     end
   end
 

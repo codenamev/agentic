@@ -2,8 +2,11 @@
 
 require "spec_helper"
 require "tmpdir"
+require_relative "../support/ledger_helpers"
 
 RSpec.describe Agentic::EvidenceCompositionStrategy do
+  include LedgerHelpers
+
   let(:dir) { Dir.mktmpdir("agentic_strategy") }
   let(:ledger) { Agentic::CompositionLedger.new(path: File.join(dir, "ledger.json")) }
   let(:registry) { Agentic::AgentCapabilityRegistry.instance }
@@ -19,22 +22,25 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
     registry.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
   end
 
-  # Folds one plan in which each [composition, outcome] ran once
+  # Folds one plan in which each [composition, outcome] ran once; a judge
+  # passed each success
   def evidence(*runs, into: ledger)
     path = File.join(dir, "run-#{SecureRandom.hex(3)}.jsonl")
     journal = Agentic::ExecutionJournal.new(path: path)
+    passed = {}
     runs.each do |composition, outcome|
       task_id = SecureRandom.uuid
       journal.record(:agent_built, task_id: task_id, description: "d", signature: signature,
         composition_id: composition.id, composition: composition.to_h, chosen_by: "default", reason: "r")
       if outcome == :success
         journal.record(:task_succeeded, task_id: task_id, description: "d", output: "ok")
+        passed[task_id] = true
       else
         journal.record(:task_failed, task_id: task_id, description: "d", error: "boom")
       end
     end
     journal.record(:plan_completed, plan_id: SecureRandom.uuid, status: "completed")
-    into.fold(Agentic::ExecutionJournal.replay(path: path))
+    into.fold(Agentic::ExecutionJournal.replay(path: path), evaluation: evaluation(passed))
   end
 
   before do
@@ -101,8 +107,9 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
       expect(strategy.evidence?(requirements, registry)).to be true
     end
 
-    it "picks the promoted composition" do
+    it "picks the composition a verdict promoted" do
       evidence([a, :failure], [b, :success])
+      promote!(ledger, signature: signature, candidate: b, current: a)
 
       expect(strategy.choose(requirements, registry)).to have_attributes(composition: b, chosen_by: "evidence",
         reason: "#{b.id} promoted: won 1/1")
@@ -117,11 +124,15 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
       expect(choice.reason).to eq("#{b.id} scores 0.50 (1/2); picking #{a.id} (1/2, scores 0.50)")
     end
 
+    it "never takes a tally for a promotion" do
+      evidence([a, :failure], [b, :success], [b, :success])
+
+      expect(ledger.lookup(signature).promoted_id).to be_nil
+      expect(strategy.choose(requirements, registry).reason).not_to include("promoted")
+    end
+
     it "prefers a better record over an untried candidate" do
-      unpromoted = Agentic::CompositionLedger.new(path: File.join(dir, "strict.json"), min_runs: 10)
-      strategy = described_class.new(ledger: unpromoted, role: "Writer", model: "model-a", provider: :openai,
-        candidate_models: candidate_models)
-      evidence([b, :success], [b, :success], into: unpromoted)
+      evidence([b, :success], [b, :success])
 
       choice = strategy.choose(requirements, registry)
 
@@ -169,7 +180,8 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
     choice = strategy.store_choice(agent, requirements)
 
     expect(choice).to have_attributes(chosen_by: "store", signature: signature)
-    expect(choice.composition).to eq(Agentic::Composition.new(capabilities: [{name: "summarize", version: "1.0.0"}], model: "model-a", provider: "openai"))
+    expect(choice.composition).to eq(strategy.composition(registry, [{name: "summarize", version: "1.0.0"}]))
+    expect(choice.composition.capabilities.first).to include(sha256: registry.content_hash("summarize", "1.0.0"))
     expect(choice.reason).to include("stored agent \"Writer\" matched")
   end
 end

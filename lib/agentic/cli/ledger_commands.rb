@@ -5,8 +5,9 @@ require "thor"
 module Agentic
   class CLI < Thor
     # `agentic ledger`: read the composition ledger, fold journals into it
-    # by hand, and erase evidence (ADR-025 point 6). The ledger is plain
-    # JSON; these commands are a readable view of it, not a gate.
+    # by hand, and erase evidence (ADR-025 point 6, ADR-027). The ledger is
+    # plain JSON: trial records and verdicts, with totals computed on read.
+    # These commands are a readable view of it, not a gate.
     class LedgerCommands < Thor
       def self.exit_on_failure?
         true
@@ -15,12 +16,16 @@ module Agentic
       class_option :path, type: :string,
         desc: "Ledger file (defaults to ledger.json beside the agent store)"
 
-      desc "show", "Show scores and promotions per signature"
+      desc "show", "Show totals (computed from trials), verdicts and promotions per signature"
       option :signature, type: :string, aliases: "-s", desc: "Show only this signature"
       # Prints every signature (or one) with its compositions, best first
       # @return [void]
       def show
         signatures = options[:signature] ? [options[:signature]] : ledger.signatures
+        if ledger.legacy
+          say "#{ledger.path} holds a pre-0.6 ledger: kept as legacy, unjudged evidence and not counted. " \
+            "'agentic ledger reset' clears it."
+        end
         if signatures.empty?
           say "The ledger at #{ledger.path} is empty. Journaled runs (--journal) are folded into it."
           return
@@ -34,10 +39,11 @@ module Agentic
           standing.entries.values.sort_by { |e| [-e.score, -e.runs, e.composition_id] }.each do |entry|
             say format_entry(entry, standing)
           end
+          standing.verdicts.each { |verdict| say format_verdict(verdict) }
         end
       end
 
-      desc "fold JOURNAL...", "Fold journals into the ledger (plans already folded count once)"
+      desc "fold JOURNAL...", "Record journals' attempts as trials (an attempt already recorded counts once)"
       # @param journals [Array<String>] journal paths
       # @return [void]
       def fold(*journals)
@@ -46,8 +52,8 @@ module Agentic
         journals.each do |journal|
           raise Thor::Error, "No journal at #{journal}" unless File.exist?(journal)
 
-          plans = ledger.fold(ExecutionJournal.replay(path: journal))
-          say(plans.empty? ? "#{journal}: nothing new to fold" : "#{journal}: folded #{plans.size} plan(s)")
+          trials = ledger.fold(ExecutionJournal.replay(path: journal))
+          say(trials.empty? ? "#{journal}: nothing new to fold" : "#{journal}: recorded #{trials.size} trial(s)")
         end
       end
 
@@ -60,11 +66,11 @@ module Agentic
         say "Forgot #{signature}"
       end
 
-      desc "reset", "Erase the whole ledger"
+      desc "reset", "Erase the whole ledger, legacy evidence included"
       option :yes, type: :boolean, aliases: "-y", desc: "Do not ask for confirmation"
       # @return [void]
       def reset
-        unless options[:yes] || yes?("Erase every score and promotion in #{ledger.path}? (y/n)")
+        unless options[:yes] || yes?("Erase every trial and verdict in #{ledger.path}? (y/n)")
           say "Left the ledger as it was"
           return
         end
@@ -82,11 +88,20 @@ module Agentic
       def format_entry(entry, standing)
         marker = (entry.composition_id == standing.promoted_id) ? UI.colorize(" promoted #{standing.promoted_at}", :green) : ""
         usage = []
+        usage << "#{entry.unjudged} unjudged" if entry.unjudged.positive?
+        usage << "#{entry.truncated} truncated" if entry.truncated.positive?
         usage << "#{entry.declines} declined" if entry.declines.positive?
         usage << "#{entry.tokens} tokens" if entry.tokens
         usage << format("$%.4f", entry.cost) if entry.cost
         usage = usage.empty? ? "" : " (#{usage.join(", ")})"
         "  #{entry.composition_id}  #{format("%.2f", entry.score)}  won #{entry.record}#{usage}  #{entry.composition}#{marker}"
+      end
+
+      def format_verdict(verdict)
+        status = verdict.status
+        detail = verdict.valid ? "" : " (invalid: #{verdict.invalid_reasons.join("; ")})"
+        "  verdict #{verdict.id}: #{status} #{verdict.candidate} over #{verdict.current}, " \
+          "#{verdict.trials.size} trials, decided #{verdict.decided_at}#{detail}"
       end
     end
   end
