@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "zeitwerk"
 
 # Zeitwerk is the single code loader for this gem: every constant under
@@ -55,6 +56,16 @@ module Agentic
     #   (comma-separated model names) sets it (ADR-025 point 5)
     attr_reader :candidate_models
 
+    # @return [Array<Hash{String=>Object}>] the judges whose verdicts count
+    #   (ADR-027's first outside item). Each entry lists identity fields, as
+    #   the trial runner prints and records a judge's identity ("version",
+    #   "scorers", "assertions_sha256", ...); a verdict's judge matches an
+    #   entry when it has every field the entry lists, with the same value.
+    #   A verdict by any other judge is recorded but never counted: it
+    #   neither recommends nor revokes. Empty by default, so nothing counts
+    #   until a person lists a judge
+    attr_reader :judges
+
     # Turns model names and {model:, provider:} hashes (String or Symbol
     # keys) into {model:, provider:} hashes, dropping blanks
     # @param models [Array<String, Hash>, String, nil]
@@ -81,7 +92,27 @@ module Agentic
       @tool_rounds = tool_limit_from_env("AGENTIC_TOOL_ROUNDS", RubyLlmChat::DEFAULT_TOOL_ROUNDS)
       @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmChat::DEFAULT_TOOL_CALLS)
       self.candidate_models = ENV["AGENTIC_CANDIDATE_MODELS"].to_s.split(",")
+      self.judges = []
       @ruby_llm_settings = []
+    end
+
+    # @param entries [Array<Hash>] judge identities (or parts of them) whose
+    #   verdicts count; see {#judges}
+    # @return [void]
+    # @raise [ArgumentError] for an entry that isn't a non-empty Hash
+    def judges=(entries)
+      @judges = Array(entries).map do |entry|
+        raise ArgumentError, "a judge entry is a non-empty Hash of identity fields, got #{entry.inspect}" unless entry.is_a?(Hash) && !entry.empty?
+
+        JSON.parse(JSON.generate(entry)).freeze
+      end.freeze
+    end
+
+    # @param identity [Hash, nil] a verdict's judge
+    # @return [Boolean] whether it matches an entry in {#judges}
+    def judge_listed?(identity)
+      identity = identity.to_h
+      judges.any? { |entry| entry.all? { |key, value| identity.key?(key) && identity[key] == value } }
     end
 
     # @param models [Array<String, Hash>] model names, or {model:, provider:} hashes

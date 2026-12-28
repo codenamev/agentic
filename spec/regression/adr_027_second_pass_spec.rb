@@ -110,4 +110,87 @@ RSpec.describe "ADR-027 second pass" do
       $stdout = STDOUT
     end
   end
+
+  # Ledger-level setup for X1, X2 and X6, as the reviewers' scripts build it
+  let(:sig) { "writer:text_generation" }
+  let(:cur) { Agentic::Composition.new(model: "current") }
+  let(:cand) { Agentic::Composition.new(model: "cand") }
+  let(:judge) { {"name" => "real judge", "version" => "1"} }
+  let(:old_plan) do
+    Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {"runs" => 40},
+      stopping_rule: "fixed", created_at: "2000-01-01T00:00:00.000Z")
+  end
+
+  def runtime_journal(name, composition, event: :task_succeeded, outcome: {})
+    path = File.join(dir, name)
+    j = Agentic::ExecutionJournal.new(path: path)
+    j.record(:agent_built, task_id: "t1", description: "d", composition_id: composition.id, signature: sig,
+      composition: composition.to_h, chosen_by: "default", reason: "r")
+    j.record(event, task_id: "t1", description: "d", **outcome)
+    j.record(:plan_completed, plan_id: "p-#{name}", status: "completed")
+    Agentic::ExecutionJournal.replay(path: path)
+  end
+
+  def hand_verdict(candidate:, trials:, outcome: "promote", current: nil, judge: self.judge, plan: old_plan, **options)
+    Agentic::Verdict.new(plan: plan.reference, outcome: outcome, trials: trials, signature: sig, candidate: candidate.id,
+      current: current&.id, validity: {"expires_at" => (Time.now.utc + 86_400).iso8601}, judge: judge,
+      model: {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider}}, **options)
+  end
+
+  # The recommending verdict, under either version's name for it
+  def recommended(standing)
+    standing.respond_to?(:recommendation) ? standing.recommendation : standing.promotion
+  end
+
+  # X1: verdicts are asserted, not derived, and anyone can be the judge (integrity r_outcome.rb, r_judge.rb)
+  describe "X1: a verdict is derived from its trials, and only a listed judge counts" do
+    it "refuses a promote resting on one failed candidate trial (r_outcome.rb)" do
+      ledger.record_plan(old_plan)
+      ledger.fold(runtime_journal("c1.jsonl", cur), evaluation: evaluation("t1" => true))
+      ledger.fold(runtime_journal("b1.jsonl", cand), evaluation: evaluation("t1" => false))
+      failed = ledger.trials.find { |t| t["composition_id"] == cand.id }
+      recorded = ledger.record_verdict(hand_verdict(candidate: cand, current: cur, trials: [failed["id"]]))
+
+      expect(recorded.valid).to be(false)
+    end
+
+    it "refuses a promote whose outcome its own trials contradict, or that falls short of the planned sample" do
+      allow_judge(judge)
+      plan, ids = trial_run!(ledger, dir: dir, signature: sig, results: {cur => [true] * 8, cand => [false] * 8})
+      contradicted = ledger.record_verdict(hand_verdict(candidate: cand, current: cur, trials: ids, plan: plan))
+      plan2, ids2 = trial_run!(ledger, dir: dir, signature: sig, results: {cur => [false] * 8, cand => [true] * 8})
+      short = ledger.record_verdict(hand_verdict(candidate: cand, current: cur, trials: ids2.first(4) + ids2.last(4), plan: plan2))
+
+      expect([contradicted.valid, short.valid]).to eq([false, false])
+    end
+
+    it "doesn't let an unlisted judge revoke or replace the listed judge's recommendation (r_judge.rb)" do
+      allow_judge(judge)
+      plan, ids = trial_run!(ledger, dir: dir, signature: sig, results: {cur => [false] * 8, cand => [true] * 8})
+      real = ledger.record_verdict(hand_verdict(candidate: cand, current: cur, trials: ids, plan: plan))
+      expect(real.valid).to be(true)
+
+      ledger.record_verdict(hand_verdict(candidate: cur, current: cand, trials: ids, plan: plan, outcome: "inconclusive",
+        judge: {"name" => "anyone"}, valid: false, invalid_reasons: ["anything"]))
+      ledger.record_verdict(hand_verdict(candidate: cand, current: cur, trials: ids, plan: plan, outcome: "inconclusive",
+        judge: {"name" => "anyone"}, valid: false, invalid_reasons: ["anything"]))
+      ledger.record_verdict(hand_verdict(candidate: cur, current: cand, trials: ids, plan: plan, outcome: "reject", judge: {"name" => "anyone"}))
+
+      expect(recommended(ledger.lookup(sig))&.id).to eq(real.id)
+    end
+  end
+
+  # X2: a caller-chosen verdict id overwrites a stored verdict (integrity r_vid.rb)
+  describe "X2: the ledger assigns verdict ids" do
+    it "never lets a second verdict overwrite the first under its id" do
+      ledger.record_plan(old_plan)
+      ledger.fold(runtime_journal("a.jsonl", cur), evaluation: evaluation("t1" => true))
+      real = ledger.record_verdict(hand_verdict(candidate: cur, trials: ledger.trials.map { |t| t["id"] }))
+      ledger.record_verdict(Agentic::Verdict.new(id: real.id, plan: {}, outcome: "reject", trials: [], signature: sig, candidate: cur.id,
+        validity: {"expires_at" => (Time.now.utc + 86_400).iso8601}))
+
+      expect(ledger.to_h["verdicts"].size).to eq(2)
+      expect(ledger.to_h["verdicts"].fetch(real.id)["outcome"]).to eq(real.outcome)
+    end
+  end
 end

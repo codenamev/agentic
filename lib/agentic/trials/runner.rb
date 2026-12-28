@@ -174,6 +174,8 @@ module Agentic
         dir = @out || File.join("trials", "#{@suite.name}-#{stamp}")
         FileUtils.mkdir_p(File.join(dir, "trials"))
         judge = @judge || Judge.new(@suite, started_commit: git_head)
+        say "Judge: #{JSON.generate(judge.identity)}"
+        say "Its verdicts count only once it is listed: Agentic.configure { |c| c.judges = [{...}] }" unless @configuration.judge_listed?(judge.identity)
         plan = analysis_plan(conditions).write(File.join(dir, "plan.json"))
         # The ledger stores the plan before any trial runs (ADR-027 point 8)
         fold_ledger.record_plan(plan) if @fold
@@ -196,8 +198,9 @@ module Agentic
         summary = summarize(records, conditions, schedule.size, spent)
         write_json(File.join(dir, "summary.json"), summary)
         verdict = verdict_record(summary, records, conditions, plan, judge, status)
-        write_json(File.join(dir, "verdict.json"), verdict.to_h) if verdict
         verdict = fold!(dir, records, verdict) if @fold
+        # The verdict as the ledger recorded it, when folded: its id, date and validity
+        write_json(File.join(dir, "verdict.json"), verdict.to_h) if verdict
         print_summary(summary, dir)
         Result.new(status: status, dir: dir, power: power, requests: requests, records: records, summary: summary,
           verdict: verdict, run_id: @run_id)
@@ -208,10 +211,14 @@ module Agentic
         decision = @matrix.decision
         comparison = conditions.first(@matrix.verdict? ? 2 : conditions.size).map { |c| {"id" => c.id, "label" => c.label} }
         comparison = @matrix.verdict? ? {"current" => comparison[0], "candidate" => comparison[1]} : {"conditions" => comparison}
+        sample = {"tasks" => power_tasks, "repetitions" => @repetitions,
+                  "runs" => Design.conditions(@matrix).size * @suite.tasks.size * @repetitions, "seed" => @seed}
+        # The trials a verdict rests on: both versions on every deciding task
+        sample["verdict_trials"] = 2 * power_tasks * @repetitions if @matrix.verdict?
         AnalysisPlan.new(comparison: comparison, min_gain: decision["min_gain"],
-          decision_rule: decision.merge("test" => "per-task difference, sign-flip permutation (exact McNemar at one run per task)"),
-          sample_size: {"tasks" => power_tasks, "repetitions" => @repetitions,
-                        "runs" => Design.conditions(@matrix).size * @suite.tasks.size * @repetitions},
+          decision_rule: decision.merge("test" => "per-task difference, sign-flip permutation (exact McNemar at one run per task)",
+            "max_errors" => @matrix.max_errors, "max_truncation" => @matrix.max_truncation),
+          sample_size: sample,
           stopping_rule: "fixed sample: no early stopping; a run stopped by the budget leaves the verdict incomplete")
       end
 

@@ -832,6 +832,22 @@ validity limit with an expiry, and a `valid` flag.
   What the test alone said is kept as `statistics["test_outcome"]`.
 * **Expired means unknown**, not failed. Every verdict needs
   `validity["expires_at"]`; it holds until then. There is no use count.
+* **Only a listed judge counts.** The judge is an outside item: list the
+  judges whose verdicts count in configuration,
+  `Agentic.configure { |c| c.judges = [{"version" => "j1", "scorers" => {...}}] }`.
+  An entry lists identity fields; a verdict's judge matches it when it has
+  each of them with the same value. `agentic trial` prints its judge's
+  identity, and says when it isn't listed. A verdict by any other judge is
+  recorded but never counted: it neither recommends nor revokes. Nothing
+  is listed by default.
+* **A verdict is derived, not asserted.** `record_verdict` recomputes the
+  outcome from the trials it cites under its plan's decision rule (with
+  the plan's seed) and records the verdict invalid when the two differ,
+  when the trials fall short of the plan's sample (`verdict_trials`, less
+  the share of errors the plan allows), when it names no current
+  composition, or when its trials don't say which of the plan's tasks they
+  ran (only a trial run's do). The ledger assigns every verdict's id and
+  date, so no verdict overwrites another.
 * **A verdict only recommends; a person approves.** Until E8 and E7
   pass (ADR-027 Phase 2), no verdict changes the running composition by
   itself. A valid, unexpired promote is a *recommendation*: `ledger show`
@@ -867,7 +883,8 @@ validity limit with an expiry, and a `valid` flag.
   composition, is from the verdict's slot and was judged, and at least one
   ran the candidate, and it names its judge and the candidate's model
   identity. Its plan must be one the ledger stored
-  (`ledger.record_plan(plan)`) before the first of those trials, with the
+  (`ledger.record_plan(plan)`) before the first of those trials, by the
+  ledger's own clock (when it received the plan and each trial), with the
   same hash and date.
 
 A plan (`Agentic::AnalysisPlan`) is written and hashed before any evidence:

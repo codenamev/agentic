@@ -15,7 +15,7 @@ module Agentic
   # The pick:
   # * no candidate has evidence for the signature: the default ("default")
   # * a promoted candidate: a person approved the verdict that is its
-  #   latest valid, unexpired promote by the current judge
+  #   latest valid, unexpired promote by a listed judge
   #   (CompositionLedger::Standing#promotion), decided on the model and host
   #   it runs on now: it ("evidence"). A verdict nobody approved only
   #   recommends (ADR-027 Phase 2): it is named in the reason and changes
@@ -49,16 +49,12 @@ module Agentic
     # @param settings [Hash] the run's settings ({Composition.settings_of})
     # @param configuration [LegacyConfiguration] where each provider's host
     #   is read from ({Composition.host_for})
-    # @param judge [Hash, nil] the judge whose verdicts count (its identity,
-    #   as a verdict records it); nil means the judge of the slot's latest
-    #   valid verdict (see CompositionLedger::Standing#promotion)
     def initialize(ledger:, role:, model: nil, provider: nil, candidate_models: [],
       default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW, instructions: nil, settings: {},
-      configuration: Agentic.configuration, judge: nil)
+      configuration: Agentic.configuration)
       @instructions = instructions
       @settings = settings
       @configuration = configuration
-      @judge = judge
       @hosts = {}
       @ledger = ledger
       @role = role
@@ -130,7 +126,7 @@ module Agentic
         return choice(candidates.first, signature, "default", "no evidence for #{signature}; default selection")
       end
 
-      verdict = standing.promotion(judge: @judge)
+      verdict = standing.promotion
       promoted = verdict && candidates.find { |candidate| candidate.id == verdict.candidate }
       return choice(promoted, signature, "evidence", promoted_reason(promoted, standing, verdict)) if promoted && proved_on?(verdict, promoted)
 
@@ -203,7 +199,7 @@ module Agentic
     # Says when a verdict recommends a composition no one approved: it
     # changes nothing until a person does (ADR-027 Phase 2)
     def unapproved_note(standing)
-      verdict = standing.recommendation(judge: @judge)
+      verdict = standing.recommendation
       return nil if verdict.nil? || standing.approval_of(verdict)
 
       "#{verdict.candidate} recommended by verdict #{verdict.id}, not approved (agentic ledger approve)"

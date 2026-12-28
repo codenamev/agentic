@@ -93,6 +93,9 @@ RSpec.configure do |config|
   # public reset, as a downstream suite would
   config.before(:each) { Agentic.reset_assembly! }
 
+  # No judge counts unless a spec lists one (LegacyConfiguration#judges)
+  config.before(:each) { Agentic.configuration.judges = [] }
+
   # VCR configuration
   config.around(:each, :vcr) do |example|
     name = example.metadata[:cassette_name] || example.full_description.downcase.gsub(/\W+/, "_")

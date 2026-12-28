@@ -142,8 +142,9 @@ RSpec.describe Agentic::CompositionLedger do
 
     # A trial run's layout: <run>/manifest.json, <run>/plan.json and
     # <run>/trials/<trial id>.jsonl
-    def trial_journal(run_dir, manifest_plan: nil, chosen_by: "trial")
+    def trial_journal(run_dir, manifest_plan: nil, chosen_by: "trial", in_ledger: true)
       plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
+      ledger.record_plan(plan) if in_ledger
       FileUtils.mkdir_p(File.join(run_dir, "trials"))
       plan.write(File.join(run_dir, "plan.json"))
       File.write(File.join(run_dir, "manifest.json"), JSON.generate("run_id" => "run", "plan" => manifest_plan || plan.reference))
@@ -162,11 +163,24 @@ RSpec.describe Agentic::CompositionLedger do
       expect(ledger.trials.first).to include("passed" => false, "failed" => true, "verdict_source" => "trial judge")
     end
 
-    it "ignores trial_record lines outside a trial run, or whose run's plan doesn't match its manifest" do
+    it "ignores trial_record lines outside a trial run, whose run's plan doesn't match its manifest, or that the ledger never held" do
       ledger.fold(trial_journal(File.join(dir, "forged"), manifest_plan: {"sha256" => "0" * 64}))
       ledger.fold(trial_journal(File.join(dir, "runtime"), chosen_by: "default"))
+      sleep 0.002 # another plan (created_at differs)
+      ledger.fold(trial_journal(File.join(dir, "unrecorded"), in_ledger: false))
 
-      expect(ledger.trials.map { |t| t["passed"] }).to eq([nil, nil])
+      expect(ledger.trials.map { |t| t["passed"] }).to eq([nil, nil, nil])
+    end
+
+    it "never lets an evaluation, or another journal under the same id, change what the trial judge said" do
+      judged = trial_journal(File.join(dir, "trial"))
+      ledger.fold(judged)
+      copy = File.join(dir, "copy.jsonl")
+      FileUtils.cp(judged.path, copy)
+      ledger.fold(Agentic::ExecutionJournal.replay(path: copy), evaluation: evaluation("run-t00001" => true))
+
+      expect(ledger.trials.first).to include("passed" => false, "verdict_source" => "trial judge")
+      expect(ledger.conflicts).to contain_exactly(include("id" => ledger.trials.first["id"], "fields" => %w[failed passed verdict_source]))
     end
 
     it "lets a later fold change only a trial's verdict, keeping anything else as a conflict" do
@@ -216,10 +230,15 @@ RSpec.describe Agentic::CompositionLedger do
       expect(ledger.lookup(signature)).to have_attributes(promoted_id: nil, promoted: nil)
     end
 
-    it "promotes a verdict's candidate, and keeps the verdict apart from the totals" do
-      plan!(ledger)
-      ledger.fold(replay([[a, :failure], [b, :failure]]))
-      verdict = promote!(ledger, signature: signature, candidate: b, current: a)
+    # A trial run in which b passes all 8 tasks and a none: its verdict
+    # is derivable, and says promote
+    def evidence!(results = {a => [false] * 8, b => [true] * 8})
+      trial_run!(ledger, dir: dir, signature: signature, results: results).first
+    end
+
+    it "recommends a verdict's candidate, promotes it once a person approves, and keeps the verdict apart from the totals" do
+      plan = evidence!
+      verdict = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan)
 
       standing = ledger.lookup(signature)
       expect(verdict).to have_attributes(valid: true, outcome: "promote")
@@ -230,23 +249,34 @@ RSpec.describe Agentic::CompositionLedger do
       standing = ledger.lookup(signature)
       expect(standing).to have_attributes(promoted_id: b.id, promoted_at: verdict.decided_at)
       expect(standing.verdicts.map(&:id)).to eq([verdict.id])
-      expect(standing[b.id].record).to eq("0/1")
+      expect(standing[b.id].record).to eq("8/8")
+    end
+
+    it "counts a verdict only when its judge is listed in the configuration" do
+      plan = evidence!
+      verdict = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan)
+      Agentic.configuration.judges = [{"name" => "another judge"}]
+
+      expect(verdict.valid).to be(true)
+      expect(ledger.lookup(signature).recommendation).to be_nil
+      expect { approve!(ledger, signature: signature, candidate: b) }.to raise_error(ArgumentError, /no valid, unexpired promote/)
     end
 
     it "takes an expired verdict as unknown, and promotes nothing on it" do
-      plan!(ledger)
-      ledger.fold(replay([[b, :failure]]))
-      verdict = promote!(ledger, signature: signature, candidate: b, validity: {"expires_at" => "2001-01-01T00:00:00Z"})
+      plan = evidence!
+      verdict = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, validity: {"expires_at" => "2001-01-01T00:00:00Z"})
 
       expect(verdict.status).to eq("unknown")
-      expect(ledger.lookup(signature).promoted_id).to be_nil
+      expect(ledger.lookup(signature).recommendation).to be_nil
     end
 
-    it "sets decided_at itself, and needs an expiry, a candidate and a signature" do
-      plan!(ledger)
-      ledger.fold(replay([[b, :failure]]))
-      verdict = promote!(ledger, signature: signature, candidate: b, decided_at: "9999-01-01T00:00:00.000Z")
+    it "sets the id and decided_at itself, and needs an expiry, a candidate and a signature" do
+      plan = evidence!
+      first = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan)
+      verdict = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, id: first.id, decided_at: "9999-01-01T00:00:00.000Z")
 
+      expect(verdict.id).not_to eq(first.id)
+      expect(ledger.lookup(signature).verdicts.size).to eq(2)
       expect(Time.iso8601(verdict.decided_at)).to be_within(60).of(Time.now)
       expect { promote!(ledger, signature: signature, candidate: b, validity: {}) }.to raise_error(ArgumentError, /expires_at/)
       expect { promote!(ledger, signature: signature, candidate: b, validity: validity.merge("uses" => 3)) }.to raise_error(ArgumentError, /uses/)
@@ -254,50 +284,68 @@ RSpec.describe Agentic::CompositionLedger do
     end
 
     it "invalidates a verdict whose plan the ledger doesn't hold, or holds only after its first trial" do
-      ledger.fold(replay([[b, :failure]]))
-      trials = ledger.trials.map { |t| t["id"] }
+      evidence!
       unrecorded = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.2, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
-
-      missing = ledger.record_verdict(Agentic::Verdict.new(plan: unrecorded.reference, outcome: "promote", trials: trials,
-        signature: signature, candidate: b.id, validity: validity, judge: LedgerHelpers::JUDGE, model: model_identity(b)))
-      sleep 0.005 # times are kept to the millisecond
-      postdated = promote!(ledger, signature: signature, candidate: b)
+      missing = promote!(ledger, signature: signature, candidate: b, current: a, plan: unrecorded)
+      late = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.3, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
+      ledger.record_plan(late)
+      postdated = promote!(ledger, signature: signature, candidate: b, current: a, plan: late)
 
       expect(missing.invalid_reasons).to eq(["its plan is not in the ledger"])
       expect(postdated).to have_attributes(valid: false, outcome: "inconclusive", invalid_reasons: ["its plan was written after its first trial"])
       expect(postdated.statistics).to include("test_outcome" => "promote")
-      expect(ledger.lookup(signature).promoted_id).to be_nil
     end
 
     it "invalidates a verdict on missing, foreign, other-slot or unjudged trials, or none" do
-      plan!(ledger)
-      ledger.fold(replay([[b, :failure], [a, :success]]))
-      ids = ledger.trials.to_h { |t| [t["composition_id"], t["id"]] }
+      plan = evidence!
+      ledger.fold(replay([[b, :success]]))
+      runtime = ledger.trials.find { |t| t["case"].nil? }["id"]
+      trial = ledger.trials.find { |t| t["composition_id"] == b.id && t["case"] }["id"]
 
-      none = promote!(ledger, signature: signature, candidate: b, trials: [])
-      missing = promote!(ledger, signature: signature, candidate: b, trials: [ids[b.id], "nope"])
-      foreign = promote!(ledger, signature: signature, candidate: b, trials: [ids[b.id], ids[a.id]])
-      other_slot = promote!(ledger, signature: "other:slot", candidate: b, trials: [ids[b.id]])
+      none = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, trials: [])
+      missing = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, trials: [trial, "nope"])
+      unjudged = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, trials: [trial, runtime])
+      other_slot = promote!(ledger, signature: "other:slot", candidate: b, current: a, plan: plan, trials: [trial])
 
       expect(none.invalid_reasons).to include("it cites no trials", "none of its trials ran the candidate")
-      expect(missing.invalid_reasons).to eq(["1 of its trials are not in the ledger"])
-      expect(foreign.invalid_reasons).to eq(["1 of its trials ran another composition", "1 of its trials were not judged"])
-      expect(other_slot.invalid_reasons).to eq(["1 of its trials are from another slot"])
-      expect(ledger.lookup(signature).promoted_id).to be_nil
+      expect(missing.invalid_reasons).to include("1 of its trials are not in the ledger")
+      expect(unjudged.invalid_reasons).to include("1 of its trials were not judged")
+      expect(other_slot.invalid_reasons).to include("1 of its trials are from another slot")
+      expect(ledger.lookup(signature).recommendation).to be_nil
     end
 
-    it "lets the latest valid verdict per candidate decide: a later reject revokes a promote" do
-      plan!(ledger)
-      ledger.fold(replay([[b, :failure]]))
-      promote!(ledger, signature: signature, candidate: b)
+    it "derives the outcome from the cited trials under the plan's rule, and needs the planned sample" do
+      plan = evidence!
+      trials = ledger.trials(signature: signature)
+      wrong = promote!(ledger, signature: signature, candidate: a, current: b, plan: plan)
+      short = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, trials: trials.first(9).map { |t| t["id"] })
+      no_current = promote!(ledger, signature: signature, candidate: b, plan: plan)
+
+      expect(wrong.invalid_reasons).to include("its outcome (promote) isn't what its plan's rule gives on its trials (reject)")
+      expect(short.invalid_reasons).to include("it cites 9 trials; its plan needs at least 16")
+      expect(no_current.invalid_reasons).to include("it names no current composition")
+    end
+
+    it "lets the latest valid verdict per candidate decide: a later reject revokes an approved promote" do
+      plan = evidence!
+      promote!(ledger, signature: signature, candidate: b, current: a, plan: plan)
       approve!(ledger, signature: signature, candidate: b)
       expect(ledger.lookup(signature).promoted_id).to eq(b.id)
 
-      promote!(ledger, signature: signature, candidate: b, trials: [])  # invalid: decides nothing
+      promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, trials: []) # invalid: decides nothing
       expect(ledger.lookup(signature).promoted_id).to eq(b.id)
 
-      promote!(ledger, signature: signature, candidate: b, outcome: "inconclusive")
-      expect(ledger.lookup(signature).promoted_id).to be_nil
+      ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: "promote", signature: signature, candidate: b.id,
+        current: a.id, trials: ledger.trials(signature: signature).map { |t| t["id"] }, validity: validity,
+        judge: LedgerHelpers::JUDGE, model: model_identity(b), valid: false, invalid_reasons: ["at a ceiling"]))
+      expect(ledger.lookup(signature).promoted_id).to eq(b.id) # an invalid verdict decides nothing either
+
+      Agentic.configuration.judges = [LedgerHelpers::JUDGE, {"name" => "second"}]
+      second = {"name" => "second"}
+      ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: "inconclusive", signature: signature, candidate: b.id,
+        current: a.id, trials: ledger.trials(signature: signature).map { |t| t["id"] }, validity: validity,
+        judge: second, model: model_identity(b), valid: false, invalid_reasons: ["budget"]))
+      expect(ledger.lookup(signature).promoted_id).to eq(b.id)
     end
   end
 

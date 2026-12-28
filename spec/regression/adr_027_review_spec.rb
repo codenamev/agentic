@@ -51,7 +51,8 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     ledger.fold(Agentic::ExecutionJournal.replay(path: path), **options)
   end
 
-  def verdict(outcome: "promote", trials: [], candidate: comp_b, current: nil, sig: signature, judge: LedgerHelpers::JUDGE, model: nil, **options)
+  def verdict(outcome: "promote", trials: [], candidate: comp_b, current: nil, sig: signature, judge: LedgerHelpers::JUDGE, model: nil,
+    plan: self.plan, **options)
     model ||= {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider}}
     Agentic::Verdict.new(plan: plan.reference, outcome: outcome, trials: trials, signature: sig,
       candidate: candidate.id, current: current&.id, validity: expiry, judge: judge, model: model, **options)
@@ -593,37 +594,39 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     end
 
     # A strategy for a run whose OpenAI requests go to base
-    def strategy(base: "https://one.example.test/v1")
-      allow(Agentic).to receive(:configuration).and_return(offline_configuration(base: base))
+    def strategy(base: "https://one.example.test/v1", judges: [LedgerHelpers::JUDGE])
+      config = offline_configuration(base: base)
+      config.judges = judges if config.respond_to?(:judges=)
+      allow(Agentic).to receive(:configuration).and_return(config)
       Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai,
         candidate_models: [{model: "model-b", provider: "openai"}])
     end
 
-    def promote(candidate, judge: LedgerHelpers::JUDGE, outcome: "promote")
-      record_plan
-      fold(journal("#{SecureRandom.hex(3)}.jsonl", candidate, event: :task_succeeded, sig: "writer:summarize"), evaluation: evaluation("t1" => true))
-      ids = ledger.trials.select { |t| t["composition_id"] == candidate.id }.map { |t| t["id"] }
-      recorded = ledger.record_verdict(verdict(outcome: outcome, trials: ids, candidate: candidate, sig: "writer:summarize", judge: judge,
-        model: {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host]}}))
-      # Since the second pass a verdict only recommends: a person approves
-      ledger.approve("writer:summarize", candidate.id, by: "spec") if outcome == "promote" && ledger.respond_to?(:approve)
+    # A derivable verdict (a trial run: candidate passes 8 of 8, the default
+    # none), listed judge, approved (recommend-only since the second pass)
+    def promote(candidate, current, judge: LedgerHelpers::JUDGE)
+      allow_judge!
+      plan, ids = trial_run!(ledger, dir: dir, signature: "writer:summarize", results: {current => [false] * 8, candidate => [true] * 8})
+      recorded = ledger.record_verdict(verdict(trials: ids, candidate: candidate, current: current, sig: "writer:summarize", judge: judge,
+        plan: plan, model: {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host]}}))
+      ledger.approve("writer:summarize", candidate.id, by: "spec") if ledger.respond_to?(:approve)
       recorded
     end
 
     it "doesn't keep a promotion when the candidate's requests go to another host" do
-      _default, candidate = strategy.candidates(requirements, registry)
-      promote(candidate)
+      default, candidate = strategy.candidates(requirements, registry)
+      promote(candidate, default)
       expect(strategy.choose(requirements, registry).reason).to include("promoted")
 
       expect(strategy(base: "https://two.example.test/v1").choose(requirements, registry).reason).not_to include("promoted")
     end
 
-    it "doesn't keep a promotion once another judge has decided in the slot" do
+    it "doesn't keep a promotion once its judge is no longer the listed one (second pass: an allowlist)" do
       default, candidate = strategy.candidates(requirements, registry)
-      promote(candidate)
-      promote(default, judge: {"name" => "new judge", "version" => "2"}, outcome: "inconclusive")
+      promote(candidate, default)
+      expect(strategy.choose(requirements, registry).reason).to include("promoted")
 
-      expect(strategy.choose(requirements, registry).reason).not_to include("promoted")
+      expect(strategy(judges: [{"name" => "new judge", "version" => "2"}]).choose(requirements, registry).reason).not_to include("promoted")
     end
   end
 
@@ -666,6 +669,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       task = Agentic::Task.new(description: "Add the numbers", input: {}, capabilities: ["summarize"],
         agent_spec: Agentic::AgentSpecification.new(name: "tester", description: "Adds", instructions: "Answer with a number."))
       sig = ledger.signatures.first
+      configuration.judges = [result.verdict.judge] if configuration.respond_to?(:judges=) # second pass: an allowlist
       ledger.approve(sig, result.verdict.candidate, by: "spec") if ledger.respond_to?(:approve) # recommend-only since the second pass
       choice = provider.get_agent_for_task(task).assembly
 

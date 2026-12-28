@@ -63,7 +63,7 @@ module Agentic
     VERDICT_FIELDS = %w[passed failed verdict_source].freeze
 
     # Trial fields that say where a record came from, not what happened
-    PROVENANCE_FIELDS = %w[journal].freeze
+    PROVENANCE_FIELDS = %w[journal recorded_at].freeze
 
     # One composition's totals within a signature, computed from its trials
     # @!attribute [r] composition_id
@@ -118,10 +118,15 @@ module Agentic
     # @!attribute [r] approvals
     #   @return [Array<Hash>] people's approvals ("id", "composition_id",
     #     "verdict_id", "by", "approved_at"), oldest first
-    Standing = Data.define(:signature, :entries, :verdicts, :approvals) do
-      # The verdict that recommends a composition. Only valid verdicts by the
-      # current judge count: a verdict by another judge has to be proved
-      # again (ADR-027 point 5). Per candidate, only its latest one counts,
+    # @!attribute [r] counted
+    #   @return [Array<String>] ids of the verdicts whose judge is listed in
+    #     the configuration (LegacyConfiguration#judges); only these count
+    Standing = Data.define(:signature, :entries, :verdicts, :approvals, :counted) do
+      # The verdict that recommends a composition. Only valid verdicts by a
+      # listed judge count (an outside item: LegacyConfiguration#judges); a
+      # verdict by any other judge neither recommends nor revokes, and one
+      # whose judge is taken off the list has to be proved again (ADR-027
+      # point 5). Per candidate, only its latest counted verdict decides,
       # so a later reject or inconclusive revokes an earlier promote. Among
       # candidates whose latest verdict is an unexpired promote, the most
       # recently decided wins. A tally never recommends anything.
@@ -130,24 +135,25 @@ module Agentic
       # a person approves any change to the running composition (ADR-027
       # Phase 2). See {#promotion}.
       # @param now [Time]
-      # @param judge [Hash, nil] the current judge's identity; nil means the
-      #   judge of the latest valid verdict for this signature
       # @return [Verdict, nil]
-      def recommendation(now = Time.now, judge: nil)
-        valid = verdicts.select(&:valid)
-        judge ||= valid.last&.judge
-        latest = valid.select { |verdict| verdict.judge == judge }.group_by(&:candidate).map { |_, decided| decided.last }
+      def recommendation(now = Time.now)
+        latest = verdicts.select { |v| v.valid && counted.include?(v.id) }.group_by(&:candidate).map { |_, decided| decided.last }
         latest.select { |verdict| verdict.promotes?(now) }.max_by(&:decided_at)
+      end
+
+      # @param verdict [Verdict]
+      # @return [Boolean] whether its judge is listed
+      def counted?(verdict)
+        counted.include?(verdict.id)
       end
 
       # The recommendation, when a person approved that very verdict
       # ({CompositionLedger#approve}). A later verdict on the candidate
       # replaces the recommendation, so it revokes the approval with it.
       # @param now [Time]
-      # @param judge [Hash, nil] see {#recommendation}
       # @return [Verdict, nil]
-      def promotion(now = Time.now, judge: nil)
-        verdict = recommendation(now, judge: judge)
+      def promotion(now = Time.now)
+        verdict = recommendation(now)
         verdict if verdict && approval_of(verdict)
       end
 
@@ -217,8 +223,12 @@ module Agentic
     attr_reader :path
 
     # @param path [String] the ledger file (created on first write)
-    def initialize(path: self.class.default_path)
+    # @param configuration [LegacyConfiguration, nil] whose judges count
+    #   (LegacyConfiguration#judges); nil reads Agentic.configuration on
+    #   every lookup
+    def initialize(path: self.class.default_path, configuration: nil)
       @path = File.expand_path(path)
+      @configuration = configuration
     end
 
     # Records a replayed journal's attempts as trials: one per attempt that
@@ -254,9 +264,10 @@ module Agentic
     # @return [Array<String>] ids of the trials this call added or re-scored
     # @raise [Errors::LedgerDamagedError] when the file isn't a ledger
     def fold(state, evaluation: nil)
-      judged = {judge: journal_verdicts(state), evaluation: evaluation_verdicts(evaluation)}
+      evaluated = evaluation_verdicts(evaluation)
 
       update do |data|
+        judged = {judge: journal_verdicts(data, state), evaluation: evaluated}
         forgotten = data["forgotten"].to_h { |id| [id, true] }
         (state.attempts || []).filter_map do |attempt|
           next if forgotten[attempt.id]
@@ -305,9 +316,11 @@ module Agentic
       read["plans"][sha256]
     end
 
-    # Records a verdict (ADR-027 points 4 and 8). The ledger sets
-    # decided_at; a caller's is ignored. The verdict is recorded invalid,
-    # so it decides nothing, when:
+    # Records a verdict (ADR-027 points 4 and 8). The ledger assigns its id
+    # and decided_at; a caller's are ignored, so no verdict overwrites
+    # another. A verdict counts only when its judge is listed in the
+    # configuration (LegacyConfiguration#judges; see Standing#recommendation).
+    # It is recorded invalid, so it decides nothing, when:
     # * it cites no trials, or trials the ledger doesn't hold;
     # * a cited trial ran neither its current nor its candidate
     #   composition, or comes from another slot, or wasn't judged;
@@ -315,7 +328,15 @@ module Agentic
     # * it doesn't name its judge, or the model identity the candidate ran
     #   on (model["candidate"]: requested, provider, host, ...);
     # * its plan isn't in the ledger ({#record_plan}), doesn't match its
-    #   hash or date, or was recorded after its first trial.
+    #   hash or date, or the ledger received it after its first trial (by
+    #   the ledger's own clock, each trial's "recorded_at");
+    # * it names no current composition, its trials don't say which of the
+    #   plan's tasks they ran (only a trial run's do), or they fall short of
+    #   the plan's sample (its "verdict_trials", less the share of errors the
+    #   plan allows, "max_errors");
+    # * its outcome isn't the one the plan's decision rule gives on the
+    #   trials it cites: the ledger recomputes it (Trials::Statistics, with
+    #   the plan's seed).
     # @param verdict [Verdict]
     # @return [Verdict] the verdict as recorded
     # @raise [ArgumentError] for a verdict with no candidate, no signature
@@ -324,7 +345,8 @@ module Agentic
     def record_verdict(verdict)
       check_verdict_shape!(verdict)
       update do |data|
-        recorded = Verdict.from_h(verdict.to_h.merge("decided_at" => now)).invalidate(*verdict_problems(data, verdict))
+        assigned = verdict.to_h.merge("id" => "v-#{SecureRandom.uuid}", "decided_at" => now)
+        recorded = Verdict.from_h(assigned).invalidate(*verdict_problems(data, verdict))
         data["verdicts"][recorded.id] = recorded.to_h
         recorded
       end
@@ -433,6 +455,10 @@ module Agentic
        "forgotten" => [], "conflicts" => [], "legacy" => nil}
     end
 
+    def configuration
+      @configuration || Agentic.configuration
+    end
+
     def standing_in(data, signature)
       trials = data["trials"].select { |_, t| t["signature"] == signature }
       verdicts = data["verdicts"].values.select { |v| v["signature"] == signature }
@@ -441,9 +467,10 @@ module Agentic
       entries = trials.group_by { |_, t| t["composition_id"] }.to_h do |id, pairs|
         [id, entry(id, data["compositions"][id], pairs)]
       end
-      Standing.new(signature: signature, entries: entries,
-        verdicts: verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at),
-        approvals: data["approvals"].values.select { |a| a["signature"] == signature }.sort_by { |a| a["approved_at"] })
+      verdicts = verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at)
+      Standing.new(signature: signature, entries: entries, verdicts: verdicts,
+        approvals: data["approvals"].values.select { |a| a["signature"] == signature }.sort_by { |a| a["approved_at"] },
+        counted: verdicts.select { |v| configuration.judge_listed?(v.judge) }.map(&:id))
     end
 
     def now
@@ -479,6 +506,35 @@ module Agentic
       problems.concat(plan_problems(data, verdict, held))
     end
 
+    # The outcome a verdict claims must be the one its plan's rule gives on
+    # the trials it cites, and they must cover the planned sample
+    def derived_problems(stored, verdict, held)
+      return ["it names no current composition"] if verdict.current.to_s.empty?
+      return ["its trials don't say which of the plan's tasks they ran"] if held.empty? || held.any? { |t| t["case"].nil? }
+
+      rule = stored["decision_rule"].to_h
+      size = stored["sample_size"].to_h
+      planned = size["verdict_trials"]
+      return ["its plan doesn't say how many trials a verdict rests on"] unless planned.is_a?(Integer)
+
+      needed = (planned * (1 - rule["max_errors"].to_f)).ceil
+      problems = (held.size < needed) ? ["it cites #{held.size} trials; its plan needs at least #{needed}"] : []
+      derived = derived_outcome(verdict, held, rule, size["seed"])
+      claimed = verdict.valid ? verdict.outcome : (verdict.statistics["test_outcome"] || verdict.outcome)
+      problems << "its outcome (#{claimed}) isn't what its plan's rule gives on its trials (#{derived})" unless derived == claimed
+      problems
+    end
+
+    # The decision rule's outcome on the cited trials, the way the trial
+    # runner computed it
+    def derived_outcome(verdict, held, rule, seed)
+      records = held.map { |t| {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true} }
+      conditions = [verdict.current, verdict.candidate].map { |id| Trials::Design::Condition.new(id: id, levels: {}) }
+      stats = Trials::Statistics.new(records, conditions: conditions, factors: [], seed: Integer(seed || 0), resamples: 0)
+      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f,
+        alpha: (rule["alpha"] || 0.05).to_f)["outcome"]
+    end
+
     # A verdict's plan must be the one the ledger stored before its first trial
     def plan_problems(data, verdict, held)
       stored = data["plans"][verdict.plan["sha256"].to_s]
@@ -486,11 +542,15 @@ module Agentic
       return ["its stored plan doesn't match its hash"] unless AnalysisPlan.from_h(stored).sha256 == verdict.plan["sha256"]
       return ["its plan's date doesn't match the stored plan"] unless stored["created_at"] == verdict.plan["created_at"]
 
-      first = held.filter_map { |t| time(t["started_at"] || t["at"]) }.min
-      planned = [time(stored["created_at"]), time(stored["recorded_at"])]
-      return ["its plan has no readable date"] if planned.any?(&:nil?)
+      # The ledger's own clock on both sides: when it received the plan, and
+      # when it first received each trial (a journal's timestamps are its
+      # writer's claim)
+      first = held.filter_map { |t| time(t["recorded_at"]) }.min
+      planned = time(stored["recorded_at"])
+      return ["its plan has no readable date"] if planned.nil? || time(stored["created_at"]).nil?
+      return ["its plan was written after its first trial"] if first.nil? || planned >= first
 
-      (first && planned.max > first) ? ["its plan was written after its first trial"] : []
+      derived_problems(stored, verdict, held)
     end
 
     # @return [Time, nil] nil for a missing or malformed ISO 8601 time
@@ -571,6 +631,7 @@ module Agentic
       Outcome.classify(line, verdict).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
         "signature" => build[:signature], "composition_id" => id,
+        "case" => (verdict[:case] if verdict && verdict[:source] == "trial judge"),
         "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),
         "chosen_by" => build[:chosen_by],
         "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
@@ -590,21 +651,30 @@ module Agentic
     # un-judges it. nil (and a conflict kept) when anything else differs.
     def refold(data, record)
       existing = data["trials"][record["id"]]
-      return record unless existing
+      return record.merge("recorded_at" => now) unless existing
 
       fixed = ->(trial) { trial.except(*VERDICT_FIELDS, *PROVENANCE_FIELDS) }
-      unless fixed.call(existing) == fixed.call(record)
-        changed = (existing.keys | record.keys).reject { |key| existing[key] == record[key] } - VERDICT_FIELDS - PROVENANCE_FIELDS
-        conflict = {"id" => record["id"], "journal" => record["journal"], "fields" => changed.sort}
-        unless data["conflicts"].include?(conflict)
-          data["conflicts"] << conflict
-          Agentic.logger.warn("Ledger: #{record["journal"]} changes trial #{record["id"]} (#{changed.sort.join(", ")}); kept the recorded trial")
-        end
-        return nil
+      changed = (existing.keys | record.keys).reject { |key| existing[key] == record[key] } - VERDICT_FIELDS - PROVENANCE_FIELDS
+      return conflict(data, record, changed) unless fixed.call(existing) == fixed.call(record)
+      return existing if record["passed"].nil?
+
+      # Once the trial judge has scored a trial, only it decided: no
+      # evaluation, and no other journal claiming its id, changes that
+      if existing["verdict_source"] == "trial judge" && existing.slice(*VERDICT_FIELDS) != record.slice(*VERDICT_FIELDS)
+        return conflict(data, record, VERDICT_FIELDS)
       end
 
-      verdict = record["passed"].nil? ? existing.slice(*VERDICT_FIELDS) : record.slice(*VERDICT_FIELDS)
-      existing.merge(verdict)
+      existing.merge(record.slice(*VERDICT_FIELDS))
+    end
+
+    # Keeps a fold that would change a recorded trial; returns nil
+    def conflict(data, record, fields)
+      entry = {"id" => record["id"], "journal" => record["journal"], "fields" => fields.sort}
+      unless data["conflicts"].include?(entry)
+        data["conflicts"] << entry
+        Agentic.logger.warn("Ledger: #{record["journal"]} changes trial #{record["id"]} (#{fields.sort.join(", ")}); kept the recorded trial")
+      end
+      nil
     end
 
     def entry(id, composition, pairs)
@@ -625,8 +695,8 @@ module Agentic
 
     # task id => {passed:, source:} from the trial_record lines of a trial
     # run's journal; none from any other journal
-    def journal_verdicts(state)
-      run_id = trial_run_id(state.path)
+    def journal_verdicts(data, state)
+      run_id = trial_run_id(data, state.path)
       return {} unless run_id
 
       Array(state.events).each_with_object({}) do |event, verdicts|
@@ -634,21 +704,26 @@ module Agentic
         next unless record.is_a?(Hash) && record[:scored] && record[:trial_id]
         next unless record[:run_id] == run_id && record[:trial_id].to_s.start_with?("#{run_id}-")
 
-        verdicts[record[:trial_id].to_s] = {passed: record[:passed] == true, source: "trial judge"}
+        verdicts[record[:trial_id].to_s] = {passed: record[:passed] == true, source: "trial judge", case: record[:task_id]&.to_s}
       end
     end
 
     # The run id of the trial run a journal belongs to: its directory is
-    # <run>/trials, and <run> holds the manifest and the plan it recorded.
-    # nil for any other journal.
-    def trial_run_id(path)
+    # <run>/trials, <run> holds the manifest and the plan it recorded, and
+    # the ledger already holds that plan (recorded before the run, as
+    # `trial --fold` does). nil for any other journal: hand-written run
+    # files prove nothing the ledger didn't see first.
+    def trial_run_id(data, path)
       return nil unless path && File.basename(File.dirname(path)) == "trials"
 
       run = File.dirname(path, 2)
       manifest = JSON.parse(File.read(File.join(run, "manifest.json")))
       return nil unless manifest.is_a?(Hash) && manifest["run_id"].is_a?(String) && manifest["plan"].is_a?(Hash)
 
-      AnalysisPlan.read(File.join(run, "plan.json"), expected_sha256: manifest["plan"]["sha256"])
+      sha = manifest["plan"]["sha256"]
+      return nil unless data["plans"].key?(sha)
+
+      AnalysisPlan.read(File.join(run, "plan.json"), expected_sha256: sha)
       manifest["run_id"]
     rescue SystemCallError, JSON::ParserError, ArgumentError
       nil
