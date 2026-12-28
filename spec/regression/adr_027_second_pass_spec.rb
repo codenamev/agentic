@@ -193,4 +193,87 @@ RSpec.describe "ADR-027 second pass" do
       expect(ledger.to_h["verdicts"].fetch(real.id)["outcome"]).to eq(real.outcome)
     end
   end
+
+  # X6: judge verdicts can be rewritten, and a trial run's authority is self-attested (integrity r_m6.rb)
+  describe "X6: the trial judge's verdict stands, and a trial run counts only under a plan the ledger held first" do
+    def judged_journal(run, run_id, trial_id, passed, at: nil)
+      FileUtils.mkdir_p(File.join(run, "trials"))
+      path = File.join(run, "trials", "#{trial_id}.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      j.record(:agent_built, task_id: trial_id, composition: cand.to_h, composition_id: cand.id, signature: sig, chosen_by: "trial", reason: "x")
+      j.record(:task_succeeded, id: trial_id, task_id: trial_id, description: "task-1", output: "o", completed: true, truncated: false, finish_reason: "stop")
+      j.record(:trial_record, record: {"trial_id" => trial_id, "run_id" => run_id, "task_id" => "task-1", "scored" => true, "passed" => passed})
+      j.record(:plan_completed, plan_id: trial_id, status: "completed")
+      if at
+        lines = File.readlines(path)
+        first = JSON.parse(lines[0]).merge("at" => at)
+        lines[0] = JSON.generate(first) + "\n"
+        File.write(path, lines.join)
+      end
+      path
+    end
+
+    def real_run
+      run = File.join(dir, "real")
+      FileUtils.mkdir_p(run)
+      plan = Agentic::AnalysisPlan.new(comparison: {"x" => 1}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
+      plan.write(File.join(run, "plan.json"))
+      ledger.record_plan(plan)
+      File.write(File.join(run, "manifest.json"), JSON.generate("run_id" => "r1", "plan" => plan.reference))
+      sleep 0.01
+      judged_journal(run, "r1", "r1-t00001", false)
+    end
+
+    it "doesn't let a copy of a failed trial's journal, folded with an evaluation, turn the fail into a pass (a)" do
+      journal_path = real_run
+      ledger.fold(Agentic::ExecutionJournal.replay(path: journal_path))
+      copy = File.join(dir, "copy.jsonl")
+      FileUtils.cp(journal_path, copy)
+      ledger.fold(Agentic::ExecutionJournal.replay(path: copy), evaluation: evaluation("r1-t00001" => true))
+
+      expect(ledger.trials.first).to include("passed" => false, "verdict_source" => "trial judge")
+    end
+
+    it "ignores a hand-made run directory whose plan the ledger never held, even dated 2099 (b, c)" do
+      fake = File.join(dir, "fake")
+      FileUtils.mkdir_p(fake)
+      plan = Agentic::AnalysisPlan.new(comparison: {"forged" => true}, min_gain: 0, decision_rule: {}, sample_size: {}, stopping_rule: "x")
+      plan.write(File.join(fake, "plan.json"))
+      File.write(File.join(fake, "manifest.json"), JSON.generate("run_id" => "zz", "plan" => plan.reference))
+      ledger.fold(Agentic::ExecutionJournal.replay(path: judged_journal(fake, "zz", "zz-t1", true, at: "2099-01-01T00:00:00.000Z")))
+
+      expect(ledger.trials.find { |t| t["id"] == "zz-t1" }).to include("passed" => nil)
+    end
+
+    it "doesn't let a forged run directory reusing the run's id flip the judge's fail (d)" do
+      journal_path = real_run
+      ledger.fold(Agentic::ExecutionJournal.replay(path: journal_path))
+      forged = File.join(dir, "fake2")
+      FileUtils.mkdir_p(File.join(forged, "trials"))
+      FileUtils.cp(File.join(dir, "real", "plan.json"), File.join(forged, "plan.json"))
+      FileUtils.cp(File.join(dir, "real", "manifest.json"), File.join(forged, "manifest.json"))
+      edited = File.join(forged, "trials", "r1-t00001.jsonl")
+      File.write(edited, File.readlines(journal_path).map { |line|
+        entry = JSON.parse(line)
+        entry["record"]["passed"] = true if entry["event"] == "trial_record"
+        JSON.generate(entry) + "\n"
+      }.join)
+      ledger.fold(Agentic::ExecutionJournal.replay(path: edited))
+
+      expect(ledger.trials.first["passed"]).to be(false)
+    end
+
+    it "times a verdict's plan by the ledger's clock, not a journal's claimed timestamps" do
+      state = runtime_journal("dated.jsonl", cand)
+      path = state.path
+      File.write(path, File.readlines(path).map { |line| JSON.generate(JSON.parse(line).merge("at" => "2099-01-01T00:00:00.000Z")) + "\n" }.join)
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path), evaluation: evaluation("t1" => true))
+      sleep 0.005
+      later = Agentic::AnalysisPlan.new(comparison: {"late" => 1}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
+      ledger.record_plan(later)
+      recorded = ledger.record_verdict(hand_verdict(candidate: cand, trials: [ledger.trials.first["id"]], plan: later))
+
+      expect(recorded.invalid_reasons).to include("its plan was written after its first trial")
+    end
+  end
 end
