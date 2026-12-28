@@ -108,6 +108,25 @@ Agentic aims to be a domain-agnostic, self-improving framework for AI agent orch
 
 The parallel `Learning` stack (`ExecutionHistoryStore`, `PatternRecognizer`, `StrategyOptimizer`) was removed in 0.5 (ADR-025, point 7): it kept a second evidence store that nothing read back. Evidence from past runs lives in one place: the execution journal (`ExecutionJournal`, `ReplayedState`) plus the composition ledger, which feeds agent selection (ADR-025).
 
+## Records and the Outside Items (ADR-027 Phase 1)
+
+**Records**: the journal (one line per event, each with a stable id; every attempt kept), trial records in the composition ledger (one per attempt, keyed by that id, with `completed`, `passed`, `failed`, `truncated`, `declined` and `finish_reason` kept apart), verdicts (`Agentic::Verdict`) and analysis plans (`Agentic::AnalysisPlan`). Ledger totals are computed from trial records on read, never stored. Evidence is keyed by composition id; a composition's identity covers each part's name, version, content hash and mount, the instructions, the settings and the requested model. The signature is a label. A completed run nothing judged is unjudged and moves no score; only a valid, unexpired verdict promotes.
+
+**Outside items**: eight things stay outside the system's control. Where each lives, and who writes it:
+
+| Item | Where | Written by |
+|---|---|---|
+| The judge | `Trials::Judge`, the suite's `judge` | the suite's author; run in a separate process |
+| Hidden checks | the suite's assertions and scorers | the suite's author; never put in a prompt or a tool |
+| Rules of proof | the matrix's `decision`, `ceiling`/`floor`, `Trials::Statistics.decide`, `AnalysisPlan` | a person, before the run; the runner hashes the plan |
+| Safety floor | tool approvals and denials (ADR-023), `Security` configuration | a person, through configuration |
+| Authoritative records | the journal, trial journals, the ledger's trials and verdicts | **the runtime, in-process** (see below) |
+| The rule for changing them | the ADRs | a person |
+| Budget | `agentic trial --budget`; tool round and call limits | a person, through options and configuration |
+| Restore copy | none in agentic; keep journals and `ledger.json` under version control or backup | a person |
+
+Nothing in the runtime writes the judge, the hidden checks, the rules of proof, the safety floor, the budget or the restore copy. Two places still let the runtime touch an authoritative record, both Phase 2 work: `ExecutionJournal` is written by the run it records, and folds into the ledger at `plan_completed`; and a run given a workspace that contains its own journal or ledger could have an agent write over them.
+
 ## Observability System
 
 **Purpose**: Provides real-time insights into system execution and behavior through unified event coordination.

@@ -1,6 +1,32 @@
 ## [Unreleased]
 
+ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**; there are no deprecation shims (pre-1.0, ADR-024).
+
+### Changed
+- **Breaking: completing a task is no longer success.** Ledger trials keep `completed`, `passed`, `failed`, `truncated` and `declined` apart, with `finish_reason`. A whole answer counts as a success only when a verdict source (a trial judge's `trial_record`, or an evaluation report) says it passed. An answer nothing judged is unjudged and moves no score; an error or a truncated reply counts as a failure. Replaces `CompositionLedger#outcome_of`'s default (#160 point 2)
+- **Breaking: the ledger keeps records, not increments.** `ledger.json` (format 2) holds one trial per journaled attempt, keyed by the attempt's stable id, and verdicts; totals are computed on read (`Entry` gains `unjudged`, `truncated` and `trial_ids`). `fold` returns the trial ids it added or re-scored, not plan ids. `folded?`, `folded_plans` and `min_runs` are gone
+- **Breaking: only a verdict promotes.** `Standing#promoted_id` comes from the latest valid, unexpired verdict that says promote; a tally never promotes. `Standing` gains `verdicts` and `promotion`
+- **Breaking: a pre-0.6 `ledger.json` is legacy.** It is kept (`CompositionLedger#legacy`), shown as legacy, unjudged evidence, and never counted. `agentic ledger reset` clears it
+- **Breaking: composition ids change.** A `Composition` now records each capability's content hash and mount, other parts (`parts`), an instructions hash and the settings (max_tokens, temperature, protocol, provider options), besides the requested model. Two compositions that differ in any of these no longer share an id (#160, E8 case 11)
+- **Breaking: `ReplayedState#compositions` is replaced by `#attempts`.** Every attempt is kept, with the `agent_built` it ran under, so a failure before a retry's success is no longer dropped (#160 point 5)
+- **Breaking: a capability's name and version are never reused.** `AgentCapabilityRegistry#register` raises `Errors::CapabilityConflictError` for different content under an existing name and version; the same content again is a no-op (#160 point 6)
+- **Breaking: trial ids carry the run's id** (`<run id>-t00001`), and trial journals are named after them, so two runs can share a ledger (#171 item 3)
+- **Breaking: an invalid verdict is `inconclusive`, never `reject`** (#171 item 2). What the test alone said is kept as `test_outcome`. `Trials::Statistics.decide` no longer rejects on a zero-width interval
+- **Breaking: one retry layer.** RubyLLM's `max_retries` is set to 0 in agentic's context (after `ruby_llm` blocks), and `RetryHandler` now retries the default path too (`fail_on_error: false`), where it previously never fired (#164). `RetryHandler` logs sanitized messages
+- A late evaluation re-scores trials already folded instead of being skipped (#160 point 4)
+- `trial --fold` reads the judge's verdict from each trial journal; `FoldReport`, `FoldTrial` and `FoldCase` are gone
+
 ### Added
+- Every journal line gets a stable `id`; replay drops a repeated line before summing results or cost (legacy lines are identified by content). `task_succeeded` records `completed`, `truncated` and `finish_reason`; `task_declined` records `declined` (E8 case 10)
+- `llm_attempts` on `task_succeeded` and `task_failed`: every HTTP attempt with its outcome and cost (`LlmClient#last_attempts`, #164)
+- `agent_built` records what attached; when a chosen part fails to attach it adds `parts_mismatch: true`, `requested_composition_id` and `requested`, and a warning is logged (`AssemblyChoice#requested`, E8 case 2)
+- `AgentCapabilityRegistry#content_hash` and `.content_hash(spec, provider)`: a capability's spec plus its implementation's compiled code
+- `Agentic::Verdict`: plan reference, judge, full model identity, trials, outcome, `valid`, invalid reasons, validity and expiry. `CompositionLedger#record_verdict` marks a verdict invalid when its plan postdates its first trial or its trials aren't in the ledger. `#trials` lists trial records
+- `Agentic::AnalysisPlan`, written and hashed before any evidence; the trial runner writes `plan.json`, and a verdict design writes `verdict.json` (ADR-027 point 8)
+- Ceiling and floor: the summary marks each condition's pass rate beyond the matrix's `ceiling` (default 0.9) or `floor` (default 0.1), and a verdict at either is invalid (#168)
+- The power report says whether `difference_sd` came from a pilot or is the no-pilot planning value (`Matrix::PLANNING_SD`, 0.39) (ADR-027 point 5)
+- The eight outside items are named in `ArchitectureConsiderations.md` and in the code that touches them
+- `spec/regression/e8_stage_a_spec.rb`: the E8 stage A probe as regression specs
 - Trials record why each reply ended (`finish_reason`). A reply stopped by the output limit is recorded as `truncated`: not completed, not scored, never a pass. The summary reports truncation per condition, and a verdict whose conditions were truncated beyond the matrix's `max_truncation` (default 0) is marked `"valid": false`, with the reason. `ChatTurn#finish_reason` and `GenerationStats#finish_reason` expose the stop reason (#166, found by the E2 pilot)
 - **The trial runner (ADR-026, #154).** `agentic trial SUITE --matrix MATRIX --repetitions N --budget USD [--seed S] [--fold] [--underpowered] [--dry-run] [--out DIR]`, and `Agentic::Trials.run`. A suite (JSON or YAML) holds tasks with assertions or a scorer and a `held_out` flag. A matrix holds named factors whose levels add instruction fragments, mount content blocks (at instructions, input or tool), add capabilities, or switch the model. Designs are full and fractional factorial (`Trials::Design`, with resolution), leave-one-out, and a two-version verdict that is interleaved and fresh
 - Trials print their power first (`Trials::Power`) and refuse a design too small for the declared effect unless `--underpowered` is passed, which is recorded. They render every condition's request without sending it and refuse conditions with identical request hashes (#160)
