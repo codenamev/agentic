@@ -295,17 +295,54 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       expect { start(store: File.join(workspace, "agents")) }.to raise_error(Thor::Error, /ledger.*inside the workspace/m)
     end
 
-    it "refuses a journal inside the workspace (C3)" do
+    it "refuses a journal inside the workspace (C3), and starts once it is outside" do
       expect { start(journal: File.join(workspace, "run.json")) }.to raise_error(Thor::Error, /journal/)
+      expect(start(journal: File.join(dir, "run.jsonl"))).to be_a(Agentic::Workspace)
     end
 
     it "refuses a journal that reaches the workspace through a symlink" do
       File.symlink(workspace, File.join(dir, "elsewhere"))
       expect { start(journal: File.join(dir, "elsewhere", "run.json")) }.to raise_error(Thor::Error, /journal/)
     end
+  end
 
-    it "starts when every record is outside the workspace" do
-      expect(start(journal: File.join(dir, "run.jsonl"))).to be_a(Agentic::Workspace)
+  # B5: the README's capability examples break assembly (maintainability B1; repro_order.rb, repro_after.rb)
+  describe "B5: a registration of a standard capability's name and version wins" do
+    let(:spec) do
+      Agentic::CapabilitySpecification.new(name: "text_generation", description: "mine", version: "1.0.0",
+        inputs: {prompt: {type: "string", required: true}}, outputs: {response: {type: "string"}})
+    end
+    let(:provider) { Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {response: "x"} }) }
+
+    before { allow(Agentic.configuration).to receive(:agent_store_path).and_return(File.join(dir, "agents")) }
+
+    it "starts assembly after a user registered text_generation 1.0.0 first (repro_order.rb, case A)" do
+      Agentic::AgentCapabilityRegistry.instance.register(spec, provider)
+
+      expect { Agentic.initialize_agent_assembly }.not_to raise_error
+      expect(Agentic.agent_capability_registry).not_to be_nil
+      expect(Agentic.agent_capability_registry.get_provider("text_generation", "1.0.0").execute(prompt: "p")).to eq(response: "x")
+    end
+
+    it "lets a user replace text_generation 1.0.0 after assembly started (repro_after.rb, case B)" do
+      Agentic.initialize_agent_assembly
+      standard = Agentic.agent_capability_registry.content_hash("text_generation", "1.0.0")
+
+      expect { Agentic.register_capability(spec, provider) }.not_to raise_error
+      expect(Agentic.agent_capability_registry.content_hash("text_generation", "1.0.0")).not_to eq(standard)
+    end
+
+    it "never leaves assembly half-built when registering the standard capabilities fails" do
+      allow(Agentic::Capabilities).to receive(:register_standard_capabilities).and_raise(RuntimeError, "boom")
+      allow(Agentic.logger).to receive(:error)
+
+      begin
+        Agentic.initialize_agent_assembly
+      rescue RuntimeError
+        nil
+      end
+      expect(Agentic.agent_capability_registry).not_to be_nil
+      expect { Agentic.register_capability(spec, provider) }.not_to raise_error
     end
   end
 end

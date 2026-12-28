@@ -26,15 +26,11 @@ RSpec.describe "The assembly loop (ADR-025)" do
   let(:requests) { [] }
 
   around do |example|
-    ivars = %i[@agent_capability_registry @agent_store @agent_assembly_engine]
-    saved = ivars.to_h { |ivar| [ivar, Agentic.instance_variable_get(ivar)] }
-    ivars.each { |ivar| Agentic.instance_variable_set(ivar, nil) }
-    registry.clear
+    Agentic.reset_assembly!
     VCR.turned_off { example.run }
   ensure
     WebMock.reset!
-    registry.clear
-    saved.each { |ivar, value| Agentic.instance_variable_set(ivar, value) }
+    Agentic.reset_assembly!
     FileUtils.remove_entry(dir)
   end
 

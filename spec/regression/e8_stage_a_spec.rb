@@ -91,14 +91,10 @@ RSpec.describe "E8 stage A: record faults (ADR-027 Phase 1)" do
 
   describe "case 2: a part that fails to attach" do
     around do |example|
-      ivars = %i[@agent_capability_registry @agent_store @agent_assembly_engine]
-      saved = ivars.to_h { |ivar| [ivar, Agentic.instance_variable_get(ivar)] }
-      ivars.each { |ivar| Agentic.instance_variable_set(ivar, nil) }
-      registry.clear
+      Agentic.reset_assembly!
       example.run
     ensure
-      registry.clear
-      saved.each { |ivar, value| Agentic.instance_variable_set(ivar, value) }
+      Agentic.reset_assembly!
     end
 
     it "is recorded as absent, with what was requested beside it" do

@@ -63,38 +63,40 @@ module Agentic
       @capabilities = {}
       @providers = {}
       @hashes = {}
+      @standard = {}
+    end
+
+    # @param name [String]
+    # @param version [String]
+    # @return [Boolean] whether the name and version hold a standard
+    #   capability (a default your registration would replace)
+    def standard?(name, version)
+      @standard.dig(name, version) == true
     end
 
     # Register a capability with the registry. Registering the same content
     # again is a no-op; different content under a name and version already
     # registered is refused (ADR-027 point 7).
+    #
+    # The gem's standard capabilities (Capabilities.register_standard_capabilities)
+    # are defaults, registered with standard: true. A default fills a free
+    # name and version and never replaces anything. Your registration of a
+    # name and version a default holds replaces the default, so the
+    # README's examples (their own text_generation 1.0.0) work whether
+    # they run before or after assembly starts. The replacement has its own
+    # content hash, so it is a new composition identity and inherits none
+    # of the default's evidence. Content you registered is never replaced.
+    #
     # @param capability [CapabilitySpecification] The capability to register
     # @param provider [CapabilityProvider] The provider of the capability
-    # @return [CapabilitySpecification] The registered capability
-    # @raise [Errors::CapabilityConflictError] for different content under an existing name and version
-    def register(capability, provider)
+    # @param standard [Boolean] true only for the gem's standard capabilities
+    # @return [CapabilitySpecification] The registered capability (for a
+    #   default that found the name and version taken, the one that holds it)
+    # @raise [Errors::CapabilityConflictError] for different content under
+    #   a name and version you already registered
+    def register(capability, provider, standard: false)
       validate_capability!(capability)
-      hash = self.class.content_hash(capability, provider)
-      existing = @hashes.dig(capability.name, capability.version)
-      raise Errors::CapabilityConflictError.new(capability.name, capability.version) if existing && existing != hash
-
-      (@hashes[capability.name] ||= {})[capability.version] = hash
-
-      # Store by name and version
-      # Delete before storing so a re-registered version moves to the end of
-      # insertion order, which is how get_latest_version breaks ties.
-      @capabilities[capability.name] ||= {}
-      @capabilities[capability.name].delete(capability.version)
-      @capabilities[capability.name][capability.version] = capability
-
-      # Track the provider
-      @providers[capability.name] ||= {}
-      @providers[capability.name][capability.version] = provider
-
-      # Log the registration
-      Agentic.logger.info("Registered capability: #{capability.name} v#{capability.version}")
-
-      capability
+      store(capability, provider, self.class.content_hash(capability, provider), standard: standard)
     end
 
     # @param name [String]
@@ -265,9 +267,42 @@ module Agentic
       @capabilities = {}
       @providers = {}
       @hashes = {}
+      @standard = {}
     end
 
     private
+
+    # Stores a capability under its content hash, by the rules in {#register}
+    def store(capability, provider, hash, standard:)
+      name = capability.name
+      version = capability.version
+      existing = @hashes.dig(name, version)
+      if existing && existing != hash
+        return @capabilities[name][version] if standard && !standard?(name, version)
+        raise Errors::CapabilityConflictError.new(name, version) unless standard?(name, version) && !standard
+
+        Agentic.logger.info("#{name} v#{version} replaces the standard capability of that name and version")
+      end
+
+      (@hashes[name] ||= {})[version] = hash
+      (@standard[name] ||= {})[version] = standard && (existing.nil? || standard?(name, version))
+
+      # Store by name and version
+      # Delete before storing so a re-registered version moves to the end of
+      # insertion order, which is how get_latest_version breaks ties.
+      @capabilities[name] ||= {}
+      @capabilities[name].delete(version)
+      @capabilities[name][version] = capability
+
+      # Track the provider
+      @providers[name] ||= {}
+      @providers[name][version] = provider
+
+      # Log the registration
+      Agentic.logger.info("Registered capability: #{name} v#{version}")
+
+      capability
+    end
 
     def validate_capability!(capability)
       # Validate the capability specification

@@ -323,8 +323,16 @@ module Agentic
       @agent_store = PersistentAgentStore.new(configuration.agent_store_path, registry)
       @agent_assembly_engine = AgentAssemblyEngine.new(registry, @agent_store)
 
-      # Register standard capabilities
-      Capabilities.register_standard_capabilities
+      # The standard capabilities are defaults: they never replace one
+      # already registered, so they can't conflict with yours. An error in
+      # one still mustn't leave assembly half-built for the process: it is
+      # raised once, after the system is up.
+      failed = begin
+        Capabilities.register_standard_capabilities
+        nil
+      rescue => e
+        e
+      end
 
       initialize_security
 
@@ -333,6 +341,28 @@ module Agentic
       @agent_capability_registry = registry
 
       logger.info("Initialized agent assembly system")
+      if failed
+        logger.error("Registering the standard capabilities failed: #{failed.message}")
+        raise failed
+      end
+    end
+  end
+
+  # Returns agent assembly to its state before {.initialize_agent_assembly}:
+  # an empty capability registry, and no agent store or assembly engine.
+  # The next call that needs assembly starts it again, standard capabilities
+  # included. For test suites, and for processes that register their
+  # capabilities from scratch; agents already built keep theirs.
+  #
+  # @example Start every spec from a fresh registry (spec_helper.rb)
+  #   RSpec.configure { |c| c.before { Agentic.reset_assembly! } }
+  # @return [void]
+  def self.reset_assembly!
+    ASSEMBLY_LOCK.synchronize do
+      AgentCapabilityRegistry.instance.clear
+      @agent_capability_registry = nil
+      @agent_store = nil
+      @agent_assembly_engine = nil
     end
   end
 

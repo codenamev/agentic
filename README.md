@@ -567,6 +567,16 @@ text_gen_provider = Agentic::CapabilityProvider.new(
 Agentic.register_capability(text_gen_capability, text_gen_provider)
 ```
 
+The gem's standard capabilities (`text_generation`, `web_search`,
+`data_analysis`, ... at 1.0.0) are defaults: your registration of a name
+and version one of them holds replaces it, before or after assembly
+starts, and gets its own content hash, so it is a new composition and
+inherits none of the default's evidence. Content you registered yourself
+is never replaced: registering different content under the same name and
+version raises `Agentic::Errors::CapabilityConflictError`; register the
+change as a new version. `Agentic.reset_assembly!` empties the registry
+(for test suites).
+
 ### Agent Assembly Engine
 
 The assembly engine dynamically constructs agents based on task requirements:
@@ -619,9 +629,12 @@ Capabilities can be composed into higher-level capabilities:
 ```ruby
 registry = Agentic::AgentCapabilityRegistry.instance
 
-# Register the two base capabilities (bare lambdas are providers)
-[["text_generation", ->(i) { {response: "report on: #{i[:prompt]}"} }],
- ["data_analysis", ->(i) { {summary: "avg sales #{i[:data][:sales].sum / i[:data][:sales].size}"} }]].each do |name, impl|
+# Register the two base capabilities. A name and version is never reused
+# for other content, so these have names of their own: registering a
+# different text_generation 1.0.0 after the one above would raise
+# Agentic::Errors::CapabilityConflictError
+[["report_writing", ->(i) { {response: "report on: #{i[:prompt]}"} }],
+ ["sales_analysis", ->(i) { {summary: "avg sales #{i[:data][:sales].sum / i[:data][:sales].size}"} }]].each do |name, impl|
   spec = Agentic::CapabilitySpecification.new(name: name, description: name, version: "1.0.0")
   Agentic.register_capability(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: impl))
 end
@@ -632,8 +645,8 @@ registry.compose(
   "Generates a comprehensive report with research and formatting",
   "1.0.0",
   [
-    { name: "text_generation", version: "1.0.0" },
-    { name: "data_analysis", version: "1.0.0" }
+    { name: "report_writing", version: "1.0.0" },
+    { name: "sales_analysis", version: "1.0.0" }
   ],
   ->(providers, inputs) {
     analysis = providers[1].execute(data: inputs[:data])
@@ -737,8 +750,10 @@ survived (ADR-025).
    only while the ledger has no evidence for its signature; evidence wins.
 
 A capability's name and version are never reused: registering different
-content under a name and version already registered raises
-`Errors::CapabilityConflictError`. Register a change as a new version.
+content under a name and version you already registered raises
+`Errors::CapabilityConflictError`. Register a change as a new version. (A
+standard capability is a default your registration replaces; see
+[Capability Registry](#capability-registry).)
 
 Inspect and reset the evidence:
 
