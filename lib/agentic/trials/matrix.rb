@@ -31,7 +31,9 @@ module Agentic
     #   effect_of_interest: 0.10      # or {main: 0.10, interaction: 0.15}
     #   baseline_pass_rate: 0.5
     #   decision: {min_gain: 0.10, alpha: 0.05}
-    #   difference_sd: 0.39           # verdict mode: SD of per-task differences
+    #   difference_sd: 0.39           # verdict mode: SD of per-task differences, from a pilot
+    #   ceiling: 0.9                  # a pass rate above it (or below floor) can't
+    #   floor: 0.1                    #   show a difference: the verdict is invalid
     #   shares: [{parts: [index, terse], reason: same source}]
     #   validity: {days: 90, uses: 100, scope: arithmetic tasks, these models}
     #
@@ -137,10 +139,32 @@ module Agentic
         {"alpha" => 0.05, "rule" => "default"}.merge(@data["decision"] || {})
       end
 
+      # The no-pilot planning value of the SD of per-task differences
+      # (#155): about 160 tasks for a 10-point verdict. A planning value,
+      # not a verdict size: the suite, the model and the settings all
+      # condition the real one, so a verdict is sized from a pilot on the
+      # provider and kind of task in question (ADR-027 point 5).
+      PLANNING_SD = 0.39
+
       # @return [Float] the SD of per-task differences assumed for verdict
-      #   power: 0.39, the no-pilot planning value (#155), unless declared
+      #   power: as declared (from a pilot), else {PLANNING_SD}
       def difference_sd
-        (@data["difference_sd"] || 0.39).to_f
+        (@data["difference_sd"] || PLANNING_SD).to_f
+      end
+
+      # @return [Boolean] whether difference_sd was declared rather than the planning value
+      def difference_sd_declared?
+        !@data["difference_sd"].nil?
+      end
+
+      # @return [Float] a pass rate above it is at the ceiling (#168); 0.9 unless declared
+      def ceiling
+        (@data["ceiling"] || 0.9).to_f
+      end
+
+      # @return [Float] a pass rate below it is at the floor (#168); 0.1 unless declared
+      def floor
+        (@data["floor"] || 0.1).to_f
       end
 
       # @return [Float] the share of a condition's runs that may be cut off by

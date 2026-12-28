@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "open3"
+require "securerandom"
 require "time"
 require "fileutils"
 
@@ -16,16 +17,28 @@ module Agentic
     #    the model, and refuses the design if two conditions send identical
     #    requests (#160): a condition that doesn't change what the model
     #    sees can't be measured. A dry run stops here.
-    # 3. Writes the manifest (design, seed, power, decision rule, judge,
-    #    starting commit) before the first run, so the rule and the minimum
-    #    gain are fixed before any result exists. Nothing is summarized
-    #    until the schedule ends: no peeking.
+    # 3. Writes the analysis plan (plan.json, hashed; ADR-027 point 8) and
+    #    the manifest (design, seed, power, decision rule, judge, starting
+    #    commit) before the first run, so the rule and the minimum gain are
+    #    fixed before any result exists. Nothing is summarized until the
+    #    schedule ends: no peeking.
     # 4. Runs the schedule, judging each run in a separate process, and
     #    writes one journal per trial. Stops starting trials once the
     #    journaled cost reaches the budget; a run of unknown cost counts at
     #    the suite's estimate, never as zero.
-    # 5. Writes the summary. Folds into the composition ledger only with
+    # 5. Writes the summary and, for a verdict design, the verdict
+    #    (verdict.json), pointing to its plan. An invalid verdict (truncation,
+    #    a ceiling or a floor) is inconclusive, never a rejection. Records
+    #    the trials and the verdict in the composition ledger only with
     #    fold: true, and then a run counts as a success only if it passed.
+    #
+    # Trial ids are prefixed with the run's id, so two runs can share a
+    # ledger without colliding.
+    #
+    # Outside items (ADR-027): the judge and the hidden checks (Judge, the
+    # suite's assertions and scorers), the rules of proof (the matrix's
+    # decision rule and the plan) and the budget are read here, never
+    # written; the trial journals are authoritative records.
     class Runner
       # What a run of the runner produced
       # @!attribute [r] status
@@ -40,22 +53,11 @@ module Agentic
       #   @return [Array<Hash>] one per trial run
       # @!attribute [r] summary
       #   @return [Hash, nil]
-      Result = Data.define(:status, :dir, :power, :requests, :records, :summary)
-
-      # Duck-typed evaluation report for CompositionLedger#fold: each trial
-      # names its task id and whether the judge passed it
-      FoldReport = Struct.new(:trials)
-
-      # One judged run, as CompositionLedger#fold reads it
-      FoldTrial = Struct.new(:test_case, :passed) do
-        # @return [Boolean]
-        def passed?
-          passed == true
-        end
-      end
-
-      # The case a FoldTrial judged
-      FoldCase = Struct.new(:name, :metadata)
+      # @!attribute [r] verdict
+      #   @return [Verdict, nil] a verdict design's verdict
+      # @!attribute [r] run_id
+      #   @return [String, nil] prefixes every trial id
+      Result = Data.define(:status, :dir, :power, :requests, :records, :summary, :verdict, :run_id)
 
       # @param suite [Suite]
       # @param matrix [Matrix]
@@ -119,7 +121,8 @@ module Agentic
         say format("Smallest detectable pairwise interaction: %.1f points", power["interaction"] * 100) if power["interaction"]
         if power["tasks_needed"]
           needed = power["tasks_needed"].map { |gain, n| "#{(gain.to_f * 100).round} points: #{n}" }.join(", ")
-          say format("Tasks needed (7.85 x s^2 / gain^2 x 1.33, s = %.2f): %s", power["difference_sd"], needed)
+          say format("Tasks needed (7.85 x s^2 / gain^2 x 1.33, s = %.2f, %s): %s", power["difference_sd"], power["difference_sd_source"], needed)
+          say "s is the no-pilot planning value: size the verdict from a pilot on this provider and kind of task" unless @matrix.difference_sd_declared?
         end
         resolution = Design.resolution(@matrix)
         say "Resolution #{resolution}: pairwise interactions are aliased" if resolution && resolution < 5
@@ -152,7 +155,7 @@ module Agentic
 
       def dry_run_result(conditions, power, requests)
         say "Dry run: nothing was sent"
-        Result.new(status: :dry_run, dir: nil, power: power, requests: requests, records: [], summary: nil)
+        Result.new(status: :dry_run, dir: nil, power: power, requests: requests, records: [], summary: nil, verdict: nil, run_id: nil)
       end
 
       def refuse_live!(power)
@@ -166,10 +169,13 @@ module Agentic
       # -- the run --
 
       def run_live(conditions, power, requests)
-        dir = @out || File.join("trials", "#{@suite.name}-#{Time.now.utc.strftime("%Y%m%dT%H%M%SZ")}")
+        stamp = Time.now.utc.strftime("%Y%m%dT%H%M%SZ")
+        @run_id = "#{@suite.name.gsub(/[^\w.-]+/, "_")}-#{stamp}-#{SecureRandom.hex(3)}"
+        dir = @out || File.join("trials", "#{@suite.name}-#{stamp}")
         FileUtils.mkdir_p(File.join(dir, "trials"))
         judge = @judge || Judge.new(@suite, started_commit: git_head)
-        write_json(File.join(dir, "manifest.json"), manifest(conditions, power, requests, judge))
+        plan = analysis_plan(conditions).write(File.join(dir, "plan.json"))
+        write_json(File.join(dir, "manifest.json"), manifest(conditions, power, requests, judge).merge("run_id" => @run_id, "plan" => plan.reference))
 
         schedule = Design.schedule(conditions, @suite.tasks, repetitions: @repetitions, seed: @seed, interleave: @matrix.verdict?)
         records = []
@@ -187,9 +193,47 @@ module Agentic
         status = (records.size < schedule.size) ? :budget_stopped : :completed
         summary = summarize(records, conditions, schedule.size, spent)
         write_json(File.join(dir, "summary.json"), summary)
-        fold!(dir, records) if @fold
+        verdict = verdict_record(summary, records, conditions, plan, judge, status)
+        write_json(File.join(dir, "verdict.json"), verdict.to_h) if verdict
+        verdict = fold!(dir, records, verdict) if @fold
         print_summary(summary, dir)
-        Result.new(status: status, dir: dir, power: power, requests: requests, records: records, summary: summary)
+        Result.new(status: status, dir: dir, power: power, requests: requests, records: records, summary: summary,
+          verdict: verdict, run_id: @run_id)
+      end
+
+      # The analysis plan, fixed before any evidence (ADR-027 point 8)
+      def analysis_plan(conditions)
+        decision = @matrix.decision
+        comparison = conditions.first(@matrix.verdict? ? 2 : conditions.size).map { |c| {"id" => c.id, "label" => c.label} }
+        comparison = @matrix.verdict? ? {"current" => comparison[0], "candidate" => comparison[1]} : {"conditions" => comparison}
+        AnalysisPlan.new(comparison: comparison, min_gain: decision["min_gain"],
+          decision_rule: decision.merge("test" => "per-task difference, sign-flip permutation (exact McNemar at one run per task)"),
+          sample_size: {"tasks" => power_tasks, "repetitions" => @repetitions,
+                        "runs" => Design.conditions(@matrix).size * @suite.tasks.size * @repetitions},
+          stopping_rule: "fixed sample: no early stopping; a run stopped by the budget leaves the verdict incomplete")
+      end
+
+      # The verdict of a verdict design, from its deciding section (held-out
+      # tasks when the suite has them)
+      def verdict_record(summary, records, conditions, plan, judge, status)
+        return nil unless @matrix.verdict?
+
+        name = summary["sections"].key?("held_out") ? "held_out" : "all"
+        decided = summary["sections"][name]["verdict"]
+        held = name == "held_out"
+        trials = records.select { |r| !held || r["held_out"] }
+        current, candidate = conditions.first(2).map { |c| Assembly.new(@matrix, c).composition }
+        reasons = [decided["invalid_reason"]].compact
+        reasons << "the budget stopped the run before the planned sample" if status == :budget_stopped
+        Verdict.new(plan: plan.reference, judge: judge.identity, outcome: decided["test_outcome"] || decided["outcome"],
+          valid: decided["valid"] != false, invalid_reasons: reasons, trials: trials.map { |r| r["trial_id"] },
+          model: trials.group_by { |r| r["condition_id"] }.transform_values { |rs| rs.first["model"] },
+          validity: trials.first&.fetch("validity", nil) || validity, current: current.id, candidate: candidate.id,
+          signature: signature(Assembly.new(@matrix, conditions[1])), statistics: decided.merge("section" => name))
+      end
+
+      def signature(assembly)
+        Composition.signature(assembly.capabilities.map { |c| c["name"] }, assembly.role)
       end
 
       def trial(run, judge, dir)
@@ -207,7 +251,8 @@ module Agentic
         cost = stats&.cost
         first = attempt.requests.first || {}
         {
-          "trial_id" => format("t%05d", run.index + 1), "condition_id" => run.condition.id, "levels" => run.condition.levels,
+          "trial_id" => format("%s-t%05d", @run_id, run.index + 1), "run_id" => @run_id,
+          "condition_id" => run.condition.id, "levels" => run.condition.levels,
           "task_id" => run.task.id, "task_version" => run.task.version, "held_out" => run.task.held_out,
           "repetition" => run.repetition, "seed" => @seed,
           "suite" => {"name" => @suite.name, "version" => @suite.version, "sha256" => @suite.sha256},
@@ -252,22 +297,24 @@ module Agentic
       end
 
       # One ExecutionJournal per trial: agent_built and task_* events in the
-      # 0.5 shape (so the ledger can fold it), the full trial_record, and
-      # plan_completed with the trial id as the plan id
+      # 0.5 shape (so the ledger can fold it; the outcome line's id is the
+      # trial id, so the ledger keys the trial by it), the full
+      # trial_record, and plan_completed with the trial id as the plan id
       def write_journal(path, record, assembly, attempt)
         journal = ExecutionJournal.new(path: path)
         id = record["trial_id"]
         composition = assembly.composition
         journal.record(:agent_built, task_id: id, composition: composition.to_h, composition_id: composition.id,
-          signature: Composition.signature(assembly.capabilities.map { |c| c["name"] }, assembly.role),
-          chosen_by: "trial", reason: record["levels"].map { |f, l| "#{f}=#{l}" }.join(", "))
+          signature: signature(assembly), chosen_by: "trial", reason: record["levels"].map { |f, l| "#{f}=#{l}" }.join(", "))
         usage = record["tokens"] ? {prompt_tokens: record.dig("tokens", "input"), completion_tokens: record.dig("tokens", "output"), total_tokens: record.dig("tokens", "total")} : {}
         if attempt.completed?
-          journal.record(:task_succeeded, task_id: id, description: record["task_id"], output: attempt.output,
+          journal.record(:task_succeeded, id: id, task_id: id, description: record["task_id"], output: attempt.output,
+            completed: true, truncated: false, finish_reason: attempt.finish_reason,
             model: record.dig("model", "reported"), cost: record["cost"], duration: attempt.duration, **usage)
         else
-          journal.record(:task_failed, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
-            error_type: attempt.error&.fetch("type", nil), cost: record["cost"])
+          journal.record(:task_failed, id: id, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
+            error_type: attempt.error&.fetch("type", nil), completed: false, truncated: attempt.truncated?,
+            finish_reason: attempt.finish_reason, model: record.dig("model", "reported"), cost: record["cost"])
         end
         journal.record(:trial_record, record: record)
         journal.record(:plan_completed, plan_id: id, status: attempt.completed? ? "completed" : "failed")
@@ -306,13 +353,15 @@ module Agentic
 
       def section(records, conditions)
         stats = Statistics.new(records, conditions: conditions, factors: @matrix.factors, seed: @seed)
-        result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => stats.per_condition,
+        result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => bounded(stats.per_condition),
                   "truncation" => truncation(records, conditions)}
         if @matrix.verdict?
           decision = @matrix.decision
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
             min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f)
           flag_truncation!(result["verdict"], result["truncation"])
+          flag_bounds!(result["verdict"], result["per_condition"])
+          inconclusive_if_invalid!(result["verdict"])
         else
           result["effects"] = stats.effects
           result["model_comparison"] = stats.model_comparison
@@ -342,6 +391,40 @@ module Agentic
         verdict["invalid_reason"] = "cut off by the output limit above #{(limit * 100).round(1)}%: #{cut}"
       end
 
+      # Marks each condition's pass rate at a ceiling (above matrix ceiling,
+      # default 90%) or a floor (below matrix floor, default 10%) (#168)
+      def bounded(per_condition)
+        per_condition.transform_values do |c|
+          rate = c["pass_rate"]
+          bound = if rate.nil? then nil
+          elsif rate > @matrix.ceiling then "ceiling"
+          elsif rate < @matrix.floor then "floor"
+          end
+          c.merge("bound" => bound)
+        end
+      end
+
+      # A verdict whose conditions sit at a ceiling or floor can't show a
+      # difference, so it is invalid, the same way truncation makes it (#168)
+      def flag_bounds!(verdict, per_condition)
+        at = per_condition.select { |_, c| c["bound"] }
+        return if at.empty?
+
+        reason = "at a #{at.map { |id, c| "#{c["bound"]} (#{id} #{(c["pass_rate"] * 100).round(1)}%)" }.join(", ")}: " \
+          "the comparison can't show a difference"
+        verdict["valid"] = false
+        verdict["invalid_reason"] = [verdict["invalid_reason"], reason].compact.join("; ")
+      end
+
+      # Invalid means inconclusive, never reject (ADR-027 point 4, #171):
+      # what the test said is kept as test_outcome
+      def inconclusive_if_invalid!(verdict)
+        return unless verdict["valid"] == false
+
+        verdict["test_outcome"] = verdict["outcome"]
+        verdict["outcome"] = "inconclusive"
+      end
+
       def outcomes(records)
         {"completed" => records.count { |r| r["completed"] }, "not_completed" => records.count { |r| !r["completed"] },
          "passed" => records.count { |r| r["passed"] }, "failed" => records.count { |r| r["failed"] },
@@ -355,14 +438,16 @@ module Agentic
          "budget_spent" => spent, "budget" => @budget}
       end
 
-      def fold!(dir, records)
+      # Records the trials (each journal's trial_record carries the judge's
+      # verdict) and the verdict in the ledger
+      # @return [Verdict, nil] the verdict as the ledger recorded it
+      def fold!(dir, records, verdict)
         ledger = @ledger || CompositionLedger.new
         records.each do |record|
-          path = File.join(dir, "trials", "#{record["trial_id"]}.jsonl")
-          trial = FoldTrial.new(FoldCase.new(record["trial_id"], {"task_id" => record["trial_id"]}), record["passed"])
-          ledger.fold(ExecutionJournal.replay(path: path), evaluation: FoldReport.new([trial]))
+          ledger.fold(ExecutionJournal.replay(path: File.join(dir, "trials", "#{record["trial_id"]}.jsonl")))
         end
         say "Folded #{records.size} trial(s) into #{ledger.path}"
+        verdict && ledger.record_verdict(verdict)
       end
 
       def print_summary(summary, dir)
@@ -376,8 +461,12 @@ module Agentic
             say format("  [%s] %s %s: %.1f%% (95%% CI %s)", name, id, c["label"], c["pass_rate"] * 100,
               lo ? format("%.1f-%.1f", lo * 100, hi * 100) : "n/a")
           end
+          section["per_condition"].each do |id, c|
+            say "  [#{name}] #{id} is at the #{c["bound"]}" if c["bound"]
+          end
           if (verdict = section["verdict"])
-            say "  [#{name}] verdict: #{verdict["outcome"]}#{" (INVALID: #{verdict["invalid_reason"]})" if verdict["valid"] == false}"
+            invalid = " (INVALID: #{verdict["invalid_reason"]}; the test alone said #{verdict["test_outcome"]})" if verdict["valid"] == false
+            say "  [#{name}] verdict: #{verdict["outcome"]}#{invalid}"
           end
         end
         say format("Cost: $%.4f known, %d run(s) unpriced; budget used $%.4f", summary.dig("usage", "cost_known"),

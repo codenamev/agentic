@@ -161,9 +161,10 @@ RSpec.describe Agentic::Trials::Runner do
       expect(section["verdict"]["invalid_reason"]).to include("cut off by the output limit")
     end
 
-    it "keeps a verdict valid when nothing was truncated" do
+    it "keeps a verdict valid when nothing was truncated and no condition is at a bound" do
       stub_model
-      verdict_matrix = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05})
+      verdict_matrix = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
+        "ceiling" => 1.0, "floor" => 0.0)
       section = runner(matrix: verdict_matrix).run.summary["sections"].values.first
 
       expect(section["verdict"]).to include("valid" => true)
@@ -239,6 +240,49 @@ RSpec.describe Agentic::Trials::Runner do
       expect(tool_runs.map { |r| r["parts"].first.slice("mount", "seen", "opened") }.uniq)
         .to eq([{"mount" => "tool", "seen" => true, "opened" => true}])
       expect(tool_runs.first["request_hashes"].size).to eq(2)
+    end
+  end
+
+  # ADR-027 points 4 and 8
+  describe "the plan and the verdict" do
+    let(:verdict_matrix) { matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05}) }
+
+    it "writes the hashed plan before the first trial, and a verdict that points to it" do
+      stub_model { |body| JSON.generate(body).include?("step by step") ? "4 and 9" : "no" }
+      result = runner(matrix: verdict_matrix).run
+      plan = Agentic::AnalysisPlan.read(File.join(result.dir, "plan.json"))
+      manifest = JSON.parse(File.read(File.join(result.dir, "manifest.json")))
+      verdict = JSON.parse(File.read(File.join(result.dir, "verdict.json")))
+
+      expect(plan).to have_attributes(min_gain: 0.1, sample_size: include("tasks" => 2, "repetitions" => 1))
+      expect(plan.comparison).to include("current" => include("id" => "c01"), "candidate" => include("id" => "c02"))
+      expect(Time.iso8601(plan.created_at)).to be <= Time.iso8601(result.records.map { |r| r["started_at"] }.min)
+      expect(manifest).to include("run_id" => result.run_id, "plan" => plan.reference)
+      expect(verdict).to include("plan" => plan.reference, "trials" => result.records.map { |r| r["trial_id"] },
+        "judge" => include("version" => "j1"), "candidate" => result.verdict.candidate)
+      expect(verdict["model"].values).to all(include("requested" => "test-model", "reported" => "test-model-2026-01-01"))
+      expect(verdict["validity"]).to include("expired_means" => "unknown")
+    end
+
+    it "is recorded in the ledger with fold: true, next to the trials it rests on" do
+      stub_model { |body| JSON.generate(body).include?("step by step") ? "4 and 9" : "no" }
+      ledger = Agentic::CompositionLedger.new(path: File.join(@trial_dir, "ledger.json"))
+      result = runner(matrix: matrix(**verdict_matrix.data.transform_keys(&:to_sym).slice(:design), "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
+        "ceiling" => 1.0, "floor" => 0.0), ledger: ledger, fold: true).run
+      standing = ledger.lookup(ledger.signatures.first)
+
+      # Two tasks can't reach significance: a valid, inconclusive verdict promotes nothing
+      expect(standing.verdicts.map(&:id)).to eq([result.verdict.id])
+      expect(standing.verdicts.first).to have_attributes(valid: true, outcome: "inconclusive", trials: result.verdict.trials)
+      expect(ledger.trials.map { |t| t["id"] }.size).to eq(result.records.size)
+      expect(standing.promoted_id).to be_nil
+    end
+
+    it "warns that s is the no-pilot planning value unless the matrix declares one" do
+      io = StringIO.new
+      runner(matrix: verdict_matrix, dry_run: true, io: io).run
+
+      expect(io.string).to include("planning value (no pilot)", "size the verdict from a pilot")
     end
   end
 

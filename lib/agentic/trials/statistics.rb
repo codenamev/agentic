@@ -118,6 +118,14 @@ module Agentic
          "outcome" => Statistics.decide(mean, high, p, min_gain, alpha)}
       end
 
+      # An interval of zero width (every task gave the same difference, as
+      # at a ceiling or floor) says nothing about the gain, so it can't
+      # reject one (#168).
+      #
+      # These rules are rules of proof, an outside item (ADR-027): they are
+      # fixed in the matrix before the run, and nothing in the runtime
+      # changes them.
+      #
       # @param mean [Float] the mean gain
       # @param upper [Float, nil] the interval's upper end
       # @param p [Float] two-sided p-value
@@ -125,9 +133,10 @@ module Agentic
       # @param alpha [Float]
       # @return [String] promote, reject or inconclusive
       def self.decide(mean, upper, p, min_gain, alpha)
+        informative = upper && (upper - mean).abs > 1e-12
         if p <= alpha && mean >= min_gain
           "promote"
-        elsif (p <= alpha && mean.negative?) || (upper && upper < min_gain)
+        elsif (p <= alpha && mean.negative?) || (informative && upper < min_gain)
           "reject"
         else
           "inconclusive"

@@ -21,6 +21,10 @@ module Agentic
     #
     # Each scorer's SHA-256 is taken when the judge is built (the trial's
     # start); a scorer that changes afterwards scores nothing.
+    #
+    # The judge and the hidden checks (assertions and scorers) are outside
+    # items (ADR-027): the suite's author writes them, this class only reads
+    # and runs them, and nothing in agentic's runtime writes them.
     class Judge
       # The built-in assertion judge, run with `ruby -e` in the child
       ASSERTIONS = <<~'RUBY'
