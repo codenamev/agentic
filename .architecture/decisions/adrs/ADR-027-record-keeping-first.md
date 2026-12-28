@@ -108,7 +108,7 @@ Until both show the gate works on tasks it never saw, and stops planted faults a
 When E7 passes:
 * **Grants** follow the synthesis's guarantees. A grant covers one kind of change, one exact configuration and named resources. It expires, can be revoked without the system's cooperation, never widens itself, and is enforced outside the process it limits.
 * **The approval rule** follows the table in the research report "Earned autonomy and safety", not the synthesis's one-line shortcut, which the review found unsafe. In outline:
-  * A change that can be undone, stays within existing powers, came from trusted input and touches no check **may** be approved by an outside check, **except** changes to always-loaded instructions, which always need a person.
+  * A change that can be undone, stays within existing powers, came from trusted input and touches no check **may** be approved by an outside check, **except** changes to always-loaded instructions, scripted skills, or core code, which always need a person.
   * Anything else needs a person.
   * If a change touches a check, the system may only ask.
 
