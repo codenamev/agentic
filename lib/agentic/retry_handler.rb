@@ -64,7 +64,7 @@ module Agentic
 
         if retryable?(error) && attempt <= max_retries
           delay = calculate_backoff_delay(attempt)
-          Agentic.logger.info("Retry #{attempt}/#{max_retries} for error: #{error.message}. Waiting #{delay.round(2)}s before retrying.")
+          Agentic.logger.info("Retry #{attempt}/#{max_retries} for error: #{safe(error)}. Waiting #{delay.round(2)}s before retrying.")
 
           @before_retry&.call(attempt: attempt, error: error, delay: delay)
           sleep(delay)
@@ -73,9 +73,9 @@ module Agentic
           retry
         else
           if attempt > max_retries
-            Agentic.logger.error("Max retries (#{max_retries}) exceeded for error: #{error.message}")
+            Agentic.logger.error("Max retries (#{max_retries}) exceeded for error: #{safe(error)}")
           else
-            Agentic.logger.error("Non-retryable error: #{error.message}")
+            Agentic.logger.error("Non-retryable error: #{safe(error)}")
           end
 
           raise error
@@ -84,6 +84,12 @@ module Agentic
     end
 
     private
+
+    # @param error [Errors::LlmError]
+    # @return [String] the error's message with secrets removed
+    def safe(error)
+      error.respond_to?(:safe_message) ? error.safe_message : Security::Config.sanitizer.sanitize_error(error.message)
+    end
 
     # Determines if an error is retryable
     # @param error [StandardError] The error to check

@@ -114,6 +114,10 @@ module Agentic
     # global configuration with agentic's OpenAI credentials laid over it,
     # then every {#ruby_llm} block. The global configuration is untouched.
     #
+    # RubyLLM's own retries are off (max_retries 0, after the blocks):
+    # agentic's RetryHandler is the one retry layer, and every attempt it
+    # makes is journaled (ADR-027 point 6, #164).
+    #
     # A custom base URL always gets its own OpenAI key (the agentic token, or
     # a placeholder local endpoints ignore), so a key from RubyLLM's global
     # configuration is never sent to another host.
@@ -129,6 +133,7 @@ module Agentic
           config.openai_api_key = access_token || "local"
         end
         @ruby_llm_settings.each { |settings| settings.call(config) }
+        config.max_retries = 0
       end
     end
 
