@@ -21,42 +21,30 @@ module Agentic
 
     attr_reader :capabilities, :providers
 
-    # The content hash of a capability: its specification plus its
-    # implementation's code (ADR-027 point 2). Code is read as compiled
-    # instructions, so moving it to another line changes nothing, but
-    # changing it does. Values a Proc closes over can't be read, so two
-    # closures from the same code hash alike; their specifications must
-    # differ for the registry to tell them apart.
+    # The content hash of a capability (ADR-027 point 2): its
+    # specification, the code of its rules, and what its implementation is
+    # ({ContentIdentity}: normalized source of the implementation, its
+    # ancestors and singleton methods, and the constants it names). The
+    # same on every Ruby from 3.3 to 4.1; moving or reformatting code
+    # changes nothing. For what it can't see (values a closure captured,
+    # runtime state), see ContentIdentity.
     # @param capability [CapabilitySpecification]
     # @param provider [CapabilityProvider, nil]
+    # @param composition [Hash, nil] for a composed capability: its
+    #   compose_fn's code and its dependencies' content hashes
     # @return [String] SHA-256 hex digest
-    def self.content_hash(capability, provider)
-      spec = capability.to_h.merge(rules: capability.rules.keys.map(&:to_s).sort)
-      Digest::SHA256.hexdigest(JSON.generate([JSON.parse(JSON.generate(spec)), implementation_code(provider&.implementation)]))
+    def self.content_hash(capability, provider, composition: nil)
+      spec = JSON.parse(JSON.generate(capability.to_h))
+      identity = {"spec" => spec, "rules" => ContentIdentity.plain(capability.rules),
+                  "implementation" => composition || ContentIdentity.of(provider&.implementation)}
+      Digest::SHA256.hexdigest(JSON.generate(identity))
     end
 
     # @param implementation [Proc, Class, nil]
-    # @return [String] the implementation's code, without file paths or line numbers
+    # @return [String] what the implementation is, as canonical JSON
+    #   (ContentIdentity.of); no file paths or line numbers
     def self.implementation_code(implementation)
-      code = case implementation
-      when Proc then [instructions_of(implementation)]
-      when Class
-        methods = implementation.instance_methods(false) + implementation.private_instance_methods(false)
-        [implementation.name.to_s] + methods.sort.map { |m| instructions_of(implementation.instance_method(m)) }
-      else [implementation.class.name]
-      end
-      code.join("\n")
-    end
-
-    # @param callable [Proc, UnboundMethod]
-    # @return [String]
-    def self.instructions_of(callable)
-      if defined?(RubyVM::InstructionSequence) && (iseq = RubyVM::InstructionSequence.of(callable))
-        iseq.disasm.lines.reject { |l| l.start_with?("== disasm") }
-          .map { |l| l.gsub(/\(\s*\d+\)/, "").gsub(/\[[A-Za-z]+\]/, "").rstrip }.join("\n")
-      else
-        callable.source_location.inspect
-      end
+      JSON.generate(ContentIdentity.of(implementation))
     end
 
     def initialize
@@ -257,8 +245,13 @@ module Agentic
         end
       )
 
-      # Register the composed capability
-      register(composed_capability, composed_provider)
+      # Register the composed capability. Its identity is its compose_fn
+      # and its parts' content hashes: the provider above is the same
+      # wrapper for every composition
+      validate_capability!(composed_capability)
+      identity = {"scheme" => ContentIdentity::SCHEME, "compose_fn" => ContentIdentity.of_callable(compose_fn),
+                  "dependencies" => dependencies.map { |dep| [dep[:name], dep[:version], content_hash(dep[:name], dep[:version])] }}
+      store(composed_capability, composed_provider, self.class.content_hash(composed_capability, nil, composition: identity), standard: false)
     end
 
     # Clear all registered capabilities

@@ -577,6 +577,21 @@ version raises `Agentic::Errors::CapabilityConflictError`; register the
 change as a new version. `Agentic.reset_assembly!` empties the registry
 (for test suites).
 
+A capability's **content hash** is part of every composition's identity,
+so changed code never inherits old evidence. It covers the specification,
+its rules' code, and what the implementation is (`Agentic::ContentIdentity`):
+the normalized source of a lambda, or of a class's methods, its mixins',
+superclasses' and singleton methods, plus the value of each constant the
+code names (a prompt in a constant counts) and, for your own modules, their
+code (a lambda that delegates to `Service.call` hashes `Service`). A composed
+capability's hash covers its `compose_fn` and its parts' hashes. Source
+text, not compiled code, so the hash is the same on Ruby 3.3 to 4.1 and
+doesn't change when code moves. **What it can't see:** values a closure
+captured, instance variables and other runtime state, constants holding
+objects that aren't plain data, and code with no source file (eval'd
+code falls back to compiled instructions, which change with the Ruby
+version). When such a part's behaviour changes, give it a new version.
+
 ### Agent Assembly Engine
 
 The assembly engine dynamically constructs agents based on task requirements:
