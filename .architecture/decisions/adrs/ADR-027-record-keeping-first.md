@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-24; revised 2026-12-28 after the synthesis review)
+Proposed (2026-12-24; revised 2026-12-28 after the synthesis review and E8 stage A)
 
 Ends the design freeze of ADR-026 for the record-keeping changes in Phase 1 only. Phases 2 and 3 stay frozen until their experiments report. Draws on:
 * the research synthesis "Self assembling primitives synthesis" (`~/src/autogenetica/reports/`, December 2026);
@@ -85,7 +85,14 @@ These changes follow from the settled part of the research and from our own fail
    * **A retry hides the failure before it.** On replay, `ExecutionJournal` keeps only the latest `agent_built` per task, and deletes the earlier failure when the task later succeeds. Every attempt must stay a trial, with its own composition and outcome. If composition A fails and B then succeeds, A keeps its failure.
    * **A replaced part inherits its predecessor's record.** `AgentCapabilityRegistry#register` silently replaces a capability with the same name and version. Registering different content under an existing name and version must be refused; names and versions are never reused. Content hashes (point 2) make the difference visible either way.
 8. **A plan is its own record.** The analysis plan (comparison, minimum gain, decision rule, sample size, stopping rule) is written and hashed before any evidence. A verdict points to its plan, and a verdict whose plan postdates its first trial is invalid. The trial runner's `manifest.json` already records the plan; this makes it a first-class record.
-9. **Mark the outside items in code.**
+9. **Close the gaps E8 stage A found** (a no-model probe of ten suspected faults on `main` at `1bdfbee`, in `~/src/autogenetica/experiments/`; nine exposed a fault, and points 1–8 cover five):
+   * **Record requested and attached parts separately.** A part that fails to attach is currently recorded as present. Stop or flag the run when the two differ.
+   * **Give every event and attempt a stable id,** kept if the event is written again, and drop repeats before summing results or cost. A success written twice is currently counted once but charged twice.
+   * **Prefix trial ids with their run's id.** Two trial runs both numbered from `t00001` currently collide in one ledger, and the second is dropped.
+   * **Report an invalid comparison as `inconclusive`, never `reject`.** At a ceiling, the verdict currently says "reject" even when it's marked invalid (#168).
+
+   The probe becomes a regression spec when Phase 1 is built.
+10. **Mark the outside items in code.**
    * Name the eight outside items in `ARCHITECTURE` docs and in the code that touches them: the judge, hidden checks, the rules of proof, the safety floor, authoritative records, the rule for changing them, budget, and restore.
    * Make sure nothing in agentic's runtime writes them.
    * The trial runner already keeps the judge out of reach. Enforcing this for the runtime journal is Phase 2 work.
@@ -97,15 +104,23 @@ These changes follow from the settled part of the research and from our own fail
 
 ### Phase 2: prove the gate (after E8, then a redesigned E7)
 
-Promotion and grants depend on verdicts being able to tell good changes from bad ones. Two experiments come first, in this order:
-* **E8 (#170, new):** can the system tell what actually ran, and catch a wrong promotion? This needs Phase 1's records and is cheap. The review recommends it as the first experiment.
-* **E7 (#161), redesigned.** As written, E7 asks only whether accepted changes beat rejected ones, so it would pass a gate that accepts harmful changes as long as it rejects worse ones. It also never tests the locked gate on real changes. The redesign compares accepted changes with the unchanged baseline as well, and runs the locked gate on real candidates.
+Promotion depends on verdicts being able to tell good changes from bad ones. The designs are in `~/src/autogenetica/experiments/Three experiments before ADR-027.md`, which replaces the synthesis's versions. In order:
+* **E8 (#170):**
+  * **Stage A** (today's records) has run; see Phase 1 point 9.
+  * **Stage B** is Phase 1's acceptance test. 60 cases are written by an outsider: 24 faulty, 24 sound twins and 12 neutral. They're driven through the real assembly, journal and runner with a scripted model.
+  * **Passing requires:** no wrong promotion, every required field and total right, and at least 22 of 24 sound twins allowed.
+  * **Any wrong promotion or misattributed attempt blocks Phase 2.**
+* **E7 (#161), redesigned:**
+  * **Comparisons:** each candidate is compared with fresh baseline runs of the unchanged system, and the gate's choices are checked on unseen tasks, rejects included.
+  * **Planted cases:** faults, harmless rewordings and known improvements, plus tampering checks run separately.
+  * **Decision:** an ordered table, where "rejected" means every valid change that wasn't promoted, inconclusive included.
+  * **The gate's rule changes for E7:** a change is accepted when its gain is significantly above zero, and the minimum gain is reported separately. Requiring the measured gain to reach the minimum would fail a change whose true gain equals the minimum about half the time.
 
-Until both show the gate works on tasks it never saw, and stops planted faults and cheats:
+Until both pass:
 * **No automatic promotion.** The ledger may *recommend*, but a person approves any change to the default composition.
 * **No grants.**
 
-When E7 passes:
+**What passing E7 allows: recommendations only.** The gate may recommend, and a person decides. E7's short tasks can't measure harm, and passing them says nothing about wider permissions. So **grants need their own safety and enforcement test** before any are issued, a future experiment. When it passes:
 * **Grants** follow the synthesis's guarantees. A grant covers one kind of change, one exact configuration and named resources. It expires, can be revoked without the system's cooperation, never widens itself, and is enforced outside the process it limits.
 * **The approval rule** follows the table in the research report "Earned autonomy and safety", not the synthesis's one-line shortcut, which the review found unsafe. In outline:
   * A change that can be undone, stays within existing powers, came from trusted input and touches no check **may** be approved by an outside check, **except** changes to always-loaded instructions, scripted skills, or core code, which always need a person.
@@ -114,7 +129,7 @@ When E7 passes:
 
 ### Phase 3: decide on parts (after E6, E3 and E1)
 
-Whether a catalogue of parts is worth building at all is E6's question (#162): do assembled parts beat simply retrying, at equal cost? E6 also needs redesign before it runs. As written, its 5-point kill threshold would discard a true 5-point gain about half the time, so the kill must rest on the interval (stop only if the upper bound falls below the minimum worthwhile gain). Its arms' budgets must also be stated unambiguously. Until E6 answers, and only if the gate has passed E8 and E7:
+Whether a catalogue of parts is worth building at all is E6's question (#162): do assembled parts beat simply retrying, at equal cost? Its redesign (in the experiments document above) has three systems: kept parts, retry, and a facts file. They're compared at equal cost per use, over eight independent searches each, and it decides on the interval: do not build if the upper limit against either rival is below 5 points. It reliably finds a lead of about 10 to 15 points, and won't settle 5. **Do the cost sums for the real number of uses (N) first**, since they may show it isn't worth running. Until E6 answers, and only if the gate has passed E8 and E7:
 * **Capabilities stay as they are,** inert on the default path (#160). Whether they should reach the model (as content, as a contract, or as tools), and where, is E3's question (#157).
 * **Selection and exploration** (#160 point 3): "what to try" will be separated from "what to trust", and the exploration policy replaced. This waits for evidence that there's anything worth exploring, since exploring faster for "didn't crash" is worse than not exploring.
 * **Per-part effects** are estimated only if E1 (#156) finds part-level records predict compositions never seen before. Otherwise the whole composition stays the unit of evidence.
