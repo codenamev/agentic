@@ -721,7 +721,12 @@ survived (ADR-025).
    is kept), keyed by the attempt's id, plus verdicts. Totals per
    composition are computed from the trials when read, grouped under the
    task's *signature* (its role plus its requirement names), which is only
-   a label. Folding the same journal again changes nothing.
+   a label. Folding the same journal again changes nothing, and a later
+   fold may change only a trial's verdict (`passed`, `failed`,
+   `verdict_source`); one that would change anything else under a recorded
+   attempt id is kept in `ledger.conflicts` and the trial stays as it was.
+   A trial is charged to the composition its journal recorded, its id
+   recomputed; an attempt whose agent build failed is charged to none.
 
    **Completing a task is never success.** Each trial keeps `completed`,
    `passed`, `failed`, `truncated`, `errored` and `declined` apart

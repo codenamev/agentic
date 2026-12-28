@@ -140,17 +140,58 @@ RSpec.describe Agentic::CompositionLedger do
       expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, successes: 1)
     end
 
-    it "takes the trial runner's judge from trial_record lines" do
-      path = File.join(dir, "trial.jsonl")
+    # A trial run's layout: <run>/manifest.json, <run>/plan.json and
+    # <run>/trials/<trial id>.jsonl
+    def trial_journal(run_dir, manifest_plan: nil, chosen_by: "trial")
+      plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
+      FileUtils.mkdir_p(File.join(run_dir, "trials"))
+      plan.write(File.join(run_dir, "plan.json"))
+      File.write(File.join(run_dir, "manifest.json"), JSON.generate("run_id" => "run", "plan" => manifest_plan || plan.reference))
+      path = File.join(run_dir, "trials", "run-t00001.jsonl")
       journal = Agentic::ExecutionJournal.new(path: path)
-      journal.record(:agent_built, task_id: "run-t00001", signature: signature, composition_id: a.id, composition: a.to_h, chosen_by: "trial", reason: "r")
+      journal.record(:agent_built, task_id: "run-t00001", signature: signature, composition_id: a.id, composition: a.to_h, chosen_by: chosen_by, reason: "r")
       journal.record(:task_succeeded, task_id: "run-t00001", description: "add", output: "5")
-      journal.record(:trial_record, record: {trial_id: "run-t00001", scored: true, passed: false})
+      journal.record(:trial_record, record: {trial_id: "run-t00001", run_id: "run", scored: true, passed: false})
       journal.record(:plan_completed, plan_id: "run-t00001", status: "completed")
+      Agentic::ExecutionJournal.replay(path: path)
+    end
 
-      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+    it "takes the trial runner's judge from trial_record lines, which outrank an evaluation" do
+      ledger.fold(trial_journal(File.join(dir, "trial")), evaluation: evaluation("run-t00001" => true))
 
       expect(ledger.trials.first).to include("passed" => false, "failed" => true, "verdict_source" => "trial judge")
+    end
+
+    it "ignores trial_record lines outside a trial run, or whose run's plan doesn't match its manifest" do
+      ledger.fold(trial_journal(File.join(dir, "forged"), manifest_plan: {"sha256" => "0" * 64}))
+      ledger.fold(trial_journal(File.join(dir, "runtime"), chosen_by: "default"))
+
+      expect(ledger.trials.map { |t| t["passed"] }).to eq([nil, nil])
+    end
+
+    it "lets a later fold change only a trial's verdict, keeping anything else as a conflict" do
+      state = replay([[a, :failure]])
+      ledger.fold(state)
+      forged = Agentic::ExecutionJournal.new(path: File.join(dir, "forged.jsonl"))
+      forged.record(:agent_built, task_id: state.attempts.first.task_id, signature: signature, composition: a.to_h, chosen_by: "default")
+      forged.record(:task_succeeded, id: state.attempts.first.id, task_id: state.attempts.first.task_id, description: "Write", output: "ok")
+      forged.record(:plan_completed, plan_id: "p", status: "completed")
+
+      expect(ledger.fold(Agentic::ExecutionJournal.replay(path: forged.path), evaluation: evaluation(state.attempts.first.task_id => true))).to eq([])
+      expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, successes: 0, failures: 1)
+      expect(ledger.conflicts).to contain_exactly(include("id" => state.attempts.first.id, "fields" => include("completed", "truncated")))
+    end
+
+    it "charges a trial to the composition the journal recorded, not to the id it claims" do
+      path = File.join(dir, "claims.jsonl")
+      journal = Agentic::ExecutionJournal.new(path: path)
+      journal.record(:agent_built, task_id: "t", signature: signature, composition_id: b.id, composition: a.to_h, chosen_by: "default")
+      journal.record(:task_succeeded, task_id: "t", description: "d", output: "ok")
+      journal.record(:plan_completed, plan_id: "p", status: "completed")
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+
+      expect(ledger.trials.first).to include("composition_id" => a.id, "claimed_composition_id" => b.id)
+      expect(ledger.lookup(signature).entries.keys).to eq([a.id])
     end
 
     it "counts a reply cut off by the output limit as a failure, whatever an evaluation says" do

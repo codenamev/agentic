@@ -136,8 +136,9 @@ module Agentic
     # @!attribute [r] number
     #   @return [Integer] 1 for a task's first attempt, 2 for its retry, ...
     # @!attribute [r] build
-    #   @return [Hash, nil] the agent_built entry the attempt ran under; nil
-    #     for agents assembly didn't pick, and for journals before 0.5
+    #   @return [Hash, nil] the agent_built entry the attempt ran under (each
+    #     entry serves one attempt); nil for agents assembly didn't pick, for
+    #     an attempt whose build failed, and for journals before 0.5
     # @!attribute [r] outcome
     #   @return [Hash] the task_succeeded, task_failed or task_declined entry
     # @!attribute [r] plan_id
@@ -235,7 +236,11 @@ module Agentic
 
     # Appends an event to the journal - locked, flushed, and fsynced.
     # Every line gets a stable id (a UUID unless the payload names one), so
-    # a line written twice is read once (ADR-027 point 9).
+    # a line written twice is read once (ADR-027 point 9). A payload's id:
+    # is the line's identity: give one only to a line that is the same
+    # event if written again (the trial runner names each trial's outcome
+    # line by its trial id). Replay reports a different line under an id
+    # already used as damage.
     #
     # @note Concurrency contract: thread-safe (a Mutex serializes
     #   writers in-process) AND cross-process safe (flock serializes
@@ -308,8 +313,10 @@ module Agentic
     # fails. Audit tools that WANT to fail on damage pass
     # mode: :strict and get a JournalDamagedError naming the line.
     #
-    # A line whose id was already read is a repeat and is dropped before
-    # anything is summed. Lines from before ids existed are identified by
+    # A line that repeats one already read (same id, same content) is
+    # dropped before anything is summed. A different line under an id
+    # already read is damage: reported, and kept under an id of its own
+    # ("<id>@<line>"). Lines from before ids existed are identified by
     # their content, so a byte-identical repeat is dropped too.
     #
     # @param path [String] The journal file to replay
@@ -378,9 +385,20 @@ module Agentic
           state.damage << {line: line_number, reason: "not an object"}
           next
         end
-        next if seen[entry[:id]]
+        if (first = seen[entry[:id]])
+          # A repeat of the same line is read once (ADR-027 point 9). A
+          # different line under an id already read is damage, never
+          # silently dropped: it is kept under an id of its own.
+          next if first[:entry] == entry
 
-        seen[entry[:id]] = true
+          if mode == :strict
+            raise Errors::JournalDamagedError.new("line reuses the id of line #{first[:line]}", line_number: line_number)
+          end
+          state.damage << {line: line_number, reason: "id #{entry[:id]} already used by line #{first[:line]}"}
+          entry[:id] = "#{entry[:id]}@#{line_number}"
+        end
+
+        seen[entry[:id]] = {entry: entry, line: line_number}
         state.events << entry
         if entry[:task_id] && entry[:description]
           state.descriptions[entry[:task_id]] = entry[:description]
@@ -395,7 +413,9 @@ module Agentic
         if OUTCOME_EVENTS.include?(entry[:event])
           number = open_attempts.count { |a| a[:task_id] == entry[:task_id] } +
             state.attempts.count { |a| a.task_id == entry[:task_id] } + 1
-          open_attempts << {id: entry[:id], task_id: entry[:task_id], number: number, build: builds[entry[:task_id]], outcome: entry}
+          # An attempt runs under the agent_built line before it, once: a
+          # retry whose build failed has none, and is charged to nothing
+          open_attempts << {id: entry[:id], task_id: entry[:task_id], number: number, build: builds.delete(entry[:task_id]), outcome: entry}
         end
 
         case entry[:event]

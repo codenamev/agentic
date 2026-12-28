@@ -396,4 +396,65 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       end
     end
   end
+
+  # M6: evidence can be misattributed or rewritten (security B1, B2, B3, G1; systems R5)
+  describe "M6: evidence stays with the attempt that produced it" do
+    let(:failed) { {error: "boom", error_type: "Agentic::Errors::LlmInvalidRequestError"} }
+
+    it "doesn't let a re-fold that reuses an attempt id turn a failure into a pass (security B1)" do
+      fold(journal("run.jsonl", comp_a, event: :task_failed, outcome: failed))
+      first = ledger.trials.first
+      forged = journal("forged.json", comp_a, event: :task_succeeded, task_id: first["task_id"], outcome: {id: first["id"]},
+        extra: [[:trial_record, {record: {trial_id: first["task_id"], scored: true, passed: true}}]])
+      fold(forged, evaluation: evaluation(first["task_id"] => true))
+
+      expect(ledger.lookup(signature)[comp_a.id]).to have_attributes(successes: 0, failures: 1)
+    end
+
+    it "reports a different line under an id already used as damage, and keeps it (security B3)" do
+      path = File.join(dir, "run.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      j.record(:agent_built, task_id: "t1", description: "d", composition_id: comp_a.id, signature: signature, composition: comp_a.to_h, chosen_by: "default")
+      j.record(:task_started, id: "dup", task_id: "t1", description: "d")
+      j.record(:task_failed, id: "dup", task_id: "t1", description: "d", **failed)
+      j.record(:plan_completed, plan_id: "p", status: "failed")
+      state = Agentic::ExecutionJournal.replay(path: path)
+
+      expect(state.damage).not_to be_empty
+      expect(state.failed_task_ids).to eq(["t1"])
+      expect { Agentic::ExecutionJournal.replay(path: path, mode: :strict) }.to raise_error(Agentic::Errors::JournalDamagedError)
+    end
+
+    it "charges a failed agent build to no composition (systems R5)" do
+      path = File.join(dir, "run.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      j.record(:agent_built, task_id: "t1", description: "d", composition_id: comp_a.id, signature: signature, composition: comp_a.to_h, chosen_by: "default")
+      j.record(:task_failed, task_id: "t1", description: "d", **failed)
+      j.record(:task_failed, task_id: "t1", description: "d", error: "agent build failed") # resolve_agent raised: no agent_built
+      j.record(:plan_completed, plan_id: "p", status: "failed")
+      state = Agentic::ExecutionJournal.replay(path: path)
+      fold(path)
+
+      expect(state.attempts.map { |at| at.build&.dig(:composition_id) }).to eq([comp_a.id, nil])
+      expect(ledger.lookup(signature)[comp_a.id]).to have_attributes(failures: 1)
+    end
+
+    it "recomputes the composition id instead of trusting the journal's claim (security G1)" do
+      path = File.join(dir, "g.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      j.record(:agent_built, task_id: "t1", description: "d", composition_id: comp_b.id, signature: signature, composition: comp_a.to_h, chosen_by: "default")
+      j.record(:task_succeeded, task_id: "t1", description: "d", output: "ok")
+      j.record(:plan_completed, plan_id: "p", status: "completed")
+      fold(path, evaluation: evaluation("t1" => true))
+
+      expect(ledger.trials.first["composition_id"]).to eq(comp_a.id)
+      expect(ledger.lookup(signature)[comp_b.id]).to be_nil
+    end
+
+    it "ignores a trial_record line in a journal that isn't a trial run's (security B2, C3)" do
+      fold(journal("run.jsonl", comp_a, event: :task_succeeded, extra: [[:trial_record, {record: {trial_id: "t1", scored: true, passed: true}}]]))
+
+      expect(ledger.lookup(signature)[comp_a.id]).to have_attributes(successes: 0, unjudged: 1)
+    end
+  end
 end

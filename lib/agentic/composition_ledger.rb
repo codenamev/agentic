@@ -56,6 +56,12 @@ module Agentic
     # Trial fields kept when nil: nil says "unjudged" or "unknown"
     KEPT_NIL = %w[passed finish_reason].freeze
 
+    # Trial fields a later fold may change
+    VERDICT_FIELDS = %w[passed failed verdict_source].freeze
+
+    # Trial fields that say where a record came from, not what happened
+    PROVENANCE_FIELDS = %w[journal].freeze
+
     # One composition's totals within a signature, computed from its trials
     # @!attribute [r] composition_id
     #   @return [String]
@@ -189,12 +195,24 @@ module Agentic
     # before a retry's success is kept.
     #
     # Folding again is safe: trials are keyed by the attempt's stable id, so
-    # nothing is counted or charged twice. A later fold carrying a verdict
-    # source re-scores the trials it judges; a fold without one never
-    # un-judges a trial.
+    # nothing is counted or charged twice. A later fold may change only a
+    # trial's verdict fields ("passed", "failed", "verdict_source"): one
+    # carrying a verdict source re-scores the trials it judges, and one
+    # without never un-judges a trial. A fold whose attempt under a
+    # recorded id differs in anything else (its outcome, composition, task,
+    # cost) leaves the trial as it was and is kept in {#conflicts}.
     #
-    # Verdict sources: trial_record lines in the journal (the trial
-    # runner's judge), then the evaluation report.
+    # A trial is charged to the composition its journal recorded, with the
+    # id recomputed from that composition (a claimed id that differs is
+    # kept as "claimed_composition_id"). An attempt with no agent_built of
+    # its own (a build that failed) is charged to none.
+    #
+    # Verdict sources: trial_record lines (the trial runner's judge), then
+    # the evaluation report. A trial_record counts only in a trial run's
+    # journal: under <run>/trials/, next to the run's manifest.json and a
+    # plan.json that matches the hash the manifest recorded, for an
+    # attempt the runner built (chosen_by "trial", plan id = trial id),
+    # whose trial id carries the run's id. The judge outranks an evaluation.
     #
     # @param state [ExecutionJournal::ReplayedState] a replayed journal
     # @param evaluation [RubyLLM::Evaluation::Report, nil] optional. Each
@@ -204,7 +222,7 @@ module Agentic
     # @return [Array<String>] ids of the trials this call added or re-scored
     # @raise [Errors::LedgerDamagedError] when the file isn't a ledger
     def fold(state, evaluation: nil)
-      judged = journal_verdicts(state).merge(evaluation_verdicts(evaluation))
+      judged = {judge: journal_verdicts(state), evaluation: evaluation_verdicts(evaluation)}
 
       update do |data|
         forgotten = data["forgotten"].to_h { |id| [id, true] }
@@ -214,17 +232,19 @@ module Agentic
           record = trial_record(data, state, attempt, judged)
           next unless record
 
-          record = JSON.parse(JSON.generate(record))
-          existing = data["trials"][attempt.id]
-          if existing && !existing["passed"].nil? && record["passed"].nil?
-            record = record.merge(existing.slice("passed", "failed", "verdict_source"))
-          end
-          next if existing == record
+          record = refold(data, JSON.parse(JSON.generate(record)))
+          next if record.nil? || data["trials"][attempt.id] == record
 
           data["trials"][attempt.id] = record
           attempt.id
         end
       end
+    end
+
+    # @return [Array<Hash>] folds that tried to change a recorded trial's
+    #   evidence ("id", "journal", "fields"); the trial was left as it was
+    def conflicts
+      read["conflicts"]
     end
 
     # Records an analysis plan before any of its evidence exists (ADR-027
@@ -332,7 +352,8 @@ module Agentic
     private
 
     def empty
-      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "forgotten" => [], "legacy" => nil}
+      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "forgotten" => [],
+       "conflicts" => [], "legacy" => nil}
     end
 
     def now
@@ -432,20 +453,50 @@ module Agentic
     # The trial record of one attempt; nil for attempts that are not evidence
     def trial_record(data, state, attempt, judged)
       build = attempt.build
-      return nil unless build && build[:signature] && attempt.plan_id
+      return nil unless build && build[:signature] && build[:composition] && attempt.plan_id
 
-      composition = Composition.from_h(build[:composition] || {})
-      id = build[:composition_id] || composition.id
+      composition = Composition.from_h(build[:composition])
+      id = composition.id
       data["compositions"][id] ||= JSON.parse(JSON.generate(composition.to_h))
       line = attempt.outcome
-      Outcome.classify(line, judged[attempt.task_id]).merge(
+      verdict = (judged[:judge][attempt.task_id] if trial_built?(attempt)) || judged[:evaluation][attempt.task_id]
+      Outcome.classify(line, verdict).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
-        "signature" => build[:signature], "composition_id" => id, "chosen_by" => build[:chosen_by],
+        "signature" => build[:signature], "composition_id" => id,
+        "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),
+        "chosen_by" => build[:chosen_by],
         "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
         "model" => line[:model], "cost" => line[:cost].is_a?(Numeric) ? line[:cost] : nil,
         "tokens" => line[:total_tokens].is_a?(Integer) ? line[:total_tokens] : nil,
         "llm_attempts" => line[:llm_attempts], "started_at" => build[:at], "at" => line[:at], "journal" => state.path
       ).reject { |key, value| value.nil? && !KEPT_NIL.include?(key) }
+    end
+
+    # A trial run's attempt: built by the runner, its plan id its trial id
+    def trial_built?(attempt)
+      attempt.build[:chosen_by] == "trial" && attempt.plan_id == attempt.task_id
+    end
+
+    # The record to keep for a trial that may already be held: only its
+    # verdict fields may change, and a fold without a verdict never
+    # un-judges it. nil (and a conflict kept) when anything else differs.
+    def refold(data, record)
+      existing = data["trials"][record["id"]]
+      return record unless existing
+
+      fixed = ->(trial) { trial.except(*VERDICT_FIELDS, *PROVENANCE_FIELDS) }
+      unless fixed.call(existing) == fixed.call(record)
+        changed = (existing.keys | record.keys).reject { |key| existing[key] == record[key] } - VERDICT_FIELDS - PROVENANCE_FIELDS
+        conflict = {"id" => record["id"], "journal" => record["journal"], "fields" => changed.sort}
+        unless data["conflicts"].include?(conflict)
+          data["conflicts"] << conflict
+          Agentic.logger.warn("Ledger: #{record["journal"]} changes trial #{record["id"]} (#{changed.sort.join(", ")}); kept the recorded trial")
+        end
+        return nil
+      end
+
+      verdict = record["passed"].nil? ? existing.slice(*VERDICT_FIELDS) : record.slice(*VERDICT_FIELDS)
+      existing.merge(verdict)
     end
 
     def entry(id, composition, pairs)
@@ -464,14 +515,35 @@ module Agentic
       )
     end
 
-    # task id => {passed:, source:} from the journal's own trial_record lines
+    # task id => {passed:, source:} from the trial_record lines of a trial
+    # run's journal; none from any other journal
     def journal_verdicts(state)
+      run_id = trial_run_id(state.path)
+      return {} unless run_id
+
       Array(state.events).each_with_object({}) do |event, verdicts|
         record = event[:record] if event[:event] == "trial_record"
         next unless record.is_a?(Hash) && record[:scored] && record[:trial_id]
+        next unless record[:run_id] == run_id && record[:trial_id].to_s.start_with?("#{run_id}-")
 
         verdicts[record[:trial_id].to_s] = {passed: record[:passed] == true, source: "trial judge"}
       end
+    end
+
+    # The run id of the trial run a journal belongs to: its directory is
+    # <run>/trials, and <run> holds the manifest and the plan it recorded.
+    # nil for any other journal.
+    def trial_run_id(path)
+      return nil unless path && File.basename(File.dirname(path)) == "trials"
+
+      run = File.dirname(path, 2)
+      manifest = JSON.parse(File.read(File.join(run, "manifest.json")))
+      return nil unless manifest.is_a?(Hash) && manifest["run_id"].is_a?(String) && manifest["plan"].is_a?(Hash)
+
+      AnalysisPlan.read(File.join(run, "plan.json"), expected_sha256: manifest["plan"]["sha256"])
+      manifest["run_id"]
+    rescue SystemCallError, JSON::ParserError, ArgumentError
+      nil
     end
 
     # task id => {passed:, source:}: passed only if every trial for it passed

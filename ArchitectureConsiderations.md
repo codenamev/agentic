@@ -125,7 +125,7 @@ The parallel `Learning` stack (`ExecutionHistoryStore`, `PatternRecognizer`, `St
 | Budget | `agentic trial --budget`; tool round and call limits | a person, through options and configuration |
 | Restore copy | none in agentic; keep journals and `ledger.json` under version control or backup | a person |
 
-Nothing in the runtime writes the judge, the hidden checks, the rules of proof, the safety floor, the budget or the restore copy. A run given a workspace refuses to start when its journal, ledger or agent store resolves inside it, symlinks followed (`Agentic::OutsideRecords`, #175), so the agent's artifacts can't overwrite them. One place still lets the runtime touch an authoritative record, Phase 2 work: `ExecutionJournal` is written by the run it records, and folds into the ledger at `plan_completed`.
+Nothing in the runtime writes the judge, the hidden checks, the rules of proof, the safety floor, the budget or the restore copy. A run given a workspace refuses to start when its journal, ledger or agent store resolves inside it, symlinks followed (`Agentic::OutsideRecords`, #175), so the agent's artifacts can't overwrite them. One place still lets the runtime touch an authoritative record, Phase 2 work: `ExecutionJournal` is written by the run it records, and folds into the ledger at `plan_completed`. What a fold can do is narrowed: a trial's verdict comes from a `trial_record` line only in a trial run's journal, next to its manifest and a plan that matches it; a re-fold may change only a trial's verdict fields; and a trial is charged to the composition recomputed from what its journal recorded.
 
 ## Observability System
 
