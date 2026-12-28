@@ -28,12 +28,32 @@ module LedgerHelpers
     end)
   end
 
-  # Records a promote verdict for candidate, resting on the signature's trials
-  # @return [Agentic::Verdict] as recorded
-  def promote!(ledger, signature:, candidate:, current: nil, outcome: "promote", **options)
+  # An analysis plan, recorded in the ledger. Record it before folding the
+  # trials a verdict will cite: a plan the ledger received after them
+  # makes the verdict invalid (ADR-027 point 8). The plan is always the
+  # same, and recording it again keeps the first record.
+  # @return [Agentic::AnalysisPlan]
+  def plan!(ledger)
     plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {},
       stopping_rule: "fixed", created_at: "2000-01-01T00:00:00.000Z")
+    ledger.record_plan(plan)
+    plan
+  end
+
+  # A month from now, as a verdict's validity
+  # @return [Hash]
+  def validity
+    {"expires_at" => (Time.now.utc + 30 * 86_400).iso8601}
+  end
+
+  # Records a verdict for candidate resting on the signature's trials,
+  # under {#plan!}'s plan (recorded here if it wasn't, so then it postdates
+  # the trials and the verdict is invalid)
+  # @return [Agentic::Verdict] as recorded
+  def promote!(ledger, signature:, candidate:, current: nil, outcome: "promote", plan: nil, **options)
+    plan ||= plan!(ledger)
     ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: outcome, signature: signature,
-      candidate: candidate.id, current: current&.id, trials: ledger.trials(signature: signature).map { |t| t["id"] }, **options))
+      candidate: candidate.id, current: current&.id, trials: ledger.trials(signature: signature).map { |t| t["id"] },
+      validity: validity, **options))
   end
 end

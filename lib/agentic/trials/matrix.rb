@@ -35,7 +35,7 @@ module Agentic
     #   ceiling: 0.9                  # a pass rate above it (or below floor) can't
     #   floor: 0.1                    #   show a difference: the verdict is invalid
     #   shares: [{parts: [index, terse], reason: same source}]
-    #   validity: {days: 90, uses: 100, scope: arithmetic tasks, these models}
+    #   validity: {days: 90, scope: arithmetic tasks, these models}
     #
     # A level may set instructions (fragments: id, version, text), blocks
     # (a named content block and its mount point: instructions, input or
@@ -179,7 +179,7 @@ module Agentic
         Array(@data["shares"])
       end
 
-      # @return [Hash] where, for how long and for how many uses a result holds
+      # @return [Hash] where and for how long a result holds ("days", "scope")
       def validity
         {"days" => 90}.merge(@data["validity"] || {})
       end
@@ -204,6 +204,7 @@ module Agentic
           errors << "a verdict compares two versions: one factor with two levels (current, then candidate)"
         end
         errors << "a verdict needs decision.min_gain declared before the run" if verdict? && decision["min_gain"].nil?
+        errors << "validity.uses isn't enforced: a verdict holds until it expires (validity.days)" if validity.key?("uses")
         raise Errors::TrialRefusedError, errors unless errors.empty?
       end
 

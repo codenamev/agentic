@@ -43,14 +43,18 @@ RSpec.describe Agentic::AnalysisPlan do
     expect(plan.comparison).to eq("current" => "c01")
   end
 
-  it "refuses a plan file changed after it was written" do
+  it "refuses a plan file that doesn't match the hash it was recorded under" do
     Dir.mktmpdir do |dir|
       path = File.join(dir, "plan.json")
       plan.write(path)
-      expect(described_class.read(path)).to eq(plan)
+      expect(described_class.read(path, expected_sha256: plan.sha256)).to eq(plan)
 
       File.write(path, File.read(path).sub("0.1", "0.05"))
-      expect { described_class.read(path) }.to raise_error(ArgumentError, /changed after it was written/)
+      expect { described_class.read(path, expected_sha256: plan.sha256) }.to raise_error(ArgumentError, /hash mismatch/)
+
+      # Rewritten with a fresh self-hash, it still isn't the recorded plan
+      described_class.from_h(JSON.parse(File.read(path))).write(path)
+      expect { described_class.read(path, expected_sha256: plan.sha256) }.to raise_error(ArgumentError, /hash mismatch/)
     end
   end
 end

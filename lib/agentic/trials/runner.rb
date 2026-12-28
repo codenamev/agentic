@@ -175,6 +175,8 @@ module Agentic
         FileUtils.mkdir_p(File.join(dir, "trials"))
         judge = @judge || Judge.new(@suite, started_commit: git_head)
         plan = analysis_plan(conditions).write(File.join(dir, "plan.json"))
+        # The ledger stores the plan before any trial runs (ADR-027 point 8)
+        fold_ledger.record_plan(plan) if @fold
         write_json(File.join(dir, "manifest.json"), manifest(conditions, power, requests, judge).merge("run_id" => @run_id, "plan" => plan.reference))
 
         schedule = Design.schedule(conditions, @suite.tasks, repetitions: @repetitions, seed: @seed, interleave: @matrix.verdict?)
@@ -291,7 +293,7 @@ module Agentic
 
       def validity
         limits = @matrix.validity
-        {"expires_at" => (Time.now.utc + limits["days"].to_f * 86_400).iso8601, "uses" => limits["uses"],
+        {"expires_at" => (Time.now.utc + limits["days"].to_f * 86_400).iso8601,
          "scope" => limits["scope"] || "this composition set, these models and this suite",
          "expired_means" => "unknown"}
       end
@@ -442,12 +444,17 @@ module Agentic
       # verdict) and the verdict in the ledger
       # @return [Verdict, nil] the verdict as the ledger recorded it
       def fold!(dir, records, verdict)
-        ledger = @ledger || CompositionLedger.new
+        ledger = fold_ledger
         records.each do |record|
           ledger.fold(ExecutionJournal.replay(path: File.join(dir, "trials", "#{record["trial_id"]}.jsonl")))
         end
         say "Folded #{records.size} trial(s) into #{ledger.path}"
         verdict && ledger.record_verdict(verdict)
+      end
+
+      # @return [CompositionLedger] the ledger fold: true writes to
+      def fold_ledger
+        @fold_ledger ||= @ledger || CompositionLedger.new
       end
 
       def print_summary(summary, dir)

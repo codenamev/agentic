@@ -22,10 +22,11 @@ module Agentic
   # (an error, or a reply cut off by the output limit) counts as a failure.
   # A person's no (a decline) is counted, but is not a run.
   #
-  # A composition is promoted for its signature only by a valid, unexpired
-  # verdict that says promote ({#record_verdict}); a tally of runs never
-  # promotes anything. Selection reads the computed scores
-  # (EvidenceCompositionStrategy).
+  # A composition is promoted for its signature only when its latest valid
+  # verdict is an unexpired promote ({#record_verdict}, {Standing#promotion});
+  # a tally of runs never promotes anything. A verdict rests on judged
+  # trials the ledger holds and on a plan the ledger stored before them.
+  # Selection reads the computed scores (EvidenceCompositionStrategy).
   #
   # The ledger is one JSON file, by default next to the agent store. Every
   # change happens under an exclusive flock on `<path>.lock` and lands by
@@ -100,12 +101,16 @@ module Agentic
     # @!attribute [r] verdicts
     #   @return [Array<Verdict>] verdicts on its compositions, oldest first
     Standing = Data.define(:signature, :entries, :verdicts) do
-      # The verdict that promotes a composition: the latest valid, unexpired
-      # one that says promote. A tally never promotes.
+      # The verdict that promotes a composition. Per candidate, only its
+      # latest valid verdict counts, so a later reject or inconclusive
+      # revokes an earlier promote; an invalid verdict decides nothing.
+      # Among candidates whose latest valid verdict is an unexpired
+      # promote, the most recently decided wins. A tally never promotes.
       # @param now [Time]
       # @return [Verdict, nil]
       def promotion(now = Time.now)
-        verdicts.reverse.find { |verdict| verdict.promotes?(now) }
+        latest = verdicts.select(&:valid).group_by(&:candidate).map { |_, decided| decided.last }
+        latest.select { |verdict| verdict.promotes?(now) }.max_by(&:decided_at)
       end
 
       # @return [String, nil] the promoted composition's id
@@ -216,22 +221,42 @@ module Agentic
       end
     end
 
-    # Records a verdict. It is marked invalid when it rests on trials the
-    # ledger doesn't hold, or when its plan was written after the first of
-    # them (ADR-027 point 8).
+    # Records an analysis plan before any of its evidence exists (ADR-027
+    # point 8). The ledger keeps the plan itself, keyed by its hash, and
+    # the time it received it; {#record_verdict} checks a verdict's plan
+    # against both. Recording the same plan again keeps the first record.
+    # @param plan [AnalysisPlan]
+    # @return [Hash] the stored plan ("sha256", "recorded_at", and the plan's fields)
+    def record_plan(plan)
+      update do |data|
+        data["plans"][plan.sha256] ||= plan.to_h.merge("sha256" => plan.sha256, "recorded_at" => now)
+      end
+    end
+
+    # @param sha256 [String] a plan's hash
+    # @return [Hash, nil] the stored plan
+    def plan(sha256)
+      read["plans"][sha256]
+    end
+
+    # Records a verdict (ADR-027 points 4 and 8). The ledger sets
+    # decided_at; a caller's is ignored. The verdict is recorded invalid,
+    # so it decides nothing, when:
+    # * it cites no trials, or trials the ledger doesn't hold;
+    # * a cited trial ran neither its current nor its candidate
+    #   composition, or comes from another slot, or wasn't judged;
+    # * none of its trials ran the candidate;
+    # * its plan isn't in the ledger ({#record_plan}), doesn't match its
+    #   hash or date, or was recorded after its first trial.
     # @param verdict [Verdict]
     # @return [Verdict] the verdict as recorded
+    # @raise [ArgumentError] for a verdict with no candidate, no signature
+    #   or no expiry, or one that limits its uses (not enforced: verdicts
+    #   expire by date)
     def record_verdict(verdict)
+      check_verdict_shape!(verdict)
       update do |data|
-        held = verdict.trials.filter_map { |id| data["trials"][id] }
-        reasons = []
-        reasons << "#{verdict.trials.size - held.size} of its trials are not in the ledger" if held.size < verdict.trials.size
-        first = held.map { |t| t["started_at"] || t["at"] }.compact.min
-        planned = verdict.plan["created_at"]
-        if planned.nil? || (first && Time.iso8601(planned) > Time.iso8601(first))
-          reasons << "its plan was written after its first trial"
-        end
-        recorded = verdict.invalidate(*reasons)
+        recorded = Verdict.from_h(verdict.to_h.merge("decided_at" => now)).invalidate(*verdict_problems(data, verdict))
         data["verdicts"][recorded.id] = recorded.to_h
         recorded
       end
@@ -301,7 +326,59 @@ module Agentic
     private
 
     def empty
-      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "verdicts" => {}, "forgotten" => [], "legacy" => nil}
+      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "forgotten" => [], "legacy" => nil}
+    end
+
+    def now
+      Time.now.utc.iso8601(3)
+    end
+
+    def check_verdict_shape!(verdict)
+      raise ArgumentError, "a verdict needs a candidate composition id" if verdict.candidate.to_s.empty?
+      raise ArgumentError, "a verdict needs a signature" if verdict.signature.to_s.empty?
+      raise ArgumentError, "a verdict needs validity expires_at" unless time(verdict.validity["expires_at"])
+      return unless verdict.validity.key?("uses")
+
+      raise ArgumentError, "validity uses isn't enforced: a verdict holds until it expires"
+    end
+
+    # Why a verdict can't be relied on; empty when it can
+    def verdict_problems(data, verdict)
+      cited = verdict.trials
+      held = cited.filter_map { |id| data["trials"][id] }
+      ran = [verdict.current, verdict.candidate].compact
+      problems = []
+      problems << "it cites no trials" if cited.empty?
+      problems << "#{cited.size - held.size} of its trials are not in the ledger" if held.size < cited.size
+      {"ran another composition" => ->(t) { !ran.include?(t["composition_id"]) },
+       "are from another slot" => ->(t) { t["signature"] != verdict.signature },
+       "were not judged" => ->(t) { t["passed"].nil? }}.each do |reason, bad|
+        n = held.count(&bad)
+        problems << "#{n} of its trials #{reason}" if n.positive?
+      end
+      problems << "none of its trials ran the candidate" if held.none? { |t| t["composition_id"] == verdict.candidate }
+      problems.concat(plan_problems(data, verdict, held))
+    end
+
+    # A verdict's plan must be the one the ledger stored before its first trial
+    def plan_problems(data, verdict, held)
+      stored = data["plans"][verdict.plan["sha256"].to_s]
+      return ["its plan is not in the ledger"] unless stored
+      return ["its stored plan doesn't match its hash"] unless AnalysisPlan.from_h(stored).sha256 == verdict.plan["sha256"]
+      return ["its plan's date doesn't match the stored plan"] unless stored["created_at"] == verdict.plan["created_at"]
+
+      first = held.filter_map { |t| time(t["started_at"] || t["at"]) }.min
+      planned = [time(stored["created_at"]), time(stored["recorded_at"])]
+      return ["its plan has no readable date"] if planned.any?(&:nil?)
+
+      (first && planned.max > first) ? ["its plan was written after its first trial"] : []
+    end
+
+    # @return [Time, nil] nil for a missing or malformed ISO 8601 time
+    def time(value)
+      Time.iso8601(value.to_s)
+    rescue ArgumentError
+      nil
     end
 
     def read

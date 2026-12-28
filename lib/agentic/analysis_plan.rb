@@ -8,7 +8,9 @@ module Agentic
   # The analysis plan of a comparison, written and hashed before any
   # evidence exists (ADR-027 point 8): what is compared, the minimum gain
   # worth having, the decision rule, the sample size and the stopping rule.
-  # A {Verdict} points to its plan by hash, and is invalid if the plan was
+  # A {Verdict} points to its plan by hash. The ledger stores the plan
+  # itself ({CompositionLedger#record_plan}) before the trials run, and a
+  # verdict is invalid if its plan isn't stored, doesn't match, or was
   # written after the first trial it rests on.
   #
   # The plan is one of the rules of proof, an outside item (ADR-027,
@@ -28,14 +30,22 @@ module Agentic
   # @!attribute [r] created_at
   #   @return [String] ISO 8601 time the plan was written
   AnalysisPlan = Data.define(:comparison, :min_gain, :decision_rule, :sample_size, :stopping_rule, :created_at) do
-    # Reads a plan file, refusing one whose content no longer matches its hash
+    # Reads a plan file, refusing one whose content doesn't match the hash
+    # it was recorded under. A file's own "sha256" only shows the file is
+    # self-consistent: anyone who edits the plan can rewrite it too, so
+    # the expected hash has to come from outside the file (a verdict's
+    # {#reference}, a manifest or the ledger's stored plan).
     # @param path [String]
+    # @param expected_sha256 [String] the hash the plan was recorded under
     # @return [AnalysisPlan]
-    # @raise [ArgumentError] when the file was changed after it was written
-    def self.read(path)
+    # @raise [ArgumentError] when the content doesn't match expected_sha256
+    #   (or the file's own hash)
+    def self.read(path, expected_sha256:)
       data = JSON.parse(File.read(path))
       plan = from_h(data)
-      raise ArgumentError, "#{path} was changed after it was written (hash mismatch)" unless plan.sha256 == data["sha256"]
+      unless plan.sha256 == data["sha256"] && plan.sha256 == expected_sha256
+        raise ArgumentError, "#{path} doesn't match the plan recorded as #{expected_sha256.to_s[0, 12]} (hash mismatch)"
+      end
 
       plan
     end

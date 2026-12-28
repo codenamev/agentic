@@ -250,8 +250,8 @@ RSpec.describe Agentic::Trials::Runner do
     it "writes the hashed plan before the first trial, and a verdict that points to it" do
       stub_model { |body| JSON.generate(body).include?("step by step") ? "4 and 9" : "no" }
       result = runner(matrix: verdict_matrix).run
-      plan = Agentic::AnalysisPlan.read(File.join(result.dir, "plan.json"))
       manifest = JSON.parse(File.read(File.join(result.dir, "manifest.json")))
+      plan = Agentic::AnalysisPlan.read(File.join(result.dir, "plan.json"), expected_sha256: manifest.dig("plan", "sha256"))
       verdict = JSON.parse(File.read(File.join(result.dir, "verdict.json")))
 
       expect(plan).to have_attributes(min_gain: 0.1, sample_size: include("tasks" => 2, "repetitions" => 1))

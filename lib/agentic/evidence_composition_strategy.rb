@@ -14,7 +14,8 @@ module Agentic
   #
   # The pick:
   # * no candidate has evidence for the signature: the default ("default")
-  # * a promoted candidate: it ("evidence")
+  # * a promoted candidate (its latest valid verdict is an unexpired
+  #   promote, CompositionLedger::Standing#promotion): it ("evidence")
   # * otherwise the highest score, untried candidates scoring 0.5, ties
   #   going to default order ("evidence"). A candidate that has failed and
   #   scores below retire_below is never picked while another candidate is
@@ -117,9 +118,7 @@ module Agentic
       end
 
       promoted = candidates.find { |candidate| candidate.id == standing.promoted_id }
-      if promoted
-        return choice(promoted, signature, "evidence", "#{promoted.id} promoted: won #{standing[promoted.id].record}")
-      end
+      return choice(promoted, signature, "evidence", promoted_reason(promoted, standing)) if promoted
 
       pick_by_score(candidates, standing, signature)
     end
@@ -158,6 +157,12 @@ module Agentic
     rescue Errors::LedgerDamagedError => e
       Agentic.logger.warn("#{e.message}; choosing without evidence")
       nil
+    end
+
+    def promoted_reason(promoted, standing)
+      entry = standing[promoted.id]
+      record = entry ? "won #{entry.record}" : "no trials in this slot"
+      "#{promoted.id} promoted by verdict #{standing.promotion.id}: #{record}"
     end
 
     def pick_by_score(candidates, standing, signature)

@@ -763,18 +763,31 @@ under, the judge's identity and version, the full model identity, the
 trials it rests on, an outcome (`promote`, `reject` or `inconclusive`), a
 validity limit with an expiry, and a `valid` flag.
 
-* **Invalid means inconclusive, never reject.** Truncation, a condition at
-  a ceiling or floor, a plan written after the first trial, or trials the
-  ledger doesn't hold make a verdict invalid. What the test alone said is
-  kept as `statistics["test_outcome"]`.
-* **Expired means unknown**, not failed.
-* `ledger.record_verdict(verdict)` checks the plan's time against the
-  ledger's own trials before recording it.
+* **Invalid means inconclusive, never reject.** Truncation, provider
+  errors, a condition at a ceiling or floor in the direction it blocks, or
+  a verdict that doesn't rest on the ledger's own evidence make it invalid.
+  What the test alone said is kept as `statistics["test_outcome"]`.
+* **Expired means unknown**, not failed. Every verdict needs
+  `validity["expires_at"]`; it holds until then. There is no use count.
+* **The latest valid verdict per candidate decides.** A later reject or
+  inconclusive revokes an earlier promote. An invalid verdict decides
+  nothing.
+* `ledger.record_verdict(verdict)` sets `decided_at` itself and records
+  the verdict invalid unless it cites at least one trial, every cited
+  trial is in the ledger, ran the verdict's current or candidate
+  composition, is from the verdict's slot and was judged, and at least one
+  ran the candidate. Its plan must be one the ledger stored
+  (`ledger.record_plan(plan)`) before the first of those trials, with the
+  same hash and date.
 
 A plan (`Agentic::AnalysisPlan`) is written and hashed before any evidence:
 the comparison, the minimum gain, the decision rule, the sample size and
-the stopping rule. The trial runner writes it as `plan.json`, and
-`AnalysisPlan.read` refuses a plan changed after it was written.
+the stopping rule. The trial runner writes it as `plan.json` and, with
+`--fold`, stores it in the ledger before the first trial. A plan file is
+only as good as the hash it is checked against:
+`AnalysisPlan.read(path, expected_sha256:)` refuses one that doesn't match
+the hash it was recorded under (a manifest's, a verdict's or the ledger's),
+since anyone who edits a plan can rewrite its own hash too.
 
 ## Running trials
 

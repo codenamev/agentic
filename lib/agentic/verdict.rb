@@ -36,7 +36,8 @@ module Agentic
   # @!attribute [r] invalid_reasons
   #   @return [Array<String>]
   # @!attribute [r] validity
-  #   @return [Hash] "expires_at", "uses" and "scope"
+  #   @return [Hash] "expires_at" (required by the ledger) and "scope". A
+  #     verdict holds until it expires; it has no use count
   # @!attribute [r] current
   #   @return [String, nil] the current composition's id
   # @!attribute [r] candidate

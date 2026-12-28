@@ -151,6 +151,7 @@ RSpec.describe Agentic::CompositionLedger do
     end
 
     it "promotes a verdict's candidate, and keeps the verdict apart from the totals" do
+      plan!(ledger)
       ledger.fold(replay([[a, :failure], [b, :failure]]))
       verdict = promote!(ledger, signature: signature, candidate: b, current: a)
 
@@ -162,6 +163,7 @@ RSpec.describe Agentic::CompositionLedger do
     end
 
     it "takes an expired verdict as unknown, and promotes nothing on it" do
+      plan!(ledger)
       ledger.fold(replay([[b, :failure]]))
       verdict = promote!(ledger, signature: signature, candidate: b, validity: {"expires_at" => "2001-01-01T00:00:00Z"})
 
@@ -169,18 +171,59 @@ RSpec.describe Agentic::CompositionLedger do
       expect(ledger.lookup(signature).promoted_id).to be_nil
     end
 
-    it "invalidates a verdict whose trials the ledger doesn't hold, or whose plan postdates its first trial" do
+    it "sets decided_at itself, and needs an expiry, a candidate and a signature" do
+      plan!(ledger)
       ledger.fold(replay([[b, :failure]]))
-      late = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed",
-        created_at: (Time.now.utc + 3600).iso8601(3))
+      verdict = promote!(ledger, signature: signature, candidate: b, decided_at: "9999-01-01T00:00:00.000Z")
+
+      expect(Time.iso8601(verdict.decided_at)).to be_within(60).of(Time.now)
+      expect { promote!(ledger, signature: signature, candidate: b, validity: {}) }.to raise_error(ArgumentError, /expires_at/)
+      expect { promote!(ledger, signature: signature, candidate: b, validity: validity.merge("uses" => 3)) }.to raise_error(ArgumentError, /uses/)
+      expect { promote!(ledger, signature: "", candidate: b) }.to raise_error(ArgumentError, /signature/)
+    end
+
+    it "invalidates a verdict whose plan the ledger doesn't hold, or holds only after its first trial" do
+      ledger.fold(replay([[b, :failure]]))
       trials = ledger.trials.map { |t| t["id"] }
+      unrecorded = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.2, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
 
-      postdated = ledger.record_verdict(Agentic::Verdict.new(plan: late.reference, outcome: "promote", trials: trials, signature: signature, candidate: b.id))
-      missing = promote!(ledger, signature: signature, candidate: b, trials: ["nope"])
+      missing = ledger.record_verdict(Agentic::Verdict.new(plan: unrecorded.reference, outcome: "promote", trials: trials,
+        signature: signature, candidate: b.id, validity: validity))
+      postdated = promote!(ledger, signature: signature, candidate: b)
 
+      expect(missing.invalid_reasons).to eq(["its plan is not in the ledger"])
       expect(postdated).to have_attributes(valid: false, outcome: "inconclusive", invalid_reasons: ["its plan was written after its first trial"])
       expect(postdated.statistics).to include("test_outcome" => "promote")
+      expect(ledger.lookup(signature).promoted_id).to be_nil
+    end
+
+    it "invalidates a verdict on missing, foreign, other-slot or unjudged trials, or none" do
+      plan!(ledger)
+      ledger.fold(replay([[b, :failure], [a, :success]]))
+      ids = ledger.trials.to_h { |t| [t["composition_id"], t["id"]] }
+
+      none = promote!(ledger, signature: signature, candidate: b, trials: [])
+      missing = promote!(ledger, signature: signature, candidate: b, trials: [ids[b.id], "nope"])
+      foreign = promote!(ledger, signature: signature, candidate: b, trials: [ids[b.id], ids[a.id]])
+      other_slot = promote!(ledger, signature: "other:slot", candidate: b, trials: [ids[b.id]])
+
+      expect(none.invalid_reasons).to include("it cites no trials", "none of its trials ran the candidate")
       expect(missing.invalid_reasons).to eq(["1 of its trials are not in the ledger"])
+      expect(foreign.invalid_reasons).to eq(["1 of its trials ran another composition", "1 of its trials were not judged"])
+      expect(other_slot.invalid_reasons).to eq(["1 of its trials are from another slot"])
+      expect(ledger.lookup(signature).promoted_id).to be_nil
+    end
+
+    it "lets the latest valid verdict per candidate decide: a later reject revokes a promote" do
+      plan!(ledger)
+      ledger.fold(replay([[b, :failure]]))
+      promote!(ledger, signature: signature, candidate: b)
+      expect(ledger.lookup(signature).promoted_id).to eq(b.id)
+
+      promote!(ledger, signature: signature, candidate: b, trials: [])  # invalid: decides nothing
+      expect(ledger.lookup(signature).promoted_id).to eq(b.id)
+
+      promote!(ledger, signature: signature, candidate: b, outcome: "inconclusive")
       expect(ledger.lookup(signature).promoted_id).to be_nil
     end
   end
