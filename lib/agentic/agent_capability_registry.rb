@@ -45,6 +45,8 @@ module Agentic
       @providers = {}
       @hashes = {}
       @standard = {}
+      # The conflict check and the write it guards happen as one step
+      @lock = Mutex.new
     end
 
     # @param name [String]
@@ -77,7 +79,8 @@ module Agentic
     #   a name and version you already registered
     def register(capability, provider, standard: false)
       validate_capability!(capability)
-      store(capability, provider, self.class.content_hash(capability, provider), standard: standard)
+      hash = self.class.content_hash(capability, provider)
+      @lock.synchronize { store(capability, provider, hash, standard: standard) }
     end
 
     # @param name [String]
@@ -244,16 +247,19 @@ module Agentic
       validate_capability!(composed_capability)
       identity = {"scheme" => ContentIdentity::SCHEME, "compose_fn" => ContentIdentity.of_callable(compose_fn),
                   "dependencies" => dependencies.map { |dep| [dep[:name], dep[:version], content_hash(dep[:name], dep[:version])] }}
-      store(composed_capability, composed_provider, self.class.content_hash(composed_capability, nil, composition: identity), standard: false)
+      hash = self.class.content_hash(composed_capability, nil, composition: identity)
+      @lock.synchronize { store(composed_capability, composed_provider, hash, standard: false) }
     end
 
     # Clear all registered capabilities
     # @return [void]
     def clear
-      @capabilities = {}
-      @providers = {}
-      @hashes = {}
-      @standard = {}
+      @lock.synchronize do
+        @capabilities = {}
+        @providers = {}
+        @hashes = {}
+        @standard = {}
+      end
     end
 
     private

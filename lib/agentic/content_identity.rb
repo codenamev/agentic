@@ -224,7 +224,7 @@ module Agentic
           return :unresolved unless current.is_a?(Module)
 
           inherit = index.zero?
-          pending = current.autoload?(segment, inherit)
+          pending = current.autoload?(segment, inherit) || (inherit && Object.autoload?(segment))
           return [:autoload, pending] if pending
           return :unresolved unless current.const_defined?(segment, inherit)
 

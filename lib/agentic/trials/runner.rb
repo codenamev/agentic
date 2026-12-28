@@ -434,7 +434,7 @@ module Agentic
       def flag_bounds!(verdict, per_condition, current, candidate)
         at = ->(id) { per_condition.dig(id, "bound") }
         outcome = verdict["outcome"]
-        harm = outcome == "reject" && verdict["p_value"].to_f <= verdict["alpha"].to_f && verdict["mean_difference"].to_f.negative?
+        harm = outcome == "reject" && Statistics.harm?(verdict["mean_difference"].to_f, verdict["p_value"].to_f, verdict["alpha"].to_f)
         blocked = if at.call(current) && at.call(current) == at.call(candidate)
           "both conditions at the #{at.call(current)}: the comparison can't show a difference"
         elsif at.call(current) == "ceiling" && (outcome == "promote" || (outcome == "reject" && !harm))

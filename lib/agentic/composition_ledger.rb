@@ -322,12 +322,6 @@ module Agentic
       end
     end
 
-    # @param sha256 [String] a plan's hash
-    # @return [Hash, nil] the stored plan
-    def plan(sha256)
-      read["plans"][sha256]
-    end
-
     # Records a verdict (ADR-027 points 4 and 8). The ledger assigns its id
     # and decided_at; a caller's are ignored, so no verdict overwrites
     # another. A verdict counts only when its judge is listed in the

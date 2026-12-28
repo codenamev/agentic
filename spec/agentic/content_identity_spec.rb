@@ -67,7 +67,7 @@ RSpec.describe Agentic::ContentIdentity do
       expect { described_class.of(IdUser) }.not_to raise_error
       expect(calls).to be_empty
     ensure
-      Object.send(:remove_const, :IdUser) if Object.const_defined?(:IdUser, false)
+      %i[IdUser IdLazyThing].each { |c| Object.send(:remove_const, c) if Object.const_defined?(c, false) || Object.autoload?(c) }
     end
   end
 

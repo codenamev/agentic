@@ -559,4 +559,64 @@ RSpec.describe "ADR-027 second pass" do
       expect(gemspec.runtime_dependencies.map(&:name)).not_to include("prism")
     end
   end
+
+  # Minors that touch the fixes above (integrity m1, m2, m4; maintainability R2-m10, m11, m13)
+  describe "minors" do
+    it "never accepts two different user registrations over a standard capability (m1, r_race.rb)" do
+      spec = Agentic::CapabilitySpecification.new(name: "text_generation", description: "t", version: "1.0.0")
+      std = Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { "standard" })
+      mine = Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { "mine" })
+      theirs = Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { "theirs" })
+      # A real IO, as in production: the log write between check and store is where threads switched
+      allow(Agentic).to receive(:logger).and_return(Logger.new(File.join(dir, "log.txt")))
+      both = 400.times.count do
+        registry = Agentic::AgentCapabilityRegistry.send(:new)
+        registry.register(spec, std, standard: true)
+        refused = Queue.new
+        gate = Queue.new
+        threads = [mine, theirs].map do |provider|
+          Thread.new do
+            gate.pop
+            registry.register(spec, provider)
+          rescue Agentic::Errors::CapabilityConflictError
+            refused << true
+          end
+        end
+        2.times { gate << true }
+        threads.each(&:join)
+        refused.empty?
+      end
+
+      expect(both).to eq(0)
+    end
+
+    it "refuses a record under a workspace that differs only in case and doesn't exist yet (m2, b4_case2.rb)" do
+      workspace = File.join(dir, "out", "Run")
+      record = File.join(dir, "out", "run", "ledger.json")
+
+      expect { Agentic::OutsideRecords.check!(workspace, "ledger" => record) }.to raise_error(Agentic::Errors::RecordInWorkspaceError)
+    end
+
+    it "hashes a capability without loading an autoload or calling const_missing (m4, r_ci.rb e/f)" do
+      lazy = File.join(dir, "heavy.rb")
+      File.write(lazy, "raise 'heavy.rb loaded while hashing'\n")
+      Object.autoload(:RevHeavy, lazy)
+      stub_const("RevLazy", Module.new { define_singleton_method(:const_missing) { |_| raise "boom" } })
+      source = File.join(dir, "cap.rb")
+      File.write(source, "REV_SIDE = ->(_) { [RevHeavy, RevLazy::Thing] }\n")
+      load source
+      spec = Agentic::CapabilitySpecification.new(name: "side", description: "s", version: "1.0.0")
+
+      expect { Agentic::AgentCapabilityRegistry.instance.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: REV_SIDE)) }
+        .not_to raise_error
+    ensure
+      %i[REV_SIDE RevHeavy].each { |c| Object.send(:remove_const, c) if Object.const_defined?(c, false) || Object.autoload?(c) }
+    end
+
+    it "drops dead code and keeps one harm rule (R2-m10, R2-m11, R2-m13)" do
+      expect(Agentic::AgentCapabilityRegistry).not_to respond_to(:implementation_code)
+      expect(ledger).not_to respond_to(:plan)
+      expect(Agentic::Trials::Statistics).to respond_to(:harm?)
+    end
+  end
 end

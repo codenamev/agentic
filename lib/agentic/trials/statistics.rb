@@ -139,11 +139,22 @@ module Agentic
         informative = upper && (upper - mean).abs > 1e-12
         if p <= alpha && mean >= min_gain
           "promote"
-        elsif (p <= alpha && mean.negative?) || (informative && upper < min_gain)
+        elsif harm?(mean, p, alpha) || (informative && upper < min_gain)
           "reject"
         else
           "inconclusive"
         end
+      end
+
+      # The one rule for a reject for significant harm (as opposed to one
+      # for falling short of min_gain): {decide} and the runner's bounds
+      # both use it
+      # @param mean [Float]
+      # @param p [Float]
+      # @param alpha [Float]
+      # @return [Boolean]
+      def self.harm?(mean, p, alpha)
+        p <= alpha && mean.negative?
       end
 
       # Exact two-sided McNemar test on the discordant pairs
