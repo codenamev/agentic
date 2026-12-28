@@ -99,3 +99,92 @@ The implementing agent's self-report said all ten points were done, the suite wa
 8. **M4, M8, M9, M10:** direction-aware bounds; host in the identity and re-proof on judge, host or use change; one identity scheme shared by the runner and the runtime; and the CHANGELOG, README and migration fixes.
 
 Minors can follow in a later PR. Every fix needs a regression spec built from the reviewers' reproductions (in `adr-027-phase-1/` and the scratch copies they name). E8 stage B remains the acceptance test after the fixes.
+
+---
+
+## Second pass (2026-12-28, against the fix pass 6d24609..d54003f)
+
+**Method:**
+* **Reviewers:** three, aimed at the fixes and at the fixer's ten self-reported uncertainties: integrity (Morgan Taylor and Alex Rivera); semantics, cost and migration (Jamie Chen and Jordan Lee); maintainability, Ruby and scope (Sam Rodriguez, Riley Park and the Pragmatic Enforcer).
+* **Same rules:** break it, with reproductions on scratch copies. The notes are in `adr-027-phase-1/second-pass/`.
+* **What the fix pass held:** all 44 of its regression specs fail on 6d24609 for the targeted bug and pass on d54003f, verified by the lead. `bin/ci-local` passes on four Rubies (1,812 examples).
+
+**Verdict: still not mergeable.** The fixes closed the first pass's blockers as written. They exposed two deeper ones, and **one was created by the fix pass itself**.
+
+### Blockers
+
+| # | Finding | Where |
+|---|---|---|
+| X1 | **Verdicts are asserted, not derived, and anyone can be the judge.** `record_verdict` now checks the cited trials' provenance. It never checks that the outcome follows from them, that they cover the plan's sample size, or that the judge is configured: the judge is a caller-written hash, and the runtime passes no `judge:`. One verdict by `{"name":"anyone"}`, citing one *failed* trial, retires the real judge's promote, and selection then picks the attacker's candidate. A promote is accepted at 0/2 vs 1/1, citing 1 trial against a planned 40. An inconclusive from any judge revokes every promotion in the slot | `composition_ledger.rb:398-415, 129`; `evidence_composition_strategy.rb:54` |
+| N1 | **A broken composition is never charged** (introduced by the B3 fix). Every error outside a four-item list counts as "errored", and moves no score. Any `RubyLLM::Error` not mapped to a more specific class becomes `LlmServerError`. That covers 404 for a retired model, 422, 409, 413 and `ArgumentError` from the agent. Repro: a 404 every run, and the broken default is picked 6 of 6 times; a promoted composition that starts returning 404 stays promoted until expiry | `outcome.rb:33,65-81`; `ruby_llm_error_map.rb:33` |
+
+### Major
+
+| # | Finding |
+|---|---|
+| X2 | A caller-chosen `Verdict#id` overwrites a stored verdict, with nothing recorded in `conflicts` (`composition_ledger.rb:302`) |
+| X3 | An unknown host (`host_for` returns nil) matches any host, so a promotion proved on api.openai.com applies when RubyLLM points elsewhere |
+| X4 | A change in the reported model or library versions doesn't force re-proof. They're recorded but never read |
+| X5 / R2-M1 | Code in any gem, including agentic's own `FileGenerationCapability`, is hashed by name only. A gem upgrade keeps the hash and the evidence. The docs claim the version is recorded; it isn't |
+| R2-M2 | `MAX_DEPTH = 3` drops longer delegation chains from the hash |
+| R2-M3 | `ContentIdentity` (199 lines, 39% of the fix pass) is heavier than M5 needs. Its heuristics cause X5 and R2-M2. A simpler alternative is about 40 lines: hash user-owned source files' bytes plus the constant values used |
+| X6 | Judge verdicts can be rewritten. Folding a copy of a failed trial journal with an evaluation turns the fail into a pass. Hand-written `manifest.json` and `plan.json` make any journal count as a trial run, and plan timing trusts the journal's own timestamps |
+| N2 | A truncated reply still counts as success in the live run (`plan_orchestrator.rb:772`). Dependents consume the half answer, and `--resume` reruns only the truncated task |
+| N3 | `RetryHandler` ignores `Retry-After`: a 429 asking for 20 s gives 4 attempts over 8.2 s, then fails |
+| N4 | `max_errors: 0` invalidates a paid verdict on one transient error. The chance of a valid verdict over 200 requests is 37% at a 0.5% error rate |
+
+**Minor:** 21 in all, across the three notes. They include:
+* a registry race between two user replacements;
+* the case-insensitive workspace bypass on macOS when the workspace doesn't exist yet;
+* hard links;
+* hashing triggers `autoload` and `const_missing`;
+* the hash reads the file on disk, not the loaded code;
+* Prism's constraint has no upper bound;
+* composed capabilities keep the replaced default;
+* `reset_assembly!` during a run;
+* dead code;
+* two duplicated rules;
+* legacy-backup re-parsing slows folds about 2x;
+* replay is still quadratic.
+
+### Held
+* **B2:** a later verdict revokes an earlier one, including two in the same millisecond.
+* **Verdict shape and plan checks:** B1's shape checks and M7's plan hash and date checks hold. `recorded_at` comes from the ledger's clock.
+* **B4:** symlinks, `..`, relative paths and case variants of an existing directory are refused.
+* **M6:** a re-fold may change only verdict fields.
+* **M1:** 4 attempts per persistent failure, and ADR-009's never-retry classes still hold.
+* **Outages:** 429, 5xx, timeouts, network errors and 401 move no score.
+* **M4:** the bounds hold at their edges.
+* **Migration against real 0.5.0:** it behaves as the CHANGELOG says in both directions.
+* **Hash stability:** stable across Ruby 3.3, 3.4, 4.0 and 4.1, and across Prism 0.19, 1.5 and 2.3.
+* **Docs, CHANGELOG and YARD:** the docs snippets really run; CHANGELOG and YARD are complete.
+* **Scope:** no Phase 2 or 3 creep in the fixes.
+
+### The structural finding
+
+The maintainability pass noticed that **runtime selection acts on a promote verdict automatically.** ADR-027 Phase 2 says there's no automatic promotion until E8 and E7 pass: the ledger *recommends*, and a person approves. That gap predates this PR, and it's what turns X1, X2, X3, X4 and X6 from "the ledger records a bad verdict" into "the wrong composition runs". Enforcing recommend-only selection, with an explicit human approval, closes the runtime impact of all of them at once. It's also what the ADR already requires.
+
+### Recommended next pass
+1. **Recommend-only selection, as ADR-027 Phase 2 requires.**
+   * A verdict never changes the running composition by itself. `agentic ledger approve SIGNATURE COMPOSITION` records a person's approval, a separate record citing the verdict, and only an approved, valid, unexpired promote is selected.
+   * Without an approval, selection uses the default plus the ledger's evidence as today, with no promoted shortcut.
+2. **Derived verdicts and a configured judge.**
+   * The ledger recomputes a verdict's outcome from the cited trials under the plan's rule, and refuses a mismatch.
+   * The cited trials must meet the plan's sample size.
+   * Judges come from an allowlist in configuration, which is an outside item; an unlisted judge's verdict is recorded but never counted.
+   * Verdict ids are assigned by the ledger.
+3. **Errors.**
+   * "Errored" covers an allowlist only: 429, 5xx and 529, connection and timeout errors, 401/402/403 and other pauses, tool-input-required, and cancellation. Everything else counts against the composition.
+   * The error map routes `RubyLLM::Error` through its HTTP status.
+   * A health breaker takes a composition out of selection after k consecutive errored attempts of one type, promoted or not.
+   * Truncation fails the live task too (N2).
+   * `Retry-After` is honoured (N3).
+   * `max_errors` gets a small fractional default (N4).
+4. **Identity.**
+   * Replace `ContentIdentity` with the simpler file-bytes design (R2-M3): user-owned source files plus the constant values they use, plus each gem's name and version.
+   * No depth limit.
+   * An unknown host is its own value, never a wildcard (X3).
+   * The reported model and library versions join re-proof (X4).
+5. **X6:** an evaluation never overrides a judge's verdict, and manifest and plan files count only when the ledger already holds the plan.
+
+**Process note:** two rounds in, each fix round closed what was named and left or created something adjacent. The evidence system's attack surface is wide. Recommend-only selection (1) shrinks it more than any single fix, which is why it comes first.
