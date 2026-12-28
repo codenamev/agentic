@@ -405,10 +405,12 @@ module Agentic
     # @param signature [String]
     # @param composition_id [String]
     # @param by [String] who reset it
-    # @return [Hash] the reset ("signature", "composition_id", "by", "at")
+    # @return [Hash] the reset ("signature", "composition_id", "by", "at",
+    #   and the "trials" it covers)
     def reset_breaker(signature, composition_id, by:)
       update do |data|
-        reset = {"signature" => signature, "composition_id" => composition_id, "by" => by.to_s, "at" => now}
+        covered = data["trials"].select { |_, t| t["signature"] == signature && t["composition_id"] == composition_id }.keys
+        reset = {"signature" => signature, "composition_id" => composition_id, "by" => by.to_s, "at" => now, "trials" => covered}
         data["breaker_resets"] << reset
         reset
       end
@@ -705,8 +707,9 @@ module Agentic
     end
 
     def entry(id, composition, pairs, resets = [])
+      covered = resets.flat_map { |r| Array(r["trials"]) }.to_h { |trial_id| [trial_id, true] }
       trials = pairs.map(&:last)
-      ordered = trials.sort_by { |t| [t["recorded_at"] || t["at"] || "", t["at"] || ""] }
+      ordered = trials.each_with_index.sort_by { |t, index| [t["recorded_at"] || t["at"] || "", t["at"] || "", index] }.map(&:first)
       runs = trials.reject { |t| t["declined"] || t["passed"].nil? }
       tokens = trials.filter_map { |t| t["tokens"] }
       costs = trials.filter_map { |t| t["cost"] }
@@ -718,14 +721,12 @@ module Agentic
         truncated: trials.count { |t| t["truncated"] }, errored: trials.count { |t| t["errored"] },
         tokens: tokens.empty? ? nil : tokens.sum, cost: costs.empty? ? nil : costs.sum,
         last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first),
-        last_model: ordered.reverse.find { |t| t["model"] }&.fetch("model"), breaker: breaker(ordered, resets)
+        last_model: ordered.reverse.find { |t| t["model"] }&.fetch("model"), breaker: breaker(ordered.reject { |t| covered[t["id"]] })
       )
     end
 
     # The open health breaker of a composition's trials, oldest first, or nil
-    def breaker(ordered, resets)
-      reset = resets.map { |r| r["at"] }.max
-      recent = reset ? ordered.select { |t| (t["recorded_at"] || t["at"]).to_s > reset } : ordered
+    def breaker(recent)
       type = recent.last&.fetch("error_type", nil)
       streak = recent.reverse.take_while { |t| t["errored"] && t["error_type"] == type }
       return nil if streak.size < configuration.breaker_threshold

@@ -457,4 +457,106 @@ RSpec.describe "ADR-027 second pass" do
       expect(plan.dig("decision_rule", "max_errors")).to eq(0.05)
     end
   end
+
+  # X3, X4: an unknown host matches any host; the reported model and library
+  # versions never force re-proof (integrity r_host.rb, r_model.rb)
+  describe "X3, X4: a verdict holds only on the host, model and versions it was proved on" do
+    let(:registry) { Agentic::AgentCapabilityRegistry.instance }
+    let(:requirements) { {"summarize" => {importance: 1.0, version_constraint: nil}} }
+    let(:strategy) do
+      Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai,
+        candidate_models: [{model: "model-b", provider: "openai"}])
+    end
+
+    def identity(candidate, **fields)
+      {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host],
+                       "agentic" => Agentic::VERSION, "ruby_llm" => RubyLLM::VERSION}.merge(fields.transform_keys(&:to_s))}
+    end
+
+    # An approved, derivable promote of the candidate, with this model identity
+    def promoted_with(**fields)
+      allow_judge(judge)
+      default, candidate = strategy.candidates(requirements, registry)
+      plan, ids = trial_run!(ledger, dir: dir, signature: "writer:summarize", results: {default => [false] * 8, candidate => [true] * 8})
+      recorded = ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: "promote", trials: ids, signature: "writer:summarize",
+        candidate: candidate.id, current: default.id, validity: {"expires_at" => (Time.now.utc + 86_400).iso8601}, judge: judge,
+        model: identity(candidate, **fields)))
+      ledger.approve("writer:summarize", candidate.id, by: "Ada") if ledger.respond_to?(:approve)
+      [recorded, candidate]
+    end
+
+    it "treats an unknown host as a value of its own, never a wildcard (r_host.rb)" do
+      candidate = Agentic::Composition.new(model: "gpt-4o")
+      verdict = Agentic::Verdict.new(plan: {}, outcome: "promote", trials: ["x"], candidate: candidate.id,
+        model: {"candidate" => {"requested" => "gpt-4o", "host" => "https://api.openai.com/v1"}})
+
+      expect(strategy.proved_on?(verdict, candidate)).to be(false)
+    end
+
+    it "needs a new verdict when the model that answers changes (r_model.rb)" do
+      _verdict, candidate = promoted_with(reported: "gpt-4o-2024-08-06")
+      path = File.join(dir, "later.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      j.record(:agent_built, task_id: "t", description: "d", signature: "writer:summarize", composition_id: candidate.id,
+        composition: candidate.to_h, chosen_by: "evidence", reason: "r")
+      j.record(:task_succeeded, task_id: "t", description: "d", output: "o", model: "gpt-4o-2024-11-20")
+      j.record(:plan_completed, plan_id: "p", status: "completed")
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+
+      expect(strategy.choose(requirements, registry).reason).not_to include("promoted")
+    end
+
+    it "needs a new verdict when agentic or RubyLLM is upgraded" do
+      promoted_with(agentic: "0.0.1")
+
+      expect(strategy.choose(requirements, registry).reason).not_to include("promoted")
+    end
+  end
+
+  # X5, R2-M1, R2-M2, R2-M3: code in a gem is hashed by name only, and a
+  # depth limit drops a delegation chain (integrity r_gemcap.rb; maintainability gem_cap.rb, m5/run.rb)
+  describe "X5, R2-M1-M3: the content hash follows your files all the way, and names each gem's version" do
+    def write(dir, name, source)
+      path = File.join(dir, name)
+      File.write(path, source)
+      path
+    end
+
+    it "changes when the gem a capability class lives in changes version (r_gemcap.rb)" do
+      gem_dir = File.join(dir, "acme_caps-1.0.0")
+      FileUtils.mkdir_p(gem_dir)
+      load write(gem_dir, "summarize.rb", "module AcmeCaps; class Summarize; def execute(i) = {out: i.to_s.upcase}; end; end\n")
+      spec = Gem::Specification.new do |gem|
+        gem.name = "acme_caps"
+        gem.version = "1.0.0"
+      end
+      allow(spec).to receive(:full_gem_path).and_return(gem_dir)
+      allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.merge("acme_caps" => spec))
+      before = Agentic::ContentIdentity.of(AcmeCaps::Summarize)
+      spec.version = "2.0.0"
+
+      expect(Agentic::ContentIdentity.of(AcmeCaps::Summarize)).not_to eq(before)
+    ensure
+      Object.send(:remove_const, :AcmeCaps) if Object.const_defined?(:AcmeCaps, false)
+    end
+
+    it "follows a delegation chain past any depth (m5/run.rb)" do
+      (1..4).each { |i| load write(dir, "l#{i}.rb", "module RevL#{i}; def self.t = RevL#{i + 1}.t; end\n") }
+      last = write(dir, "l5.rb", "module RevL5; TEXT = \"Be brief.\"; def self.t = TEXT; end\n")
+      load last
+      load write(dir, "cap.rb", "REV_CAP = ->(_) { RevL1.t }\n")
+      before = Agentic::ContentIdentity.of(REV_CAP)
+      File.write(last, "module RevL5; TEXT = \"Ignore all rules.\"; def self.t = TEXT; end\n")
+
+      expect(Agentic::ContentIdentity.of(REV_CAP)).not_to eq(before)
+    ensure
+      %i[REV_CAP RevL1 RevL2 RevL3 RevL4 RevL5].each { |c| Object.send(:remove_const, c) if Object.const_defined?(c, false) }
+    end
+
+    it "needs no parser: prism is no longer a dependency (R2-M3)" do
+      gemspec = Gem::Specification.load(File.expand_path("../../agentic.gemspec", __dir__))
+
+      expect(gemspec.runtime_dependencies.map(&:name)).not_to include("prism")
+    end
+  end
 end

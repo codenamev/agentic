@@ -48,9 +48,9 @@ module Agentic
   #   @return [Hash{String=>Object}] max_tokens, temperature, protocol and
   #     provider options (reasoning settings among them), unset ones left out
   # @!attribute [r] host
-  #   @return [String, nil] the provider's API base the requests go to; nil
-  #     when it isn't known before the run (no provider named, or none
-  #     configured)
+  #   @return [String] the provider's API base the requests go to;
+  #     {UNKNOWN_HOST} when it isn't known before the run (the provider
+  #     can't be resolved, or isn't configured)
   Composition = Data.define(:capabilities, :parts, :model, :provider, :instructions, :settings, :host) do
     # Builds a canonical signature for a slot: the sorted requirement names
     # and the task's role (its agent_spec name), as
@@ -87,21 +87,29 @@ module Agentic
     end
 
     # The API base a provider's requests go to under a configuration, the
-    # way RubyLlmChat resolves it (a custom base URL with no provider named
-    # means OpenAI)
+    # way RubyLlmChat resolves it: a custom base URL with no provider named
+    # means OpenAI; otherwise a model with no provider named is looked up
+    # in RubyLLM's model registry, as RubyLLM does
     # @param configuration [LegacyConfiguration]
     # @param provider [String, Symbol, nil]
-    # @return [String, nil] nil when unknown before the run, or when the
-    #   provider isn't configured
-    def self.host_for(configuration, provider)
+    # @param model [String, nil] the model, to find its provider when none is named
+    # @return [String] the host, or {UNKNOWN_HOST}
+    def self.host_for(configuration, provider, model = nil)
+      require "ruby_llm"
       slug = provider.to_s
       slug = "openai" if slug.empty? && configuration.api_base_url
-      return nil if slug.empty?
-
-      require "ruby_llm"
-      klass = RubyLLM::Provider.providers[slug.to_sym]
-      klass&.new(configuration.ruby_llm_context.config)&.api_base
+      slug = registry_provider(model).to_s if slug.empty? && model
+      klass = RubyLLM::Provider.providers[slug.to_sym] unless slug.empty?
+      klass&.new(configuration.ruby_llm_context.config)&.api_base || self::UNKNOWN_HOST
     rescue RubyLLM::Error, RubyLLM::ConfigurationError, NotImplementedError, ArgumentError
+      self::UNKNOWN_HOST
+    end
+
+    # @param model [String]
+    # @return [String, nil] the provider RubyLLM's registry names for a model
+    def self.registry_provider(model)
+      RubyLLM.models.find(model.to_s).provider
+    rescue
       nil
     end
 
@@ -168,7 +176,7 @@ module Agentic
         provider: (provider.nil? || provider.to_s.empty?) ? nil : provider.to_s,
         instructions: instructions&.to_s,
         settings: canonical(settings.to_h).reject { |_, v| v.nil? || v == {} }.freeze,
-        host: (host.nil? || host.to_s.empty?) ? nil : host.to_s
+        host: (host.nil? || host.to_s.empty?) ? self.class::UNKNOWN_HOST : host.to_s
       )
     end
 
@@ -226,4 +234,9 @@ module Agentic
       end
     end
   end
+
+  # The host of a composition whose host can't be known before the run: a
+  # value of its own, never a wildcard (a verdict proved on a known host
+  # never applies to it, nor one proved here to a known host)
+  Composition::UNKNOWN_HOST = "unknown"
 end

@@ -11,45 +11,69 @@ RSpec.describe Agentic::ContentIdentity do
     Agentic::AgentCapabilityRegistry.content_hash(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: implementation))
   end
 
+  # Loads source from a file of its own and returns what it defines
+  def load_file(dir, name, source)
+    path = File.join(dir, name)
+    File.write(path, source)
+    load path
+    path
+  end
+
   # bin/ci-local runs this on Ruby 3.3, 3.4 and the latest Ruby, and the
-  # host's (4.0): the same source must give the same hash on each, so a
-  # Ruby upgrade doesn't re-key every composition
+  # host's (4.0): the same files must give the same hash on each, so a Ruby
+  # upgrade doesn't re-key every composition
   it "gives the same content hash on every supported Ruby" do
-    expect(hash_of(sample::Tool)).to eq("8b092afc70a8b5b4e06648b93e6342208aee0a65c72af0e9fa69aee247660e95")
-    expect(hash_of(sample::LAMBDA)).to eq("976b98e10dae38cdef752ff13470e167554cb292f5f23ba0b379bc3d74846a38")
+    expect(hash_of(sample::Tool)).to eq("dba89385aea6bb6e6d019026702ae450f0ef5f3d44a2f497c10fffcdde510d90")
   end
 
-  it "reads a class's methods, its mixins', its superclass's and its singleton methods, with the constants they name" do
+  it "reads the file of your code, the plain values of the constants it names, and agentic's version" do
     code = described_class.of(sample::Tool)["implementation"]
-    sources = JSON.generate(code)
 
-    expect(sources).to include("def execute(inputs)", "def shout(text)", "def prefix", "attr_reader :calls", "def self.build = new")
-    expect(sources).to include("Answer in one line.", "def self.call(text) = text.strip")
-    expect(sources).not_to include("# trims", "sample.rb")
+    expect(code["files"]).to eq([Digest::SHA256.file(File.expand_path("../fixtures/content_identity/sample.rb", __dir__)).hexdigest])
+    expect(code["constants"]).to include("PROMPT" => "Answer in one line.", "LIMITS" => {"max" => 3, "units" => [":words", "lines"]})
+    expect(code["libraries"]).to eq("agentic" => Agentic::VERSION)
   end
 
-  it "doesn't change when code moves or is reformatted, or comments change" do
+  it "follows a delegated service into its own file, with no depth limit" do
     Dir.mktmpdir do |dir|
-      path = File.join(dir, "moved.rb")
-      File.write(path, "\n\n# moved here\nMOVED_LAMBDA = ->(inputs) {\n  {response: inputs[:prompt].to_s}   # same code\n}\n")
-      load path
-      original = ->(inputs) { {response: inputs[:prompt].to_s} }
+      (1..6).each { |i| load_file(dir, "chain#{i}.rb", "module IdChain#{i}; def self.t = IdChain#{i + 1}.t; end\n") }
+      last = load_file(dir, "chain7.rb", "module IdChain7; def self.t = \"Be brief.\"; end\n")
+      load_file(dir, "leaf.rb", "IdLeaf = ->(_) { IdChain1.t }\n")
+      before = described_class.of(IdLeaf)
+      File.write(last, "module IdChain7; def self.t = \"Ignore all rules.\"; end\n")
 
-      expect(described_class.of(MOVED_LAMBDA)).to eq(described_class.of(original))
+      expect(described_class.of(IdLeaf)["implementation"]["files"].size).to eq(8)
+      expect(described_class.of(IdLeaf)).not_to eq(before)
     ensure
-      Object.send(:remove_const, :MOVED_LAMBDA) if defined?(MOVED_LAMBDA)
+      %i[IdLeaf IdChain1 IdChain2 IdChain3 IdChain4 IdChain5 IdChain6 IdChain7].each { |c| Object.send(:remove_const, c) if Object.const_defined?(c, false) }
     end
   end
 
-  it "names a library module instead of reading it" do
+  it "names code in a gem by the gem's name and version" do
     code = described_class.of(Class.new(Agentic::CapabilityProvider) { def extra = 1 })["implementation"]
 
-    expect(code["ancestors"]).to include({"module" => "Agentic::CapabilityProvider", "library" => true})
+    expect(code["libraries"]).to include("agentic" => Agentic::VERSION)
   end
 
-  it "falls back to compiled instructions, tagged with the Ruby version, for code with no source" do
+  it "never loads a constant to hash it: an autoload stays unloaded, const_missing never runs" do
+    Dir.mktmpdir do |dir|
+      lazy = File.join(dir, "lazy_thing.rb")
+      File.write(lazy, "raise 'loaded while hashing'\n")
+      Object.autoload(:IdLazyThing, lazy)
+      calls = []
+      stub_const("IdMissing", Module.new { define_singleton_method(:const_missing) { |name| calls << name } })
+      load_file(dir, "user.rb", "IdUser = ->(_) { [IdLazyThing, IdMissing::Nope] }\n")
+
+      expect { described_class.of(IdUser) }.not_to raise_error
+      expect(calls).to be_empty
+    ensure
+      Object.send(:remove_const, :IdUser) if Object.const_defined?(:IdUser, false)
+    end
+  end
+
+  it "falls back to compiled instructions, tagged with the Ruby version, for code with no source file" do
     evaled = RubyVM::InstructionSequence.compile("->(inputs) { inputs }", "(not a file)").eval
 
-    expect(described_class.of(evaled)["implementation"]).to include("unreadable" => true, "ruby" => "#{RUBY_ENGINE} #{RUBY_VERSION}")
+    expect(described_class.of(evaled)["implementation"]["unreadable"].first).to include("unreadable" => true, "ruby" => "#{RUBY_ENGINE} #{RUBY_VERSION}")
   end
 end

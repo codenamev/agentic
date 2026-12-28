@@ -22,29 +22,22 @@ module Agentic
     attr_reader :capabilities, :providers
 
     # The content hash of a capability (ADR-027 point 2): its
-    # specification, the code of its rules, and what its implementation is
-    # ({ContentIdentity}: normalized source of the implementation, its
-    # ancestors and singleton methods, and the constants it names). The
-    # same on every Ruby from 3.3 to 4.1; moving or reformatting code
-    # changes nothing. For what it can't see (values a closure captured,
-    # runtime state), see ContentIdentity.
+    # specification, its rules' code, and what its implementation is
+    # ({ContentIdentity}: the bytes of your source files that define it and
+    # its ancestors, the values of the plain-data constants they name, and
+    # the name and version of any gem, agentic included, its code lives
+    # in). The same on every Ruby from 3.3 to 4.1. For what it can't see
+    # (values a closure captured, runtime state), see ContentIdentity.
     # @param capability [CapabilitySpecification]
     # @param provider [CapabilityProvider, nil]
     # @param composition [Hash, nil] for a composed capability: its
-    #   compose_fn's code and its dependencies' content hashes
+    #   compose_fn's identity and its dependencies' content hashes
     # @return [String] SHA-256 hex digest
     def self.content_hash(capability, provider, composition: nil)
       spec = JSON.parse(JSON.generate(capability.to_h))
       identity = {"spec" => spec, "rules" => ContentIdentity.plain(capability.rules),
                   "implementation" => composition || ContentIdentity.of(provider&.implementation)}
       Digest::SHA256.hexdigest(JSON.generate(identity))
-    end
-
-    # @param implementation [Proc, Class, nil]
-    # @return [String] what the implementation is, as canonical JSON
-    #   (ContentIdentity.of); no file paths or line numbers
-    def self.implementation_code(implementation)
-      JSON.generate(ContentIdentity.of(implementation))
     end
 
     def initialize

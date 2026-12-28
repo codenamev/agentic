@@ -9,7 +9,6 @@ PATH
       logger (~> 1.6)
       ostruct (~> 0.6)
       pastel (~> 0.8)
-      prism (>= 0.19)
       ruby_llm (~> 2.2, >= 2.2.1)
       thor (~> 1.2)
       tsort (~> 0.2)

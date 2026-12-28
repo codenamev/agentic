@@ -97,7 +97,7 @@ module Agentic
       models = @candidate_models.filter_map do |candidate|
         next if run_model?(candidate)
 
-        default.with_model(candidate[:model], candidate[:provider], host: host_for(candidate[:provider]))
+        default.with_model(candidate[:model], candidate[:provider], host: host_for(candidate[:provider], candidate[:model]))
       end
 
       [default, *variants, *models].uniq(&:id)
@@ -148,17 +148,25 @@ module Agentic
       held_back.map { |h| "#{h["composition_id"]} held back: #{h["count"]} #{h["error_type"].to_s.split("::").last} in a row" }.join("; ")
     end
 
-    # Whether a verdict was decided on the model and host this candidate
-    # runs on (ADR-027 point 5: a change to either needs a new verdict)
+    # Whether a verdict was decided on what this candidate runs on now
+    # (ADR-027 point 5: a change needs a new verdict): the same requested
+    # model, provider (when named) and host, an unknown host being a value
+    # of its own; the same agentic and RubyLLM versions; and, when the
+    # candidate's latest trial reported the model that answered, that
+    # model. Gem versions are part of the candidate's capability content
+    # hashes, so of its id.
     # @param verdict [Verdict]
     # @param candidate [Composition]
+    # @param entry [CompositionLedger::Entry, nil] the candidate's evidence
     # @return [Boolean]
-    def proved_on?(verdict, candidate, _entry = nil)
+    def proved_on?(verdict, candidate, entry = nil)
       identity = verdict.model["candidate"]
       return false unless identity.is_a?(Hash) && identity["requested"].to_s == candidate.model.to_s
+      return false if candidate.provider && identity["provider"].to_s != candidate.provider.to_s
+      return false unless (identity["host"] || Composition::UNKNOWN_HOST).to_s == candidate.host.to_s
+      return false unless identity["agentic"] == VERSION && identity["ruby_llm"] == RubyLLM::VERSION
 
-      same = ->(key, value) { value.nil? || identity[key].nil? || identity[key].to_s == value.to_s }
-      same.call("provider", candidate.provider) && same.call("host", candidate.host)
+      entry&.last_model.nil? || identity["reported"].to_s == entry.last_model.to_s
     end
 
     # The choice for an agent the store supplied (no evidence to say otherwise)
@@ -181,7 +189,7 @@ module Agentic
     def composition(registry, capabilities)
       parts = capabilities.map { |c| Composition.capability_part(registry, c[:name], c[:version]) }
       Composition.new(capabilities: parts, model: @model, provider: @provider, instructions: @instructions, settings: @settings,
-        host: host_for(@provider))
+        host: host_for(@provider, @model))
     end
 
     private
@@ -205,9 +213,9 @@ module Agentic
     end
 
     # A provider's host, read once per strategy
-    def host_for(provider)
-      key = provider.to_s
-      @hosts[key] = Composition.host_for(@configuration, provider) unless @hosts.key?(key)
+    def host_for(provider, model)
+      key = [provider.to_s, model.to_s]
+      @hosts[key] = Composition.host_for(@configuration, provider, model) unless @hosts.key?(key)
       @hosts[key]
     end
 

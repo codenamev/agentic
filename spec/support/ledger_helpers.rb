@@ -83,8 +83,9 @@ module LedgerHelpers
   # A verdict's model identity for a candidate composition, as the trial
   # runner records it
   # @return [Hash]
-  def model_identity(candidate)
-    {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.host}}
+  def model_identity(candidate, reported: nil)
+    {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host],
+                     "reported" => reported, "agentic" => Agentic::VERSION, "ruby_llm" => RubyLLM::VERSION}}
   end
 
   # Lists the spec judge in the configuration, so its verdicts count

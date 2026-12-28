@@ -580,17 +580,27 @@ change as a new version. `Agentic.reset_assembly!` empties the registry
 A capability's **content hash** is part of every composition's identity,
 so changed code never inherits old evidence. It covers the specification,
 its rules' code, and what the implementation is (`Agentic::ContentIdentity`):
-the normalized source of a lambda, or of a class's methods, its mixins',
-superclasses' and singleton methods, plus the value of each constant the
-code names (a prompt in a constant counts) and, for your own modules, their
-code (a lambda that delegates to `Service.call` hashes `Service`). A composed
-capability's hash covers its `compose_fn` and its parts' hashes. Source
-text, not compiled code, so the hash is the same on Ruby 3.3 to 4.1 and
-doesn't change when code moves. **What it can't see:** values a closure
-captured, instance variables and other runtime state, constants holding
-objects that aren't plain data, and code with no source file (eval'd
-code falls back to compiled instructions, which change with the Ruby
-version). When such a part's behaviour changes, give it a new version.
+the bytes of every file of yours that defines it (a lambda's file, or the
+files defining a class's methods, its mixins', superclasses' and singleton
+methods), where in them each definition sits, the value of each plain-data
+constant those files name (a prompt in a constant counts), and, followed
+with no depth limit, the files of your own modules and lambdas they name
+(a lambda that delegates to `Service.call` hashes `Service`'s file). Code
+in a gem is named by the gem's name and version, and agentic's own code
+by agentic's version, so a gem or agentic upgrade gives a new identity;
+core and the standard library are left out. A composed capability's hash
+covers its `compose_fn` and its parts' hashes. File bytes, not compiled
+code, so the hash is the same on Ruby 3.3 to 4.1. It is over-sensitive by
+design: any edit to such a file gives a new identity, a re-proof rather
+than inherited evidence. **What it can't see:** values a closure captured,
+instance variables and other runtime state, constants holding objects that
+aren't plain data, constants not yet loaded (named, never loaded to be
+hashed), monkey patches to classes your files don't name, and code with no
+source file (eval'd code falls back to compiled instructions, which change
+with the Ruby version). It reads the files when the capability is
+registered, so a file rewritten in place before a lazy registration is
+read as rewritten. Two definitions on one line are told apart only by
+their file. When such a part's behaviour changes, give it a new version.
 
 ### Agent Assembly Engine
 
@@ -717,7 +727,8 @@ survived (ADR-025).
    mount, a hash of the instructions (what the agent is told about its
    role, purpose and instructions), the settings (`max_tokens`,
    `temperature`, protocol, provider options such as reasoning), the
-   requested model and the provider's host. If a chosen part fails to attach, the line records what
+   requested model and the provider's host (`"unknown"` when it can't be
+   resolved before the run: a value of its own, never a wildcard). If a chosen part fails to attach, the line records what
    attached, plus `parts_mismatch: true` and what was `requested`.
 
    Every line has a stable `id`, so a line written twice is read once.
@@ -879,12 +890,14 @@ validity limit with an expiry, and a `valid` flag.
   nothing.
 * **A change of host, judge or model needs a new verdict.** The host is
   part of every composition's identity, so a candidate whose requests go
-  elsewhere is a new composition. Only verdicts by the slot's current
-  judge count (the judge of its latest valid verdict, or the strategy's
-  `judge:`), and a verdict is used only when the model identity it names
-  for the candidate (requested model, provider, host) is the one the
-  candidate runs on. The use is the slot: a verdict holds for its
-  signature only.
+  elsewhere is a new composition, and so is one whose code, a gem it uses
+  or agentic changed version. Only verdicts by a listed judge count: take
+  a judge off the list and its verdicts must be proved again. A verdict is
+  used only when the model identity it names for the candidate is the one
+  the candidate runs on: the requested model, provider and host (an
+  unknown host matches only an unknown host), the agentic and RubyLLM
+  versions, and the model its latest trial reported. The use is the slot:
+  a verdict holds for its signature only.
 * **Trials and runtime share one identity.** The trial runner and
   runtime assembly build a composition the same way (the instructions as
   the agent is told them, the settings, the host), so a trial condition

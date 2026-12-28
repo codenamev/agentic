@@ -530,10 +530,11 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     end
 
     it "is the same for the same source on every Ruby: no compiled instructions in it (maintainability M1)" do
-      code = Agentic::AgentCapabilityRegistry.implementation_code(->(inputs) { {out: inputs} })
+      # Since the second pass the identity is source files' bytes, never compiled code
+      code = JSON.generate(Agentic::ContentIdentity.of(->(inputs) { {out: inputs} }))
 
-      expect(code).to include("->(inputs) { {out: inputs} }")
-      expect(code).not_to include("putobject", "leave", "getlocal")
+      expect(code).to include(Digest::SHA256.file(__FILE__).hexdigest)
+      expect(code).not_to include("putobject", "leave", "getlocal", "iseq")
     end
   end
 
@@ -608,7 +609,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       allow_judge!
       plan, ids = trial_run!(ledger, dir: dir, signature: "writer:summarize", results: {current => [false] * 8, candidate => [true] * 8})
       recorded = ledger.record_verdict(verdict(trials: ids, candidate: candidate, current: current, sig: "writer:summarize", judge: judge,
-        plan: plan, model: {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host]}}))
+        plan: plan, model: model_identity(candidate)))
       ledger.approve("writer:summarize", candidate.id, by: "spec") if ledger.respond_to?(:approve)
       recorded
     end

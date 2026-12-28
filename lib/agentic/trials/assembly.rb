@@ -109,7 +109,7 @@ module Agentic
         Composition.new(capabilities: @capabilities.map { |c| Composition.capability_part(registry, c["name"], c["version"]) },
           parts: others, model: @model, provider: @provider,
           instructions: Composition.instructions_digest(role: @role, purpose: @purpose, instructions: instructions),
-          settings: Composition.settings_of(llm_config, configuration), host: Composition.host_for(configuration, @provider))
+          settings: Composition.settings_of(llm_config, configuration), host: Composition.host_for(configuration, @provider, @model))
       end
 
       private
