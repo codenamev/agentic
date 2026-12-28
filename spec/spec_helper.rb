@@ -2,19 +2,19 @@
 
 require "simplecov"
 SimpleCov.start do
-  add_filter "/spec/"
-  add_filter "/vendor/"
+  skip "/spec/"
+  skip "/vendor/"
   # Current full-suite coverage is ~74.7%; keep the gate at the floor so it
   # blocks regressions, and ratchet it upward as coverage improves
   minimum_coverage 74
 
-  add_group "Core", "lib/agentic/*.rb"
-  add_group "CLI", "lib/agentic/cli/"
-  add_group "Verification", "lib/agentic/verification/"
-  add_group "Observability", "lib/agentic/observability/"
-  add_group "Extensions", "lib/agentic/extension/"
-  add_group "UI", "lib/agentic/ui/"
-  add_group "Errors", "lib/agentic/errors/"
+  group "Core", "lib/agentic/*.rb"
+  group "CLI", "lib/agentic/cli/"
+  group "Verification", "lib/agentic/verification/"
+  group "Observability", "lib/agentic/observability/"
+  group "Extensions", "lib/agentic/extension/"
+  group "UI", "lib/agentic/ui/"
+  group "Errors", "lib/agentic/errors/"
 end
 
 # Specs must never write to the real ~/.agentic: observability, the agent

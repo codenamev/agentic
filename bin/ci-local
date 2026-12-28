@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Runs what .github/workflows/main.yml and audit.yml run, locally, for when
+# GitHub Actions can't (no credits) or as a pre-merge check:
+#   * bundle exec rake (specs + StandardRB) on the host Ruby
+#   * bundle exec rake on Ruby 3.3, 3.4 and the latest Ruby, each in Docker,
+#     on a clean copy of the tracked and unignored files (made a throwaway git
+#     repository, since the gemspec lists files with git ls-files), as a non-root user
+#     (permission-dependent specs behave as in CI), with a cached bundle
+#   * bundler-audit against a freshly updated advisory database (needs
+#     gem install bundler-audit; CI installs it the same way)
+#
+#   bin/ci-local            # everything
+#   bin/ci-local 3.3 latest # only these Docker Rubies (host and audit still run)
+#
+# Exits non-zero if any step fails; prints a one-line summary per step.
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+rubies=("$@")
+[ ${#rubies[@]} -eq 0 ] && rubies=(3.3 3.4 latest)
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/agentic-ci-local.XXXXXX")"
+failed=0
+summary=()
+
+step() { # name, command...
+  local name=$1; shift
+  local log="$log_dir/${name//[^A-Za-z0-9.]/_}.log"
+  if "$@" > "$log" 2>&1 < /dev/null; then
+    summary+=("PASS  $name  $(grep -Eo '[0-9]+ examples, [0-9]+ failures' "$log" | tail -1)")
+  else
+    failed=1
+    summary+=("FAIL  $name  (log: $log)")
+  fi
+}
+
+step "host $(ruby -e 'print RUBY_VERSION') rake" bundle exec rake
+
+if command -v docker > /dev/null && docker info > /dev/null 2>&1; then
+  for version in "${rubies[@]}"; do
+    image="ruby:$version"
+    step "docker $version rake" bash -c "
+      git ls-files -co --exclude-standard -z | tar --null -T - -cf - |
+        docker run --rm -i -v agentic-ci-bundle-$version:/bundle '$image' bash -c '
+          set -e
+          useradd -m -u 1000 ci 2> /dev/null || true
+          mkdir -p /work && tar -x -C /work && chown -R ci /work /bundle
+          cd /work
+          runuser -u ci -- env HOME=/home/ci BUNDLE_PATH=/bundle bash -c \"
+            git init -q && git add -A && git -c user.email=ci@localhost -c user.name=ci commit -qm ci-local &&
+            ruby -v && bundle install --quiet && bundle exec rake\"
+        '"
+  done
+else
+  failed=1
+  summary+=("FAIL  docker  (Docker isn't running; Ruby 3.3/3.4/latest not checked)")
+fi
+
+step "bundler-audit" bundle audit check --update
+
+printf '%s\n' "${summary[@]}"
+exit $failed
