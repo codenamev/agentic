@@ -1,3 +1,9 @@
 # For available configuration options, see:
 #   https://github.com/standardrb/standard
 ruby_version: 3.3
+
+# Reproductions attached to architecture reviews are evidence, kept as the
+# reviewers ran them (some deliberately redefine methods); they aren't code
+# the gem ships or the suite loads.
+ignore:
+  - '.architecture/reviews/**/repro/**/*'
