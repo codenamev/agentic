@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "json"
+require "digest"
 require "fileutils"
+require "securerandom"
 require "time" # Time#iso8601 - do not depend on another file loading it first
 
 module Agentic
@@ -21,21 +23,25 @@ module Agentic
   #   state = Agentic::ExecutionJournal.replay(path: "orders.journal.jsonl")
   #   state.completed_task_ids # => tasks you already paid for
   #   state.outputs["task-1"]  # => their outputs, ready to reuse
+  #
+  # The journal is an authoritative record, one of ADR-027's outside items.
+  # Today it is written in-process by the run it records (lifecycle hooks),
+  # so it is not yet out of the candidate's reach; making it so is Phase 2.
   class ExecutionJournal
     # Replayed journal state: everything a resuming process needs to know
     ReplayedState = Struct.new(
       :plan_id, :status, :completed_task_ids, :failed_task_ids, :outputs, :failures, :events, :descriptions, :durations, :duration_samples, :damage,
-      :tokens, :awaiting_human, :human_answers, :declined, :path, :models, :compositions, :plans, :costs
+      :tokens, :awaiting_human, :human_answers, :declined, :path, :models, :attempts, :plans, :costs
     ) do
       # @!attribute [r] costs
       #   @return [Hash{String=>Float}] task id => USD summed over its
       #     task_succeeded and task_failed lines that carried a cost (every
-      #     priced attempt, retries included)
-      # @!attribute [r] compositions
-      #   @return [Hash{String=>Hash}] task id => the agent_built entry
-      #     ({composition_id:, signature:, composition:, chosen_by:, reason:});
-      #     the latest one when a retried task was built more than once.
-      #     Empty for journals written before agent_built existed.
+      #     priced attempt, retries included; a repeated line counts once)
+      # @!attribute [r] attempts
+      #   @return [Array<Attempt>] every attempt in journal order: one per
+      #     task_succeeded, task_failed or task_declined line, with the
+      #     agent_built entry it ran under. A retry is a new attempt, so a
+      #     failure before a success is kept (ADR-027 point 7).
       # @!attribute [r] plans
       #   @return [Hash{String=>Array<String>}] plan id => the task ids whose
       #     events came before that plan's plan_completed line. A journal
@@ -121,6 +127,32 @@ module Agentic
       end
     end
 
+    # One attempt at a task, as replay reads it (ADR-027 points 1 and 7)
+    # @!attribute [r] id
+    #   @return [String] the outcome line's event id: stable, so folding the
+    #     same journal twice finds the same attempt
+    # @!attribute [r] task_id
+    #   @return [String]
+    # @!attribute [r] number
+    #   @return [Integer] 1 for a task's first attempt, 2 for its retry, ...
+    # @!attribute [r] build
+    #   @return [Hash, nil] the agent_built entry the attempt ran under; nil
+    #     for agents assembly didn't pick, and for journals before 0.5
+    # @!attribute [r] outcome
+    #   @return [Hash] the task_succeeded, task_failed or task_declined entry
+    # @!attribute [r] plan_id
+    #   @return [String, nil] the plan whose plan_completed line followed it;
+    #     nil for a torn run
+    Attempt = Data.define(:id, :task_id, :number, :build, :outcome, :plan_id) do
+      # @return [String] "task_succeeded", "task_failed" or "task_declined"
+      def event
+        outcome[:event]
+      end
+    end
+
+    # Lines that end an attempt
+    OUTCOME_EVENTS = %w[task_succeeded task_failed task_declined].freeze
+
     # Events that describe one task and must carry a String task_id
     TASK_EVENTS = %w[agent_built task_succeeded task_failed task_started task_awaiting_human task_human_answered task_declined].freeze
 
@@ -147,6 +179,7 @@ module Agentic
       @fsync_every = fsync_every
       @writes = 0
       @mutex = Mutex.new
+      @agents = {}
       FileUtils.mkdir_p(File.dirname(@path))
     end
 
@@ -163,6 +196,7 @@ module Agentic
       {
         after_agent_build: chain(hooks[:after_agent_build]) do |task_id:, task:, agent:, build_duration:|
           choice = agent.assembly if agent.is_a?(Agent)
+          @mutex.synchronize { @agents[task_id] = agent } if agent.is_a?(Agent)
           record(:agent_built, task_id: task_id, description: task.description, **choice.to_journal) if choice
         end,
         before_task_execution: chain(hooks[:before_task_execution]) do |task_id:, task:|
@@ -170,13 +204,15 @@ module Agentic
         end,
         after_task_success: chain(hooks[:after_task_success]) do |task_id:, task:, result:, duration:|
           record(:task_succeeded, task_id: task_id, description: task.description, duration: duration, output: result.output,
-            **token_fields(result), **model_fields(result), **cost_fields(result.stats&.cost))
+            **outcome_fields(result.stats), **token_fields(result), **model_fields(result), **cost_fields(result.stats&.cost),
+            **attempt_fields(task_id))
         end,
         after_task_failure: chain(hooks[:after_task_failure]) do |task_id:, task:, failure:, duration:|
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
-            error: failure.message, error_type: failure.type,
+            completed: false, error: failure.message, error_type: failure.type,
             retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil,
-            **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil))
+            **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil),
+            **attempt_fields(task_id))
         end,
         task_awaiting_human: chain(hooks[:task_awaiting_human]) do |task_id:, task:, failure:|
           record(:task_awaiting_human, task_id: task_id, description: task.description,
@@ -188,7 +224,7 @@ module Agentic
         end,
         task_declined: chain(hooks[:task_declined]) do |task_id:, task:, failure:, duration:|
           record(:task_declined, task_id: task_id, description: task.description, duration: duration,
-            error: failure.message, error_type: failure.type)
+            completed: false, declined: true, error: failure.message, error_type: failure.type)
         end,
         plan_completed: chain(hooks[:plan_completed]) do |plan_id:, status:, execution_time:, tasks:, results:|
           record(:plan_completed, plan_id: plan_id, status: status, execution_time: execution_time)
@@ -197,7 +233,9 @@ module Agentic
       }
     end
 
-    # Appends an event to the journal - locked, flushed, and fsynced
+    # Appends an event to the journal - locked, flushed, and fsynced.
+    # Every line gets a stable id (a UUID unless the payload names one), so
+    # a line written twice is read once (ADR-027 point 9).
     #
     # @note Concurrency contract: thread-safe (a Mutex serializes
     #   writers in-process) AND cross-process safe (flock serializes
@@ -208,6 +246,7 @@ module Agentic
     # @return [void]
     def record(event, payload = {})
       at = Time.now.utc.iso8601(3)
+      payload = {id: SecureRandom.uuid}.merge(payload)
       line = begin
         JSON.generate({event: event, at: at}.merge(payload))
       rescue JSON::GeneratorError => e
@@ -217,7 +256,7 @@ module Agentic
         # counts, and record what could not be serialized.
         JSON.generate(
           {event: event, at: at}
-            .merge(payload.slice(:task_id, :description).select { |_, v| v.is_a?(String) })
+            .merge(payload.slice(:id, :task_id, :description).select { |_, v| v.is_a?(String) })
             .merge(payload_error: e.class.name, payload_inspect: payload.inspect[0, 500].scrub("?"))
         )
       end
@@ -269,6 +308,10 @@ module Agentic
     # fails. Audit tools that WANT to fail on damage pass
     # mode: :strict and get a JournalDamagedError naming the line.
     #
+    # A line whose id was already read is a repeat and is dropped before
+    # anything is summed. Lines from before ids existed are identified by
+    # their content, so a byte-identical repeat is dropped too.
+    #
     # @param path [String] The journal file to replay
     # @param mode [Symbol] :tolerant (salvage + report) or :strict (raise)
     # @return [ReplayedState] What completed, what failed, and what it produced
@@ -292,11 +335,14 @@ module Agentic
         declined: {},
         path: File.expand_path(path),
         models: {},
-        compositions: {},
+        attempts: [],
         plans: {},
         costs: {}
       )
       open_task_ids = []
+      open_attempts = []
+      builds = {}
+      seen = {}
 
       return state unless File.exist?(path)
 
@@ -307,7 +353,9 @@ module Agentic
           stripped = line.scrub("�").strip
           next if stripped.empty?
 
-          JSON.parse(stripped, symbolize_names: true)
+          parsed = JSON.parse(stripped, symbolize_names: true)
+          parsed[:id] ||= "line-#{Digest::SHA256.hexdigest(stripped)[0, 16]}" if parsed.is_a?(Hash)
+          parsed
         rescue JSON::ParserError, EncodingError => e
           if mode == :strict
             raise Errors::JournalDamagedError.new("unparseable journal line: #{e.message[0, 60]}", line_number: line_number)
@@ -324,6 +372,15 @@ module Agentic
           next
         end
 
+        unless entry.is_a?(Hash)
+          raise Errors::JournalDamagedError.new("journal line is not an object", line_number: line_number) if mode == :strict
+
+          state.damage << {line: line_number, reason: "not an object"}
+          next
+        end
+        next if seen[entry[:id]]
+
+        seen[entry[:id]] = true
         state.events << entry
         if entry[:task_id] && entry[:description]
           state.descriptions[entry[:task_id]] = entry[:description]
@@ -335,9 +392,15 @@ module Agentic
           state.costs[entry[:task_id]] = state.costs.fetch(entry[:task_id], 0) + entry[:cost]
         end
 
+        if OUTCOME_EVENTS.include?(entry[:event])
+          number = open_attempts.count { |a| a[:task_id] == entry[:task_id] } +
+            state.attempts.count { |a| a.task_id == entry[:task_id] } + 1
+          open_attempts << {id: entry[:id], task_id: entry[:task_id], number: number, build: builds[entry[:task_id]], outcome: entry}
+        end
+
         case entry[:event]
         when "agent_built"
-          state.compositions[entry[:task_id]] = entry.slice(:composition_id, :signature, :composition, :chosen_by, :reason)
+          builds[entry[:task_id]] = entry
         when "task_succeeded"
           task_id = entry[:task_id]
           state.completed_task_ids << task_id unless state.completed_task_ids.include?(task_id)
@@ -395,10 +458,13 @@ module Agentic
           if entry[:plan_id]
             state.plans[entry[:plan_id]] = (state.plans[entry[:plan_id]] || []) | open_task_ids
             open_task_ids = []
+            state.attempts.concat(open_attempts.map { |a| Attempt.new(**a, plan_id: entry[:plan_id]) })
+            open_attempts = []
           end
         end
       end
 
+      state.attempts.concat(open_attempts.map { |a| Attempt.new(**a, plan_id: nil) })
       state
     end
 
@@ -414,6 +480,29 @@ module Agentic
     end
 
     private
+
+    # What a task_succeeded line says about the answer (ADR-027 point 1): a
+    # reply cut off by the output limit is not a completed answer. Whether
+    # it passed is for a verdict source to say, so no line written here
+    # claims it.
+    # @param stats [GenerationStats, nil]
+    # @return [Hash] completed:, truncated:, and finish_reason: when known
+    def outcome_fields(stats)
+      reason = stats.respond_to?(:finish_reason) ? stats.finish_reason : nil
+      truncated = reason == "max_tokens"
+      {completed: !truncated, truncated: truncated, finish_reason: reason}.compact
+    end
+
+    # Every HTTP attempt the task's LLM client made for its last call, with
+    # its outcome and any cost (ADR-027 point 6): absent when unknown
+    # @param task_id [String]
+    # @return [Hash] llm_attempts:, or empty
+    def attempt_fields(task_id)
+      agent = @mutex.synchronize { @agents.delete(task_id) }
+      client = agent&.llm_client
+      attempts = client.respond_to?(:last_attempts) ? client.last_attempts : nil
+      (attempts.is_a?(Array) && !attempts.empty?) ? {llm_attempts: attempts} : {}
+    end
 
     # Token usage fields for a task_succeeded line. Absent (not zero) when
     # the result carries no stats or the provider reported no usage, so a
