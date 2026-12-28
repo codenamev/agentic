@@ -709,7 +709,11 @@ survived (ADR-025).
    `cost` in USD when RubyLLM can price it (an unknown cost is left out,
    never written as 0), `completed`, `truncated` and `finish_reason`, and
    `llm_attempts`: every HTTP attempt with its outcome and cost.
-   `RetryHandler` is the one retry layer; RubyLLM's own retries are off.
+   `RetryHandler` is the one retry layer: RubyLLM's own retries are off,
+   and `PlanOrchestrator` doesn't retry a failure `RetryHandler` gave up
+   on, so a persistent 429 or 5xx costs at most 4 HTTP attempts per task
+   (about 7 s of backoff). Authentication, invalid-request, refusal and
+   parse errors are never retried.
 4. **Ledger.** When a journaled run finishes, the journal is folded into the
    ledger (`ledger.json` next to the agent store, by default
    `~/.agentic/ledger.json`). The ledger keeps **records, not tallies**: one

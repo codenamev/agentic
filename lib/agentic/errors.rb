@@ -284,6 +284,21 @@ module Agentic
         @response = response
         @context = context || {}
       end
+
+      # Marks the error as one RetryHandler already retried as often as it
+      # may (ADR-027 point 6: RetryHandler is the one retry layer). The
+      # task failure it becomes is then not retryable, so the orchestrator
+      # doesn't retry the same failure again.
+      # @return [self]
+      def retries_exhausted!
+        @retries_exhausted = true
+        self
+      end
+
+      # @return [Boolean] whether RetryHandler gave up on it
+      def retries_exhausted?
+        @retries_exhausted == true
+      end
     end
 
     # Error raised when the LLM refuses to respond

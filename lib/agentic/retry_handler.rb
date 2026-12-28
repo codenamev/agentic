@@ -1,7 +1,16 @@
 # frozen_string_literal: true
 
 module Agentic
-  # Handles retrying operations with configurable backoff strategies
+  # Handles retrying operations with configurable backoff strategies.
+  #
+  # RetryHandler is agentic's one retry layer for LLM calls (ADR-027 point
+  # 6): RubyLLM's own retries are off, and an error it gives up on is
+  # marked {Errors::LlmError#retries_exhausted!}, so the task failure it
+  # becomes is not retryable and PlanOrchestrator doesn't retry it again.
+  # By default a persistent 429 or 5xx costs at most 4 HTTP attempts per
+  # task, with about 7 s of backoff (1, 2 and 4 s, with 25% jitter).
+  # Authentication, invalid-request, refusal, parse, tool-input and
+  # tool-round errors are never retried (ADR-009).
   class RetryHandler
     # @return [Integer] The maximum number of retry attempts
     attr_reader :max_retries
@@ -72,8 +81,10 @@ module Agentic
 
           retry
         else
-          if attempt > max_retries
+          if retryable?(error)
             Agentic.logger.error("Max retries (#{max_retries}) exceeded for error: #{safe(error)}")
+            # This is the one retry layer: nothing above retries it again
+            error.retries_exhausted!
           else
             Agentic.logger.error("Non-retryable error: #{safe(error)}")
           end

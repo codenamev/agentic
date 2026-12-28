@@ -345,4 +345,55 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       expect { Agentic.register_capability(spec, provider) }.not_to raise_error
     end
   end
+
+  # M1: two retry layers multiply (systems M5, domain M6; r_retry.rb, outage_spec.rb)
+  describe "M1: one retry layer" do
+    include TrialsHelpers
+
+    around do |example|
+      VCR.turned_off { example.run }
+    ensure
+      WebMock.reset!
+    end
+
+    # A one-task plan through the default path (AssemblingAgentProvider,
+    # LlmClient, PlanOrchestrator with its default retry policy), journaled
+    def run_task(status)
+      calls = 0
+      stub_request(:post, %r{llm.example.test/v1/}).to_return do
+        calls += 1
+        {status: status, headers: {"Content-Type" => "application/json"}, body: {error: {message: "no", type: "x"}}.to_json}
+      end
+      allow(Agentic).to receive(:configuration).and_return(offline_configuration)
+      allow(Agentic.configuration).to receive(:agent_store_path).and_return(File.join(dir, "agents"))
+      allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+      sleeps = []
+      allow_any_instance_of(Agentic::RetryHandler).to receive(:sleep) { |_, delay| sleeps << [:retry_handler, delay] }
+      allow_any_instance_of(Agentic::PlanOrchestrator).to receive(:sleep) { |_, delay| sleeps << [:orchestrator, delay] }
+      journal = Agentic::ExecutionJournal.new(path: File.join(dir, "j-#{status}.jsonl"))
+      orchestrator = Agentic::PlanOrchestrator.new(concurrency_limit: 1, lifecycle_hooks: journal.lifecycle_hooks)
+      spec = Agentic::AgentSpecification.new(name: "writer", description: "writes", instructions: "be brief")
+      orchestrator.add_task(Agentic::Task.new(description: "t", agent_spec: spec, input: {}))
+      orchestrator.execute_plan(Agentic::AssemblingAgentProvider.new(Agentic::LlmConfig.new(model: "gpt-4o-mini", provider: :openai), ledger: nil))
+      failed = Agentic::ExecutionJournal.replay(path: journal.path).events.select { |e| e[:event] == "task_failed" }
+      [calls, failed, sleeps]
+    end
+
+    [429, 503].each do |status|
+      it "makes at most 4 HTTP attempts per task on a persistent #{status}, with about the old latency budget" do
+        calls, failed, sleeps = run_task(status)
+
+        expect(calls).to eq(4)
+        expect(failed.size).to eq(1)
+        expect(failed.first[:llm_attempts].size).to eq(4)
+        expect(sleeps.map(&:first).uniq).to eq([:retry_handler])
+        expect(sleeps.sum(&:last)).to be < 9.0
+
+        # ADR-009 still holds: an authentication error is sent once
+        WebMock.reset!
+        calls, failed, _sleeps = run_task(401)
+        expect([calls, failed.size]).to eq([1, 1])
+      end
+    end
+  end
 end

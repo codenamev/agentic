@@ -106,7 +106,7 @@ module Agentic
       new(
         message: exception.message,
         type: exception.class.name,
-        retryable: exception.respond_to?(:retryable?) ? exception.retryable? : nil,
+        retryable: retryable_from(exception),
         pause: pause_from(exception),
         model: model,
         cost: cost,
@@ -115,6 +115,16 @@ module Agentic
         )
       )
     end
+
+    # @param exception [Exception]
+    # @return [Boolean, nil] the exception's own verdict; false once
+    #   RetryHandler, the one retry layer, already retried it (ADR-027 point 6)
+    def self.retryable_from(exception)
+      return false if exception.respond_to?(:retries_exhausted?) && exception.retries_exhausted?
+
+      exception.respond_to?(:retryable?) ? exception.retryable? : nil
+    end
+    private_class_method :retryable_from
 
     # @param exception [Exception]
     # @return [Hash, nil] The tool-level pause the exception carries
