@@ -225,12 +225,13 @@ module Agentic
         held = name == "held_out"
         # An errored trial gave no answer to judge: the verdict doesn't rest on it
         trials = records.select { |r| (!held || r["held_out"]) && !r["errored"] }
-        current, candidate = conditions.first(2).map { |c| Assembly.new(@matrix, c).composition }
+        current, candidate = conditions.first(2).map { |c| Assembly.new(@matrix, c).composition(configuration: @configuration) }
+        roles = {conditions[0].id => "current", conditions[1].id => "candidate"}
         reasons = [decided["invalid_reason"]].compact
         reasons << "the budget stopped the run before the planned sample" if status == :budget_stopped
         Verdict.new(plan: plan.reference, judge: judge.identity, outcome: decided["test_outcome"],
           valid: decided["valid"] != false, invalid_reasons: reasons, trials: trials.map { |r| r["trial_id"] },
-          model: trials.group_by { |r| r["condition_id"] }.transform_values { |rs| rs.first["model"] },
+          model: trials.group_by { |r| roles[r["condition_id"]] }.transform_values { |rs| rs.first["model"] },
           validity: trials.first&.fetch("validity", nil) || validity, current: current.id, candidate: candidate.id,
           signature: signature(Assembly.new(@matrix, conditions[1])), statistics: decided.merge("section" => name))
       end
@@ -310,7 +311,7 @@ module Agentic
       def write_journal(path, record, assembly, attempt)
         journal = ExecutionJournal.new(path: path)
         id = record["trial_id"]
-        composition = assembly.composition
+        composition = assembly.composition(configuration: @configuration)
         journal.record(:agent_built, task_id: id, composition: composition.to_h, composition_id: composition.id,
           signature: signature(assembly), chosen_by: "trial", reason: record["levels"].map { |f, l| "#{f}=#{l}" }.join(", "))
         usage = record["tokens"] ? {prompt_tokens: record.dig("tokens", "input"), completion_tokens: record.dig("tokens", "output"), total_tokens: record.dig("tokens", "total")} : {}

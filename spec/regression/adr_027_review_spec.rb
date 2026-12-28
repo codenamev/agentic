@@ -51,9 +51,10 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     ledger.fold(Agentic::ExecutionJournal.replay(path: path), **options)
   end
 
-  def verdict(outcome: "promote", trials: [], candidate: comp_b, current: nil, sig: signature, **options)
+  def verdict(outcome: "promote", trials: [], candidate: comp_b, current: nil, sig: signature, judge: LedgerHelpers::JUDGE, model: nil, **options)
+    model ||= {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider}}
     Agentic::Verdict.new(plan: plan.reference, outcome: outcome, trials: trials, signature: sig,
-      candidate: candidate.id, current: current&.id, validity: expiry, **options)
+      candidate: candidate.id, current: current&.id, validity: expiry, judge: judge, model: model, **options)
   end
 
   # B1: a promote can rest on nothing (security A1, A2, A4; systems R1, R3, R4; r_uses.rb)
@@ -576,6 +577,95 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       verdict = verdict_for(->(candidate, n) { ((candidate && n <= 1) || (!candidate && n <= 2)) ? :fail : :pass })
 
       expect(verdict.valid).to be(true)
+    end
+  end
+
+  # M8: host, judge and use changes don't force re-proof (systems M6)
+  describe "M8: a change of host or judge needs a new verdict" do
+    include TrialsHelpers
+
+    let(:registry) { Agentic::AgentCapabilityRegistry.instance }
+    let(:requirements) { {"summarize" => {importance: 1.0, version_constraint: nil}} }
+
+    before do
+      spec = Agentic::CapabilitySpecification.new(name: "summarize", description: "S", version: "1.0.0")
+      registry.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
+    end
+
+    # A strategy for a run whose OpenAI requests go to base
+    def strategy(base: "https://one.example.test/v1")
+      allow(Agentic).to receive(:configuration).and_return(offline_configuration(base: base))
+      Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai,
+        candidate_models: [{model: "model-b", provider: "openai"}])
+    end
+
+    def promote(candidate, judge: LedgerHelpers::JUDGE, outcome: "promote")
+      record_plan
+      fold(journal("#{SecureRandom.hex(3)}.jsonl", candidate, event: :task_succeeded, sig: "writer:summarize"), evaluation: evaluation("t1" => true))
+      ids = ledger.trials.select { |t| t["composition_id"] == candidate.id }.map { |t| t["id"] }
+      ledger.record_verdict(verdict(outcome: outcome, trials: ids, candidate: candidate, sig: "writer:summarize", judge: judge,
+        model: {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host]}}))
+    end
+
+    it "doesn't keep a promotion when the candidate's requests go to another host" do
+      _default, candidate = strategy.candidates(requirements, registry)
+      promote(candidate)
+      expect(strategy.choose(requirements, registry).reason).to include("promoted")
+
+      expect(strategy(base: "https://two.example.test/v1").choose(requirements, registry).reason).not_to include("promoted")
+    end
+
+    it "doesn't keep a promotion once another judge has decided in the slot" do
+      default, candidate = strategy.candidates(requirements, registry)
+      promote(candidate)
+      promote(default, judge: {"name" => "new judge", "version" => "2"}, outcome: "inconclusive")
+
+      expect(strategy.choose(requirements, registry).reason).not_to include("promoted")
+    end
+  end
+
+  # M9: trial-runner verdicts can't reach runtime selection (systems R8)
+  describe "M9: the trial runner and runtime assembly give identical setups the same composition id" do
+    include TrialsHelpers
+
+    let(:configuration) { offline_configuration }
+
+    around do |example|
+      @trial_dir = dir
+      VCR.turned_off { example.run }
+    ensure
+      WebMock.reset!
+    end
+
+    before do
+      allow(Agentic).to receive(:configuration).and_return(configuration)
+      allow(Agentic.configuration).to receive(:agent_store_path).and_return(File.join(dir, "agents"))
+      allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+      %w[summarize text_generation].each do |name|
+        spec = Agentic::CapabilitySpecification.new(name: name, description: name, version: "1.0.0")
+        Agentic::AgentCapabilityRegistry.instance.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
+      end
+    end
+
+    it "lets a trial's promote verdict choose the runtime's agent" do
+      stub_model { |body| (body["model"] == "test-model-b") ? "ok" : "no" }
+      tasks = (1..20).map { |i| {"id" => "t#{i}", "input" => "Task #{i}?", "assertions" => [{"type" => "contains", "value" => "ok"}]} }
+      m = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
+        "base" => {"role" => "tester", "purpose" => "Adds", "instructions" => "Answer with a number.", "model" => "test-model",
+                   "provider" => "openai", "settings" => {"temperature" => 0},
+                   "capabilities" => [{"name" => "summarize", "version" => "1.0.0"}, {"name" => "text_generation", "version" => "1.0.0"}]},
+        "factors" => [{"name" => "model", "levels" => [{"name" => "a"}, {"name" => "b", "model" => {"name" => "test-model-b", "provider" => "openai"}}]}])
+      result = runner(suite: suite(tasks: tasks), matrix: m, ledger: ledger, fold: true).run
+      expect(result.verdict).to have_attributes(valid: true, outcome: "promote")
+
+      provider = Agentic::AssemblingAgentProvider.new(Agentic::LlmConfig.new(model: "test-model", provider: :openai, temperature: 0),
+        ledger: ledger, candidate_models: [{model: "test-model-b", provider: "openai"}])
+      task = Agentic::Task.new(description: "Add the numbers", input: {}, capabilities: ["summarize"],
+        agent_spec: Agentic::AgentSpecification.new(name: "tester", description: "Adds", instructions: "Answer with a number."))
+      choice = provider.get_agent_for_task(task).assembly
+
+      expect(choice.composition.id).to eq(result.verdict.candidate)
+      expect(choice.reason).to include("promoted by verdict #{result.verdict.id}")
     end
   end
 end

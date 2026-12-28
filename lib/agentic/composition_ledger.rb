@@ -113,15 +113,20 @@ module Agentic
     # @!attribute [r] verdicts
     #   @return [Array<Verdict>] verdicts on its compositions, oldest first
     Standing = Data.define(:signature, :entries, :verdicts) do
-      # The verdict that promotes a composition. Per candidate, only its
-      # latest valid verdict counts, so a later reject or inconclusive
-      # revokes an earlier promote; an invalid verdict decides nothing.
-      # Among candidates whose latest valid verdict is an unexpired
-      # promote, the most recently decided wins. A tally never promotes.
+      # The verdict that promotes a composition. Only valid verdicts by the
+      # current judge count: a verdict by another judge has to be proved
+      # again (ADR-027 point 5). Per candidate, only its latest one counts,
+      # so a later reject or inconclusive revokes an earlier promote. Among
+      # candidates whose latest verdict is an unexpired promote, the most
+      # recently decided wins. A tally never promotes.
       # @param now [Time]
+      # @param judge [Hash, nil] the current judge's identity; nil means the
+      #   judge of the latest valid verdict for this signature
       # @return [Verdict, nil]
-      def promotion(now = Time.now)
-        latest = verdicts.select(&:valid).group_by(&:candidate).map { |_, decided| decided.last }
+      def promotion(now = Time.now, judge: nil)
+        valid = verdicts.select(&:valid)
+        judge ||= valid.last&.judge
+        latest = valid.select { |verdict| verdict.judge == judge }.group_by(&:candidate).map { |_, decided| decided.last }
         latest.select { |verdict| verdict.promotes?(now) }.max_by(&:decided_at)
       end
 
@@ -272,6 +277,8 @@ module Agentic
     # * a cited trial ran neither its current nor its candidate
     #   composition, or comes from another slot, or wasn't judged;
     # * none of its trials ran the candidate;
+    # * it doesn't name its judge, or the model identity the candidate ran
+    #   on (model["candidate"]: requested, provider, host, ...);
     # * its plan isn't in the ledger ({#record_plan}), doesn't match its
     #   hash or date, or was recorded after its first trial.
     # @param verdict [Verdict]
@@ -384,6 +391,8 @@ module Agentic
         problems << "#{n} of its trials #{reason}" if n.positive?
       end
       problems << "none of its trials ran the candidate" if held.none? { |t| t["composition_id"] == verdict.candidate }
+      problems << "it doesn't name the candidate's model identity" unless verdict.model["candidate"].is_a?(Hash)
+      problems << "it doesn't name its judge" if verdict.judge.empty?
       problems.concat(plan_problems(data, verdict, held))
     end
 

@@ -127,6 +127,7 @@ module Agentic
         assembly = @assembly
         agent = Agent.build do |a|
           a.role = assembly.role
+          a.purpose = assembly.purpose
           a.instructions = assembly.instructions
         end
         assembly.capabilities.each { |c| agent.add_capability(c["name"], c["version"]) }

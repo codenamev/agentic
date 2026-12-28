@@ -14,8 +14,9 @@ module Agentic
   #
   # The pick:
   # * no candidate has evidence for the signature: the default ("default")
-  # * a promoted candidate (its latest valid verdict is an unexpired
-  #   promote, CompositionLedger::Standing#promotion): it ("evidence")
+  # * a promoted candidate (its latest valid verdict, by the current
+  #   judge, is an unexpired promote, CompositionLedger::Standing#promotion),
+  #   decided on the model and host it runs on now: it ("evidence")
   # * otherwise the highest score, untried candidates scoring 0.5, ties
   #   going to default order ("evidence"). A candidate that has failed and
   #   scores below retire_below is never picked while another candidate is
@@ -43,10 +44,19 @@ module Agentic
     # @param instructions [String, nil] SHA-256 of the agent's instructions,
     #   part of every candidate's identity (ADR-027 point 2)
     # @param settings [Hash] the run's settings ({Composition.settings_of})
+    # @param configuration [LegacyConfiguration] where each provider's host
+    #   is read from ({Composition.host_for})
+    # @param judge [Hash, nil] the judge whose verdicts count (its identity,
+    #   as a verdict records it); nil means the judge of the slot's latest
+    #   valid verdict (see CompositionLedger::Standing#promotion)
     def initialize(ledger:, role:, model: nil, provider: nil, candidate_models: [],
-      default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW, instructions: nil, settings: {})
+      default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW, instructions: nil, settings: {},
+      configuration: Agentic.configuration, judge: nil)
       @instructions = instructions
       @settings = settings
+      @configuration = configuration
+      @judge = judge
+      @hosts = {}
       @ledger = ledger
       @role = role
       @model = model
@@ -88,7 +98,7 @@ module Agentic
       models = @candidate_models.filter_map do |candidate|
         next if run_model?(candidate)
 
-        default.with_model(candidate[:model], candidate[:provider])
+        default.with_model(candidate[:model], candidate[:provider], host: host_for(candidate[:provider]))
       end
 
       [default, *variants, *models].uniq(&:id)
@@ -117,10 +127,24 @@ module Agentic
         return choice(candidates.first, signature, "default", "no evidence for #{signature}; default selection")
       end
 
-      promoted = candidates.find { |candidate| candidate.id == standing.promoted_id }
-      return choice(promoted, signature, "evidence", promoted_reason(promoted, standing)) if promoted
+      verdict = standing.promotion(judge: @judge)
+      promoted = verdict && candidates.find { |candidate| candidate.id == verdict.candidate }
+      return choice(promoted, signature, "evidence", promoted_reason(promoted, standing, verdict)) if promoted && proved_on?(verdict, promoted)
 
       pick_by_score(candidates, standing, signature)
+    end
+
+    # Whether a verdict was decided on the model and host this candidate
+    # runs on (ADR-027 point 5: a change to either needs a new verdict)
+    # @param verdict [Verdict]
+    # @param candidate [Composition]
+    # @return [Boolean]
+    def proved_on?(verdict, candidate)
+      identity = verdict.model["candidate"]
+      return false unless identity.is_a?(Hash) && identity["requested"].to_s == candidate.model.to_s
+
+      same = ->(key, value) { value.nil? || identity[key].nil? || identity[key].to_s == value.to_s }
+      same.call("provider", candidate.provider) && same.call("host", candidate.host)
     end
 
     # The choice for an agent the store supplied (no evidence to say otherwise)
@@ -142,7 +166,8 @@ module Agentic
     # @return [Composition]
     def composition(registry, capabilities)
       parts = capabilities.map { |c| Composition.capability_part(registry, c[:name], c[:version]) }
-      Composition.new(capabilities: parts, model: @model, provider: @provider, instructions: @instructions, settings: @settings)
+      Composition.new(capabilities: parts, model: @model, provider: @provider, instructions: @instructions, settings: @settings,
+        host: host_for(@provider))
     end
 
     private
@@ -159,10 +184,17 @@ module Agentic
       nil
     end
 
-    def promoted_reason(promoted, standing)
+    def promoted_reason(promoted, standing, verdict)
       entry = standing[promoted.id]
       record = entry ? "won #{entry.record}" : "no trials in this slot"
-      "#{promoted.id} promoted by verdict #{standing.promotion.id}: #{record}"
+      "#{promoted.id} promoted by verdict #{verdict.id}: #{record}"
+    end
+
+    # A provider's host, read once per strategy
+    def host_for(provider)
+      key = provider.to_s
+      @hosts[key] = Composition.host_for(@configuration, provider) unless @hosts.key?(key)
+      @hosts[key]
     end
 
     def pick_by_score(candidates, standing, signature)

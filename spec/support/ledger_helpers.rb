@@ -40,6 +40,16 @@ module LedgerHelpers
     plan
   end
 
+  # The judge a spec's verdicts name
+  JUDGE = {"name" => "spec judge", "version" => "1"}.freeze
+
+  # A verdict's model identity for a candidate composition, as the trial
+  # runner records it
+  # @return [Hash]
+  def model_identity(candidate)
+    {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.host}}
+  end
+
   # A month from now, as a verdict's validity
   # @return [Hash]
   def validity
@@ -54,6 +64,6 @@ module LedgerHelpers
     plan ||= plan!(ledger)
     ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: outcome, signature: signature,
       candidate: candidate.id, current: current&.id, trials: ledger.trials(signature: signature).map { |t| t["id"] },
-      validity: validity, **options))
+      validity: validity, judge: JUDGE, model: model_identity(candidate), **options))
   end
 end

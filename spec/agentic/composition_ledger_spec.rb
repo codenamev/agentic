@@ -254,7 +254,7 @@ RSpec.describe Agentic::CompositionLedger do
       unrecorded = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.2, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
 
       missing = ledger.record_verdict(Agentic::Verdict.new(plan: unrecorded.reference, outcome: "promote", trials: trials,
-        signature: signature, candidate: b.id, validity: validity))
+        signature: signature, candidate: b.id, validity: validity, judge: LedgerHelpers::JUDGE, model: model_identity(b)))
       sleep 0.005 # times are kept to the millisecond
       postdated = promote!(ledger, signature: signature, candidate: b)
 

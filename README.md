@@ -714,9 +714,10 @@ survived (ADR-025).
 
    The composition is everything that affected the run: each capability's
    name, version, content hash (its spec plus its implementation's code) and
-   mount, a hash of the instructions, the settings (`max_tokens`,
-   `temperature`, protocol, provider options such as reasoning) and the
-   requested model. If a chosen part fails to attach, the line records what
+   mount, a hash of the instructions (what the agent is told about its
+   role, purpose and instructions), the settings (`max_tokens`,
+   `temperature`, protocol, provider options such as reasoning), the
+   requested model and the provider's host. If a chosen part fails to attach, the line records what
    attached, plus `parts_mismatch: true` and what was `requested`.
 
    Every line has a stable `id`, so a line written twice is read once.
@@ -825,11 +826,27 @@ validity limit with an expiry, and a `valid` flag.
 * **The latest valid verdict per candidate decides.** A later reject or
   inconclusive revokes an earlier promote. An invalid verdict decides
   nothing.
+* **A change of host, judge or model needs a new verdict.** The host is
+  part of every composition's identity, so a candidate whose requests go
+  elsewhere is a new composition. Only verdicts by the slot's current
+  judge count (the judge of its latest valid verdict, or the strategy's
+  `judge:`), and a verdict is used only when the model identity it names
+  for the candidate (requested model, provider, host) is the one the
+  candidate runs on. The use is the slot: a verdict holds for its
+  signature only.
+* **Trials and runtime share one identity.** The trial runner and
+  runtime assembly build a composition the same way (the instructions as
+  the agent is told them, the settings, the host), so a trial condition
+  with the same role, purpose (the matrix base's `purpose`), instructions,
+  capabilities, model and settings as a task's agent has its id, and its
+  verdict reaches selection. A condition with instruction fragments or
+  content blocks has parts no runtime agent has.
 * `ledger.record_verdict(verdict)` sets `decided_at` itself and records
   the verdict invalid unless it cites at least one trial, every cited
   trial is in the ledger, ran the verdict's current or candidate
   composition, is from the verdict's slot and was judged, and at least one
-  ran the candidate. Its plan must be one the ledger stored
+  ran the candidate, and it names its judge and the candidate's model
+  identity. Its plan must be one the ledger stored
   (`ledger.record_plan(plan)`) before the first of those trials, with the
   same hash and date.
 

@@ -6,8 +6,14 @@ require "json"
 module Agentic
   # Everything that affected a run (ADR-027 point 2): each part's name,
   # version, content hash and where it was placed; the instructions; the
-  # settings; and the model and provider requested. The model that actually
-  # answered is recorded on the trial, not here.
+  # settings; the model and provider requested; and the host the requests
+  # go to. The model that actually answered is recorded on the trial, not
+  # here.
+  #
+  # The runtime (AssemblingAgentProvider) and the trial runner build the
+  # same identity for the same setup ({.instructions_digest}, {.host_for},
+  # {.settings_of}), so a verdict on a trial condition names a composition
+  # runtime selection can pick.
   #
   # A Composition is an immutable value. Parts are kept sorted, so the same
   # parts always give the same {#id}: the first 12 hex characters of the
@@ -41,7 +47,11 @@ module Agentic
   # @!attribute [r] settings
   #   @return [Hash{String=>Object}] max_tokens, temperature, protocol and
   #     provider options (reasoning settings among them), unset ones left out
-  Composition = Data.define(:capabilities, :parts, :model, :provider, :instructions, :settings) do
+  # @!attribute [r] host
+  #   @return [String, nil] the provider's API base the requests go to; nil
+  #     when it isn't known before the run (no provider named, or none
+  #     configured)
+  Composition = Data.define(:capabilities, :parts, :model, :provider, :instructions, :settings, :host) do
     # Builds a canonical signature for a slot: the sorted requirement names
     # and the task's role (its agent_spec name), as
     # "role:requirement+requirement". The role is downcased, with runs of
@@ -61,6 +71,38 @@ module Agentic
     # @return [String, nil] the SHA-256 of the text; nil for nil or empty text
     def self.digest(text)
       (text.nil? || text.to_s.empty?) ? nil : Digest::SHA256.hexdigest(text.to_s)
+    end
+
+    # The digest of what the model is told about the agent: the text
+    # {Agent#build_system_message} puts before the capability list. The
+    # runtime and the trial runner both use it, so the same agent gets the
+    # same identity in either.
+    # @param role [String, nil]
+    # @param purpose [String, nil]
+    # @param backstory [String, nil]
+    # @param instructions [String, nil]
+    # @return [String, nil] SHA-256, nil when there is no text
+    def self.instructions_digest(role: nil, purpose: nil, backstory: nil, instructions: nil)
+      digest(Agent.identity_text(role: role, purpose: purpose, backstory: backstory, instructions: instructions))
+    end
+
+    # The API base a provider's requests go to under a configuration, the
+    # way RubyLlmChat resolves it (a custom base URL with no provider named
+    # means OpenAI)
+    # @param configuration [LegacyConfiguration]
+    # @param provider [String, Symbol, nil]
+    # @return [String, nil] nil when unknown before the run, or when the
+    #   provider isn't configured
+    def self.host_for(configuration, provider)
+      slug = provider.to_s
+      slug = "openai" if slug.empty? && configuration.api_base_url
+      return nil if slug.empty?
+
+      require "ruby_llm"
+      klass = RubyLLM::Provider.providers[slug.to_sym]
+      klass&.new(configuration.ruby_llm_context.config)&.api_base
+    rescue RubyLLM::Error, RubyLLM::ConfigurationError, NotImplementedError, ArgumentError
+      nil
     end
 
     # The settings an LlmConfig sends that can change a reply
@@ -90,7 +132,7 @@ module Agentic
     def self.from_h(hash)
       hash = hash.to_h.transform_keys(&:to_sym)
       new(capabilities: hash[:capabilities] || [], parts: hash[:parts] || [], model: hash[:model],
-        provider: hash[:provider], instructions: hash[:instructions], settings: hash[:settings] || {})
+        provider: hash[:provider], instructions: hash[:instructions], settings: hash[:settings] || {}, host: hash[:host])
     end
 
     # @param capabilities [Array<Hash>] {name:, version:, sha256:, mount:} (String or Symbol keys)
@@ -99,7 +141,8 @@ module Agentic
     # @param provider [String, Symbol, nil] the provider slug
     # @param instructions [String, nil] SHA-256 of the instructions (see {.digest})
     # @param settings [Hash] see {.settings_of}
-    def initialize(capabilities: [], parts: [], model: nil, provider: nil, instructions: nil, settings: {})
+    # @param host [String, nil] see {.host_for}
+    def initialize(capabilities: [], parts: [], model: nil, provider: nil, instructions: nil, settings: {}, host: nil)
       normalized = Array(capabilities).map do |capability|
         capability = capability.to_h.transform_keys(&:to_sym)
         {name: capability[:name].to_s, version: capability[:version]&.to_s, sha256: capability[:sha256]&.to_s,
@@ -118,7 +161,8 @@ module Agentic
         model: model&.to_s,
         provider: (provider.nil? || provider.to_s.empty?) ? nil : provider.to_s,
         instructions: instructions&.to_s,
-        settings: canonical(settings.to_h).reject { |_, v| v.nil? || v == {} }.freeze
+        settings: canonical(settings.to_h).reject { |_, v| v.nil? || v == {} }.freeze,
+        host: (host.nil? || host.to_s.empty?) ? nil : host.to_s
       )
     end
 
@@ -127,12 +171,13 @@ module Agentic
       Digest::SHA256.hexdigest(JSON.generate(to_h))[0, 12]
     end
 
-    # A copy with another model (and provider); everything else kept
+    # A copy with another model, provider and host; everything else kept
     # @param model [String, nil]
     # @param provider [String, Symbol, nil]
+    # @param host [String, nil] the provider's host ({.host_for})
     # @return [Composition]
-    def with_model(model, provider)
-      self.class.new(**to_h, model: model, provider: provider)
+    def with_model(model, provider, host: nil)
+      self.class.new(**to_h, model: model, provider: provider, host: host)
     end
 
     # A copy with other capabilities; everything else kept
@@ -154,7 +199,7 @@ module Agentic
     # @return [Hash] the canonical form
     def to_h
       {capabilities: capabilities.map(&:dup), parts: parts.map(&:dup), model: model, provider: provider,
-       instructions: instructions, settings: settings.dup}
+       instructions: instructions, settings: settings.dup, host: host}
     end
 
     # @return [String] short human form, e.g. "web_search@1.0.0 on gpt-4o-mini"
