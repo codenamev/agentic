@@ -496,12 +496,19 @@ module Agentic
       state
     end
 
-    # Replays this journal and folds it into a ledger
+    # Replays this journal and folds it into a ledger. A fold whose trials
+    # nothing judged is logged as a warning: on the default path no verdict
+    # source exists, and scores can't rise without one.
     # @param ledger [CompositionLedger]
-    # @return [Array<String>] plan ids folded; empty when the fold failed
+    # @return [Array<String>] trial ids folded; empty when the fold failed
     def fold_into(ledger)
       sync
-      ledger.fold(self.class.replay(path: @path))
+      trials = ledger.fold(self.class.replay(path: @path))
+      if !trials.empty? && ledger.respond_to?(:unjudged?) && ledger.unjudged?(trials)
+        Agentic.logger.warn("Ledger: #{trials.size} trial(s) from #{@path} have no verdict source: they are unjudged " \
+          "(or errored) and move no score. Fold with an evaluation, or run trials with --fold, for scores to rise.")
+      end
+      trials
     rescue => e
       Agentic.logger.warn("Could not fold #{@path} into the ledger: #{e.message}")
       []

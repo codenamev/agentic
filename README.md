@@ -798,12 +798,19 @@ artifact could overwrite it. `Agentic::OutsideRecords.check!(workspace,
 
 The ledger is plain JSON you can read or audit. A `ledger.json` written
 before 0.6 is kept as legacy, unjudged evidence: shown as such, never
-counted. `agentic ledger reset` clears it. Turn learning off with
+counted. The first write over it copies the old file, as it was, to
+`ledger.json.v1`; to go back to 0.5, move that copy back (0.5 can't read
+the new format and calls it damaged; don't reset it from 0.5, which would
+erase the kept evidence). `agentic ledger reset` clears the legacy
+evidence too, and says so first. Turn learning off with
 `AGENTIC_LEDGER=off`, `ledger: false` or `--no-ledger` (assemble, but don't
 read or fold evidence), or turn assembly off entirely with `assembly: false`
 or `--no-assembly` (plain LLM agents, as before 0.5).
 
-Runs teach the ledger only when something judges them. Fold with a
+Runs teach the ledger only when something judges them. On the default
+path nothing does: completed runs are unjudged and errors move no score,
+so **scores can't rise without a verdict source**, and the log,
+`agentic execute`, `ledger fold` and `ledger show` say so. Fold with a
 `RubyLLM::Evaluation::Report` whose cases name task ids (in their metadata
 `task_id`, or as the case name):
 `ledger.fold(ExecutionJournal.replay(path: "release.jsonl"), evaluation: report)`,

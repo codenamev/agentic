@@ -131,7 +131,8 @@ module Agentic
       # @param reason [String] What is wrong with it
       def initialize(path, reason)
         @path = path
-        super("composition ledger #{path} is damaged (#{reason}); fix it or run `agentic ledger reset`")
+        super("composition ledger #{path} is damaged (#{reason}); fix it or move it aside. " \
+          "`agentic ledger reset` erases it, with any evidence it holds")
       end
     end
 

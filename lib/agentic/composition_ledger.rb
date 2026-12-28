@@ -35,7 +35,8 @@ module Agentic
   # change happens under an exclusive flock on `<path>.lock` and lands by
   # rename. A ledger written before 0.6 (format 1, stored increments) is
   # read as legacy, unjudged evidence: kept, never counted, and cleared by
-  # `agentic ledger reset`.
+  # `agentic ledger reset`. The first write over one copies the file as it
+  # was to {#legacy_backup_path}, so 0.5 can be restored by a rename.
   #
   # The ledger is one of the authoritative records, an outside item
   # (ADR-027). The runtime still writes it in-process when a journal is
@@ -246,6 +247,14 @@ module Agentic
       end
     end
 
+    # @param trial_ids [Array<String>] trials, as {#fold} returns them
+    # @return [Boolean] whether no verdict source judged any of their
+    #   answers (a trial judge or an evaluation), so none can raise a score
+    def unjudged?(trial_ids)
+      trials = read["trials"]
+      trial_ids.none? { |id| trials.dig(id, "completed") && !trials.dig(id, "passed").nil? }
+    end
+
     # @return [Array<Hash>] folds that tried to change a recorded trial's
     #   evidence ("id", "journal", "fields"); the trial was left as it was
     def conflicts
@@ -329,6 +338,14 @@ module Agentic
       read["legacy"]
     end
 
+    # Where the pre-0.6 file is copied, as it was, the first time this
+    # version writes over it. To go back to 0.5, move it back over
+    # {#path}: 0.5 can't read format 2, and reports it as damaged.
+    # @return [String]
+    def legacy_backup_path
+      "#{@path}.v1"
+    end
+
     # Erases a signature's trials and verdicts. Its trials stay forgotten,
     # so refolding an old journal doesn't bring the evidence back.
     # @param signature [String]
@@ -344,7 +361,8 @@ module Agentic
       end
     end
 
-    # Erases the whole ledger, legacy evidence included
+    # Erases the whole ledger, legacy evidence included (a pre-0.6 file's
+    # copy at {#legacy_backup_path} is left alone)
     # @return [void]
     def reset!
       update { |data| data.replace(empty) }
@@ -434,16 +452,32 @@ module Agentic
       data.is_a?(Hash) && data["signatures"].is_a?(Hash) && data["folded_plans"].is_a?(Array)
     end
 
-    # Read-modify-write under an exclusive lock, landing by rename
+    # Read-modify-write under an exclusive lock, landing by rename. The
+    # first write over a pre-0.6 file copies it to {#legacy_backup_path}.
     def update
       FileUtils.mkdir_p(File.dirname(@path))
       File.open("#{@path}.lock", File::RDWR | File::CREAT, 0o644) do |lock|
         lock.flock(File::LOCK_EX)
         data = read
         result = yield data
+        back_up_legacy
         write(data)
         result
       end
+    end
+
+    # Keeps the pre-0.6 file as it was before the first format 2 write, so
+    # going back to 0.5 is a rename, not a reset
+    def back_up_legacy
+      return if File.exist?(legacy_backup_path) || !File.exist?(@path)
+
+      raw = JSON.parse(File.read(@path))
+      return unless legacy?(raw)
+
+      FileUtils.cp(@path, legacy_backup_path)
+      Agentic.logger.info("Ledger: kept the pre-0.6 #{@path} as #{legacy_backup_path} before writing format #{FORMAT}")
+    rescue JSON::ParserError
+      nil
     end
 
     def write(data)

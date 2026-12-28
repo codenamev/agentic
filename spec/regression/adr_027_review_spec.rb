@@ -668,4 +668,53 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       expect(choice.reason).to include("promoted by verdict #{result.verdict.id}")
     end
   end
+
+  # M10: the CHANGELOG misses breaking changes; the migration is one-way;
+  # nothing says scores can't rise without a verdict source (maintainability M6; domain M5)
+  describe "M10: breaking changes, the migration from 0.5, and runs with no verdict source" do
+    let(:old_ledger) do
+      {"format" => 1, "folded_plans" => ["p"], "signatures" => {signature => {"compositions" => {comp_a.id => {"runs" => 9, "successes" => 9}}}}}
+    end
+
+    it "keeps the pre-0.6 file as it was when it first writes format 2, so 0.5 can be restored" do
+      File.write(ledger.path, JSON.generate(old_ledger))
+      fold(journal("run.jsonl", comp_a, event: :task_succeeded))
+
+      backup = "#{ledger.path}.v1"
+      expect(File.exist?(backup) && JSON.parse(File.read(backup))).to eq(old_ledger)
+      expect(JSON.parse(File.read(ledger.path))).to include("format" => 2, "legacy" => old_ledger)
+    end
+
+    it "warns that reset also erases the kept legacy evidence" do
+      File.write(ledger.path, JSON.generate(old_ledger))
+      output = StringIO.new
+      $stdout = output
+      Agentic::CLI.start(["ledger", "reset", "--yes", "--path", ledger.path])
+
+      expect(output.string).to include("also erases the pre-0.6 evidence")
+    ensure
+      $stdout = STDOUT
+    end
+
+    it "says, in the log and the CLI, that a fold with no verdict source moves no score" do
+      path = journal("run.jsonl", comp_a, event: :task_succeeded)
+      allow(Agentic.logger).to receive(:warn)
+      Agentic::ExecutionJournal.new(path: path).fold_into(ledger)
+      expect(Agentic.logger).to have_received(:warn).with(/no verdict source/)
+
+      output = StringIO.new
+      $stdout = output
+      Agentic::CLI.start(["ledger", "fold", journal("again.jsonl", comp_a, event: :task_succeeded, task_id: "t2"), "--path", ledger.path])
+      expect(output.string).to include("move no score")
+    ensure
+      $stdout = STDOUT
+    end
+
+    it "lists every breaking change the review named in the CHANGELOG" do
+      unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[Unreleased\](.*?)## \[/m, 1]
+
+      expect(unreleased).to include("Runner::Result", "Standing", "Entry", "`id`", "min_runs", "Ruby version",
+        "standard capabilities", "errored", "legacy_backup_path", "uses")
+    end
+  end
 end

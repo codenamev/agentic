@@ -13,6 +13,10 @@ module Agentic
         true
       end
 
+      # Said when folded trials have no verdict source
+      UNJUDGED_NOTE = "No verdict source judged these trials: they are unjudged (or errored) and move no score. " \
+        "Scores rise only when something judges a run: fold with an evaluation, or run trials with --fold."
+
       class_option :path, type: :string,
         desc: "Ledger file (defaults to ledger.json beside the agent store)"
 
@@ -31,16 +35,19 @@ module Agentic
           return
         end
 
+        judged = false
         signatures.each do |signature|
           standing = ledger.lookup(signature)
           raise Thor::Error, "No evidence for #{signature} in #{ledger.path}" unless standing
 
           say UI.colorize(signature, :blue)
           standing.entries.values.sort_by { |e| [-e.score, -e.runs, e.composition_id] }.each do |entry|
+            judged ||= entry.evaluated.positive?
             say format_entry(entry, standing)
           end
           standing.verdicts.each { |verdict| say format_verdict(verdict) }
         end
+        say "Nothing in this ledger was judged: scores can't rise without a verdict source (an evaluation, or trials run with --fold)." unless judged
       end
 
       desc "fold JOURNAL...", "Record journals' attempts as trials (an attempt already recorded counts once)"
@@ -54,6 +61,7 @@ module Agentic
 
           trials = ledger.fold(ExecutionJournal.replay(path: journal))
           say(trials.empty? ? "#{journal}: nothing new to fold" : "#{journal}: recorded #{trials.size} trial(s)")
+          say UNJUDGED_NOTE if !trials.empty? && ledger.unjudged?(trials)
         end
       end
 
@@ -70,6 +78,10 @@ module Agentic
       option :yes, type: :boolean, aliases: "-y", desc: "Do not ask for confirmation"
       # @return [void]
       def reset
+        if ledger.legacy
+          backup = File.exist?(ledger.legacy_backup_path) ? "; a copy of the pre-0.6 file is at #{ledger.legacy_backup_path}" : ""
+          say "This also erases the pre-0.6 evidence kept in #{ledger.path} as legacy#{backup}"
+        end
         unless options[:yes] || yes?("Erase every trial and verdict in #{ledger.path}? (y/n)")
           say "Left the ledger as it was"
           return
