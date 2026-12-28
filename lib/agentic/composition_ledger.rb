@@ -95,8 +95,20 @@ module Agentic
     #   @return [String, nil] ISO 8601 time of its latest trial
     # @!attribute [r] trial_ids
     #   @return [Array<String>] the trials the totals were computed from
+    # @!attribute [r] last_model
+    #   @return [String, nil] the model its latest trial that named one
+    #     reported (the model that answered)
+    # @!attribute [r] breaker
+    #   @return [Hash, nil] when its latest attempts are a run of errored
+    #     ones of one type, at least LegacyConfiguration#breaker_threshold
+    #     long, with no other attempt and no manual reset since
+    #     ({CompositionLedger#reset_breaker}): "error_type", "count" and
+    #     "since". Selection holds such a composition back, promoted or not:
+    #     errors move no score, so this is how a composition that keeps
+    #     failing on "transient" errors (a 503 for a retired model) leaves
+    #     selection. nil when closed
     Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated,
-      :unjudged, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids) do
+      :unjudged, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids, :last_model, :breaker) do
       # @return [Float] (successes + 1) / (runs + 2)
       def score
         CompositionLedger.score(successes, runs)
@@ -388,6 +400,20 @@ module Agentic
       end
     end
 
+    # Closes a composition's health breaker by hand: the errored attempts
+    # before now no longer count toward it (a success closes it too)
+    # @param signature [String]
+    # @param composition_id [String]
+    # @param by [String] who reset it
+    # @return [Hash] the reset ("signature", "composition_id", "by", "at")
+    def reset_breaker(signature, composition_id, by:)
+      update do |data|
+        reset = {"signature" => signature, "composition_id" => composition_id, "by" => by.to_s, "at" => now}
+        data["breaker_resets"] << reset
+        reset
+      end
+    end
+
     # @param signature [String, nil] only this signature's
     # @return [Array<Hash>] approvals, oldest first
     def approvals(signature: nil)
@@ -452,7 +478,7 @@ module Agentic
 
     def empty
       {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "approvals" => {},
-       "forgotten" => [], "conflicts" => [], "legacy" => nil}
+       "breaker_resets" => [], "forgotten" => [], "conflicts" => [], "legacy" => nil}
     end
 
     def configuration
@@ -464,8 +490,9 @@ module Agentic
       verdicts = data["verdicts"].values.select { |v| v["signature"] == signature }
       return nil if trials.empty? && verdicts.empty?
 
+      resets = data["breaker_resets"].select { |r| r["signature"] == signature }
       entries = trials.group_by { |_, t| t["composition_id"] }.to_h do |id, pairs|
-        [id, entry(id, data["compositions"][id], pairs)]
+        [id, entry(id, data["compositions"][id], pairs, resets.select { |r| r["composition_id"] == id })]
       end
       verdicts = verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at)
       Standing.new(signature: signature, entries: entries, verdicts: verdicts,
@@ -677,8 +704,9 @@ module Agentic
       nil
     end
 
-    def entry(id, composition, pairs)
+    def entry(id, composition, pairs, resets = [])
       trials = pairs.map(&:last)
+      ordered = trials.sort_by { |t| [t["recorded_at"] || t["at"] || "", t["at"] || ""] }
       runs = trials.reject { |t| t["declined"] || t["passed"].nil? }
       tokens = trials.filter_map { |t| t["tokens"] }
       costs = trials.filter_map { |t| t["cost"] }
@@ -689,8 +717,20 @@ module Agentic
         evaluated: runs.count { |t| t["completed"] }, unjudged: trials.count { |t| t["completed"] && t["passed"].nil? },
         truncated: trials.count { |t| t["truncated"] }, errored: trials.count { |t| t["errored"] },
         tokens: tokens.empty? ? nil : tokens.sum, cost: costs.empty? ? nil : costs.sum,
-        last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first)
+        last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first),
+        last_model: ordered.reverse.find { |t| t["model"] }&.fetch("model"), breaker: breaker(ordered, resets)
       )
+    end
+
+    # The open health breaker of a composition's trials, oldest first, or nil
+    def breaker(ordered, resets)
+      reset = resets.map { |r| r["at"] }.max
+      recent = reset ? ordered.select { |t| (t["recorded_at"] || t["at"]).to_s > reset } : ordered
+      type = recent.last&.fetch("error_type", nil)
+      streak = recent.reverse.take_while { |t| t["errored"] && t["error_type"] == type }
+      return nil if streak.size < configuration.breaker_threshold
+
+      {"error_type" => type, "count" => streak.size, "since" => streak.last["recorded_at"] || streak.last["at"]}
     end
 
     # task id => {passed:, source:} from the trial_record lines of a trial

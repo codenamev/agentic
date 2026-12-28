@@ -150,7 +150,7 @@ RSpec.describe Agentic::ExecutionJournal, "assembly evidence" do
       .to eq([[1, "a", "task_failed", "p"], [2, "b", "task_succeeded", "p"]])
   end
 
-  it "records a reply cut off by the output limit as not completed, and every HTTP attempt" do
+  it "fails a reply cut off by the output limit, so nothing consumes it, and records every HTTP attempt" do
     stats = Agentic::GenerationStats.new(id: "g", prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, finish_reason: "max_tokens")
     agent = assembled_agent { "4 and" }
     allow(agent).to receive(:last_stats).and_return(stats)
@@ -158,9 +158,10 @@ RSpec.describe Agentic::ExecutionJournal, "assembly evidence" do
 
     run_with(agent)
 
-    succeeded = lines.find { |l| l["event"] == "task_succeeded" }
-    expect(succeeded).to include("completed" => false, "truncated" => true, "finish_reason" => "max_tokens")
-    expect(succeeded["llm_attempts"].map { |a| a["outcome"] }).to eq(%w[error ok])
+    expect(lines.map { |l| l["event"] }).not_to include("task_succeeded")
+    failed = lines.find { |l| l["event"] == "task_failed" }
+    expect(failed).to include("completed" => false, "truncated" => true, "error_type" => "Agentic::Errors::LlmTruncatedError")
+    expect(failed["llm_attempts"].map { |a| a["outcome"] }).to eq(%w[error ok])
   end
 
   it "replays journals from before 0.5 unchanged" do

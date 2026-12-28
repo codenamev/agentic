@@ -258,6 +258,8 @@ module Agentic
       end
 
       def trial_record(run, assembly, attempt, verdict, judge)
+        judged = verdict["passed"].nil? ? nil : {passed: verdict["passed"], source: "trial judge"}
+        outcome = Outcome.classify(attempt.outcome_line, judged)
         stats = attempt.stats
         cost = stats&.cost
         first = attempt.requests.first || {}
@@ -273,15 +275,13 @@ module Agentic
           "parts" => attempt.parts, "shares" => @matrix.shares,
           "request_hash" => first["hash"], "request_hashes" => attempt.requests.map { |r| r["hash"] },
           "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || @suite.estimated_cost_per_run,
-          # How the run ended, by the rule the ledger folds it with (Outcome):
-          # a truncated reply or the composition's error is a failure; any
-          # other error moves no score
-          "completed" => attempt.completed?,
+          # How the run ended, by the rule the ledger folds it with
+          "completed" => outcome["completed"],
           "finish_reason" => attempt.finish_reason,
-          "truncated" => attempt.truncated?,
-          "errored" => attempt.errored?,
-          "passed" => verdict["passed"] == true,
-          "failed" => verdict["passed"] == false || attempt.truncated? || attempt.composition_error?,
+          "truncated" => outcome["truncated"],
+          "errored" => outcome["errored"],
+          "passed" => outcome["passed"] == true,
+          "failed" => outcome["failed"],
           "scored" => !verdict["passed"].nil?,
           "error" => attempt.error, "judge_detail" => verdict["detail"], "judge_error" => verdict["error"],
           "validity" => validity, "duration" => attempt.duration,

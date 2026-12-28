@@ -126,11 +126,26 @@ module Agentic
         return choice(candidates.first, signature, "default", "no evidence for #{signature}; default selection")
       end
 
-      verdict = standing.promotion
-      promoted = verdict && candidates.find { |candidate| candidate.id == verdict.candidate }
-      return choice(promoted, signature, "evidence", promoted_reason(promoted, standing, verdict)) if promoted && proved_on?(verdict, promoted)
+      held, open = candidates.partition { |candidate| standing[candidate.id]&.breaker }
+      held_back = held.map { |candidate| {"composition_id" => candidate.id}.merge(standing[candidate.id].breaker) }
+      if open.empty?
+        reason = "every candidate's health breaker is open (#{breaker_notes(held_back)}); default selection"
+        return choice(candidates.first, signature, "default", reason, held_back)
+      end
 
-      pick_by_score(candidates, standing, signature, unapproved_note(standing))
+      verdict = standing.promotion
+      promoted = verdict && open.find { |candidate| candidate.id == verdict.candidate }
+      if promoted && proved_on?(verdict, promoted, standing[promoted.id])
+        return choice(promoted, signature, "evidence", promoted_reason(promoted, standing, verdict), held_back)
+      end
+
+      notes = [unapproved_note(standing), (breaker_notes(held_back) unless held_back.empty?)].compact
+      pick_by_score(open, standing, signature, notes.empty? ? nil : notes.join("; "), held_back)
+    end
+
+    # @return [String] e.g. "ab12 held back: 3 LlmServerError in a row"
+    def breaker_notes(held_back)
+      held_back.map { |h| "#{h["composition_id"]} held back: #{h["count"]} #{h["error_type"].to_s.split("::").last} in a row" }.join("; ")
     end
 
     # Whether a verdict was decided on the model and host this candidate
@@ -138,7 +153,7 @@ module Agentic
     # @param verdict [Verdict]
     # @param candidate [Composition]
     # @return [Boolean]
-    def proved_on?(verdict, candidate)
+    def proved_on?(verdict, candidate, _entry = nil)
       identity = verdict.model["candidate"]
       return false unless identity.is_a?(Hash) && identity["requested"].to_s == candidate.model.to_s
 
@@ -171,8 +186,8 @@ module Agentic
 
     private
 
-    def choice(composition, signature, chosen_by, reason)
-      AssemblyChoice.new(composition: composition, signature: signature, chosen_by: chosen_by, reason: reason)
+    def choice(composition, signature, chosen_by, reason, held_back = [])
+      AssemblyChoice.new(composition: composition, signature: signature, chosen_by: chosen_by, reason: reason, held_back: held_back)
     end
 
     # A damaged ledger must not stop a run: warn, and choose without evidence
@@ -205,7 +220,7 @@ module Agentic
       "#{verdict.candidate} recommended by verdict #{verdict.id}, not approved (agentic ledger approve)"
     end
 
-    def pick_by_score(candidates, standing, signature, note = nil)
+    def pick_by_score(candidates, standing, signature, note = nil, held_back = [])
       scored = candidates.each_with_index.map do |candidate, index|
         entry = standing[candidate.id]
         {composition: candidate, entry: entry, score: entry ? entry.score : CompositionLedger::UNTRIED_SCORE, index: index}
@@ -215,7 +230,7 @@ module Agentic
       best = pool.max_by { |c| [c[:score], -c[:index]] }
 
       reason = [note, reason_for(best, scored, retired, live.empty?)].compact.join("; ")
-      choice(best[:composition], signature, "evidence", reason)
+      choice(best[:composition], signature, "evidence", reason, held_back)
     end
 
     def reason_for(best, scored, retired, all_retired)

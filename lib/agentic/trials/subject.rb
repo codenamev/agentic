@@ -27,27 +27,25 @@ module Agentic
       #   @return [Float] seconds
       Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration) do
         # @return [Boolean] whether the candidate returned a whole reply. A
-        #   reply cut off by the output limit is not complete (#166)
+        #   reply cut off by the output limit (#166), or stopped by a content
+        #   filter, is not complete
         def completed?
-          error.nil? && !output.nil? && !truncated?
+          error.nil? && !output.nil? && !Outcome.unusable?(finish_reason)
         end
 
         # @return [Boolean] whether the reply stopped at the output limit
         #   ({Outcome.truncated?})
         def truncated?
-          Outcome.truncated?(finish_reason)
+          Outcome.truncated?(finish_reason, nil, error&.fetch("type", nil))
         end
 
-        # @return [Boolean] whether the run ended in an error that isn't the
-        #   composition's ({Outcome}): it moves no score
-        def errored?
-          !error.nil? && !truncated? && !composition_error?
-        end
-
-        # @return [Boolean] whether the run ended in the composition's error
-        #   ({Outcome::COMPOSITION_ERRORS}): a failure
-        def composition_error?
-          !error.nil? && Outcome.composition_error?(error["type"])
+        # The journal line's outcome fields for this run, which
+        # {Outcome.classify} reads: the runner records a trial by the same
+        # rule the ledger folds it with
+        # @return [Hash{Symbol=>Object}] :event, :error_type, :finish_reason, :truncated
+        def outcome_line
+          {event: completed? ? "task_succeeded" : "task_failed", error_type: error&.fetch("type", nil),
+           finish_reason: finish_reason, truncated: truncated?}
         end
 
         # @return [String, nil] why the reply ended, nil when unknown

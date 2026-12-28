@@ -56,6 +56,12 @@ module Agentic
     #   (comma-separated model names) sets it (ADR-025 point 5)
     attr_reader :candidate_models
 
+    # @return [Integer] consecutive errored attempts of one type that take a
+    #   composition out of selection until a success or a manual reset (the
+    #   health breaker, CompositionLedger::Entry#breaker). Default 3,
+    #   AGENTIC_BREAKER_THRESHOLD
+    attr_reader :breaker_threshold
+
     # @return [Array<Hash{String=>Object}>] the judges whose verdicts count
     #   (ADR-027's first outside item). Each entry lists identity fields, as
     #   the trial runner prints and records a judge's identity ("version",
@@ -93,7 +99,18 @@ module Agentic
       @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmChat::DEFAULT_TOOL_CALLS)
       self.candidate_models = ENV["AGENTIC_CANDIDATE_MODELS"].to_s.split(",")
       self.judges = []
+      self.breaker_threshold = ENV.fetch("AGENTIC_BREAKER_THRESHOLD", 3)
       @ruby_llm_settings = []
+    end
+
+    # @param count [Integer, String] at least 1
+    # @return [void]
+    # @raise [Errors::ConfigurationError] for anything else
+    def breaker_threshold=(count)
+      value = Integer(count.to_s, exception: false)
+      raise Errors::ConfigurationError, "breaker_threshold must be a positive integer, got #{count.inspect}" unless value&.positive?
+
+      @breaker_threshold = value
     end
 
     # @param entries [Array<Hash>] judge identities (or parts of them) whose

@@ -42,7 +42,8 @@ RSpec.describe Agentic::RubyLlmErrorMap do
     "RubyLLM::OverloadedError" => Agentic::Errors::LlmServerError,
     "RubyLLM::ServerError" => Agentic::Errors::LlmServerError,
     "RubyLLM::ServiceUnavailableError" => Agentic::Errors::LlmServerError,
-    "RubyLLM::Error" => Agentic::Errors::LlmServerError
+    # No status: of unknown cause, which Outcome charges to the composition
+    "RubyLLM::Error" => Agentic::Errors::LlmError
   }.each do |source, target|
     it "maps #{source} to #{target.name.split("::").last}" do
       translated = described_class.translate(Object.const_get(source).new(nil, "boom"))
@@ -107,6 +108,15 @@ RSpec.describe Agentic::RubyLlmErrorMap do
       [[Faraday::BadRequestError, 400], [Faraday::ResourceNotFound, 404], [Faraday::UnprocessableEntityError, 422]].each do |klass, status|
         expect(described_class.translate(faraday_error(klass, status))).to be_a(Agentic::Errors::LlmInvalidRequestError)
       end
+    end
+
+    it "maps a RubyLLM::Error by its response's HTTP status (404 and 422 are invalid requests, 529 a server error)" do
+      response = ->(status) { Struct.new(:status, :body, :headers).new(status, {}, {}) }
+
+      expect(described_class.translate(RubyLLM::Error.new(response.call(404)))).to be_a(Agentic::Errors::LlmInvalidRequestError)
+      expect(described_class.translate(RubyLLM::Error.new(response.call(422)))).to be_a(Agentic::Errors::LlmInvalidRequestError)
+      expect(described_class.translate(RubyLLM::Error.new(response.call(529)))).to be_a(Agentic::Errors::LlmServerError)
+      expect(described_class.translate(RubyLLM::Error.new(response.call(402)))).to be_a(Agentic::Errors::LlmAuthenticationError)
     end
 
     it "maps 5xx to LlmServerError and keeps a Hash body" do

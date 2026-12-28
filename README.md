@@ -728,7 +728,8 @@ survived (ADR-025).
    `RetryHandler` is the one retry layer: RubyLLM's own retries are off,
    and `PlanOrchestrator` doesn't retry a failure `RetryHandler` gave up
    on, so a persistent 429 or 5xx costs at most 4 HTTP attempts per task
-   (about 7 s of backoff). Authentication, invalid-request, refusal and
+   (about 7 s of backoff, or as long as a 429's `Retry-After` asks, capped
+   at 60 s a wait). Authentication, invalid-request, refusal and
    parse errors are never retried.
 4. **Ledger.** When a journaled run finishes, the journal is folded into the
    ledger (`ledger.json` next to the agent store, by default
@@ -750,13 +751,20 @@ survived (ADR-025).
    the ledger and the trial runner). A whole answer counts as a success
    only when a verdict source says it passed: a trial judge, assertions, or
    an evaluation report. An answer nothing judged is **unjudged** and moves
-   no score. A reply cut off by the output limit is a failure (output
-   limits are part of the composition), and so is the composition's own
-   error: an invalid request, a refusal, an unparseable reply or a used-up
-   tool-round limit. Any other error (a rate limit, a 5xx, a timeout, a
-   network error, an authentication error that pauses the task for a
-   person, or an error of unknown cause) is **errored**: counted apart, and
-   it moves no score. Replay doesn't treat a truncated reply as completed,
+   no score. **Errors are the composition's failure unless they're on a
+   short allowlist** of causes outside it: a rate limit (429), a server
+   error (5xx, 529), a connection failure or timeout, an authentication,
+   payment or permission error (401, 402, 403) or another pause for a
+   person, a tool waiting for input, and cancellation. Those are
+   **errored**: counted apart, and they move no score. Everything else
+   fails the composition, unknown causes included: a 404 for a retired
+   model, a 409, 413 or 422, a refusal or content-filter stop, an
+   unparseable reply, a used-up tool-round limit, an exception from the
+   composition's own code. A reply cut off by the output limit (or a tool
+   call cut off by it) is a failure too; output limits, `tool_rounds` and
+   `tool_calls` are part of the composition. The live run fails a
+   truncated or filtered reply, so its dependents never consume it; replay
+   doesn't treat it as completed,
    so `--resume` runs it again. A later fold that carries an evaluation
    re-scores the trials it judges.
 
@@ -768,7 +776,14 @@ survived (ADR-025).
    promoted composition if there is one (a verdict a person approved). Otherwise it picks the highest
    score, with untried compositions at 0.5 and ties going to default order.
    A composition that failed and scores below 0.34 is not picked again while
-   an untried or better one exists. The journal says so:
+   an untried or better one exists. **A health breaker** holds back a
+   composition whose latest attempts are 3 errored ones of one type in a
+   row (`breaker_threshold`, `AGENTIC_BREAKER_THRESHOLD`), promoted or not,
+   until it succeeds again or a person runs `agentic ledger reset-breaker
+   SIGNATURE COMPOSITION_ID`; the `agent_built` line lists it under
+   `breaker_open`. Errors move no score, so this is what retires a
+   composition that keeps hitting a "transient" error, such as a 503 for a
+   retired model. The journal says so:
    `"chosen_by":"evidence","reason":"5c0f3e8a91d2 lost 0/1; trying 9b7d2a6c4e10 (untried)"`.
    There is no randomness, so the same ledger always gives the same pick.
    A stored agent that matches the task is reused (`chosen_by: "store"`)
@@ -990,8 +1005,8 @@ can share a ledger), holding:
 * `errored` when the run ended in an error that isn't the composition's
   (an outage, a timeout). An errored run is left out of the pass rates and
   the verdict's trials, and if a condition's error rate exceeds the
-  matrix's `max_errors` (default 0) its verdict is marked invalid, for the
-  same reason as truncation;
+  matrix's `max_errors` (default 0.05, written into the plan) its
+  verdict is marked invalid, for the same reason as truncation;
 * a validity limit (`validity.days`; a verdict holds until it expires);
 * the raw output.
 

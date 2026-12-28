@@ -105,14 +105,20 @@ module Agentic
       nil
     end
 
-    # The settings an LlmConfig sends that can change a reply
+    # The settings that can change a reply: what an LlmConfig sends, and
+    # the tool round and call limits a configuration sets (a used-up round
+    # limit fails the task, so the limit is part of the composition)
     # @param config [LlmConfig, nil]
+    # @param configuration [LegacyConfiguration, nil] for tool_rounds and tool_calls
     # @return [Hash{String=>Object}]
-    def self.settings_of(config)
+    def self.settings_of(config, configuration = nil)
       return {} unless config
 
-      {"max_tokens" => config.max_tokens, "temperature" => config.temperature,
-       "protocol" => config.protocol&.to_s, "provider_options" => config.provider_options}
+      settings = {"max_tokens" => config.max_tokens, "temperature" => config.temperature,
+                  "protocol" => config.protocol&.to_s, "provider_options" => config.provider_options}
+      return settings unless configuration
+
+      settings.merge("tool_rounds" => configuration.tool_rounds, "tool_calls" => configuration.tool_calls)
     end
 
     # A capability part as the registry holds it

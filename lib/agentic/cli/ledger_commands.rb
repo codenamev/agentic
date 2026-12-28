@@ -98,6 +98,21 @@ module Agentic
         end
       end
 
+      desc "reset-breaker SIGNATURE COMPOSITION_ID", "Close a composition's health breaker by hand"
+      long_desc <<-LONGDESC
+        A composition whose latest attempts are a run of errored ones of one
+        type (LegacyConfiguration#breaker_threshold, default 3) is held back
+        from selection until it succeeds again or a person resets it here.
+      LONGDESC
+      option :by, type: :string, desc: "Who resets it (default: $USER)"
+      # @param signature [String]
+      # @param composition_id [String]
+      # @return [void]
+      def reset_breaker(signature, composition_id)
+        ledger.reset_breaker(signature, composition_id, by: (options[:by] || ENV["USER"]).to_s)
+        say "Reset the health breaker of #{composition_id} for #{signature}"
+      end
+
       desc "forget SIGNATURE", "Erase the evidence for one signature"
       # @param signature [String]
       # @return [void]
@@ -143,6 +158,7 @@ module Agentic
         usage << "#{entry.unjudged} unjudged" if entry.unjudged.positive?
         usage << "#{entry.truncated} truncated" if entry.truncated.positive?
         usage << "#{entry.errored} errored" if entry.errored.positive?
+        usage << "breaker open: #{entry.breaker["count"]} #{entry.breaker["error_type"]} in a row" if entry.breaker
         usage << "#{entry.declines} declined" if entry.declines.positive?
         usage << "#{entry.tokens} tokens" if entry.tokens
         usage << format("$%.4f", entry.cost) if entry.cost

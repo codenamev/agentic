@@ -17,14 +17,18 @@ module Agentic
   # @!attribute [r] requested
   #   @return [Composition, nil] what was chosen, when it differs from what
   #     was attached (a part failed to attach); nil when they agree
-  AssemblyChoice = Data.define(:composition, :signature, :chosen_by, :reason, :requested) do
+  # @!attribute [r] held_back
+  #   @return [Array<Hash>] candidates the health breaker kept out of this
+  #     pick ("composition_id", "error_type", "count", "since")
+  AssemblyChoice = Data.define(:composition, :signature, :chosen_by, :reason, :requested, :held_back) do
     # @param composition [Composition] what the agent actually runs with
     # @param signature [String]
     # @param chosen_by [String, Symbol] one of {AssemblyChoice::CHOOSERS}
     # @param reason [String]
     # @param requested [Composition, nil] what was chosen, if different
+    # @param held_back [Array<Hash>] see {#held_back}
     # @raise [ArgumentError] for an unknown chooser
-    def initialize(composition:, signature:, chosen_by:, reason:, requested: nil)
+    def initialize(composition:, signature:, chosen_by:, reason:, requested: nil, held_back: [])
       chosen_by = chosen_by.to_s
       choosers = self.class::CHOOSERS
       raise ArgumentError, "chosen_by must be one of #{choosers.join(", ")}, got #{chosen_by.inspect}" unless choosers.include?(chosen_by)
@@ -40,7 +44,8 @@ module Agentic
     def attached(attached)
       return self if attached.id == composition.id
 
-      self.class.new(composition: attached, signature: signature, chosen_by: chosen_by, reason: reason, requested: composition)
+      self.class.new(composition: attached, signature: signature, chosen_by: chosen_by, reason: reason, requested: composition,
+        held_back: held_back)
     end
 
     # @return [Boolean] whether a requested part failed to attach
@@ -53,6 +58,7 @@ module Agentic
     def to_journal
       fields = {composition_id: composition.id, signature: signature, composition: composition.to_h,
                 chosen_by: chosen_by, reason: reason}
+      fields[:breaker_open] = held_back unless held_back.empty?
       return fields unless mismatch?
 
       fields.merge(parts_mismatch: true, requested_composition_id: requested.id, requested: requested.to_h)

@@ -66,7 +66,7 @@ module Agentic
         ledger: @ledger, role: spec&.name,
         model: @llm_config.model, provider: @llm_config.provider,
         candidate_models: @candidate_models, retire_below: @retire_below,
-        instructions: instructions, settings: Composition.settings_of(@llm_config)
+        instructions: instructions, settings: Composition.settings_of(@llm_config, Agentic.configuration)
       )
     end
 

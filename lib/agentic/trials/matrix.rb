@@ -35,7 +35,7 @@ module Agentic
     #   ceiling: 0.9                  # a pass rate above it (or below floor) blocks
     #   floor: 0.1                    #   the verdict's direction it makes impossible
     #   max_truncation: 0.0           # share of runs that may be cut off, per condition
-    #   max_errors: 0.0               # share of runs that may end in an error, per condition
+    #   max_errors: 0.05              # share of runs that may end in an error, per condition
     #   shares: [{parts: [index, terse], reason: same source}]
     #   validity: {days: 90, scope: arithmetic tasks, these models}
     #
@@ -176,12 +176,18 @@ module Agentic
         (@data["max_truncation"] || 0.0).to_f
       end
 
+      # Share of a condition's runs that may end in an error by default: one
+      # transient error in a few hundred requests shouldn't void a paid
+      # verdict (with 0, P(valid) over 200 requests is 37% at a 0.5% error rate)
+      DEFAULT_MAX_ERRORS = 0.05
+
       # @return [Float] the share of a condition's runs that may end in an
       #   error (an outage, a timeout: no answer) before its verdict is
-      #   marked invalid; 0 by default. Errored runs are left out of the
-      #   pass rates either way (Outcome)
+      #   marked invalid; {DEFAULT_MAX_ERRORS} unless declared. It is
+      #   declared in the analysis plan. Errored runs are left out of the
+      #   pass rates and of the verdict's trials either way (Outcome)
       def max_errors
-        (@data["max_errors"] || 0.0).to_f
+        (@data["max_errors"] || DEFAULT_MAX_ERRORS).to_f
       end
 
       # @return [Array<Hash>] which parts share an information source or state

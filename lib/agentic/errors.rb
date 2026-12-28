@@ -448,6 +448,26 @@ module Agentic
       end
     end
 
+    # Raised when a reply stopped at the output limit: a tool call cut off
+    # mid-arguments (RubyLLM::ToolCallTruncatedError), or a reply the
+    # orchestrator won't pass on as a completed task. Truncation, never
+    # retried: a retry pays for the same full-length generation again
+    class LlmTruncatedError < LlmError
+      # @return [Boolean]
+      def retryable?
+        false
+      end
+    end
+
+    # Raised when a chat's generation was cancelled (RubyLLM::CancelledError).
+    # Not the composition's doing (Outcome::ERRORED)
+    class LlmCancelledError < LlmError
+      # @return [Boolean]
+      def retryable?
+        false
+      end
+    end
+
     # Error raised when an invalid request is made to the LLM API
     class LlmInvalidRequestError < LlmError
       # @param message [String] The error message

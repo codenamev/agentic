@@ -276,4 +276,185 @@ RSpec.describe "ADR-027 second pass" do
       expect(recorded.invalid_reasons).to include("its plan was written after its first trial")
     end
   end
+
+  # Runtime harness for N1-N3: one task through AssemblingAgentProvider,
+  # LlmClient and PlanOrchestrator, journaled and folded into the ledger
+  def reply_body(model, text, incomplete: false)
+    body = {id: "r", object: "response", model: model, status: incomplete ? "incomplete" : "completed",
+            output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: text}]}],
+            usage: {input_tokens: 5, output_tokens: 5, total_tokens: 10}}
+    body[:incomplete_details] = {reason: "max_output_tokens"} if incomplete
+    {status: 200, headers: {"Content-Type" => "application/json"}, body: body.to_json}
+  end
+
+  def run_task(number, status_for)
+    stub_request(:post, %r{llm.example.test/v1/}).to_return do |request|
+      model = JSON.parse(request.body)["model"]
+      status = status_for.call(model)
+      (status == 200) ? reply_body(model, "fine") : {status: status, headers: {"Content-Type" => "application/json"}, body: {error: {message: "status #{status}"}}.to_json}
+    end
+    allow_any_instance_of(Agentic::RetryHandler).to receive(:sleep)
+    journal = Agentic::ExecutionJournal.new(path: File.join(dir, "run-#{number}.jsonl"))
+    orchestrator = Agentic::PlanOrchestrator.new(concurrency_limit: 1, lifecycle_hooks: journal.lifecycle_hooks(ledger: ledger),
+      retry_policy: {backoff_strategy: :none})
+    orchestrator.add_task(Agentic::Task.new(description: spec_task.description, agent_spec: spec_task.agent_spec, input: {}, capabilities: ["summarize"]))
+    orchestrator.execute_plan(Agentic::AssemblingAgentProvider.new(Agentic::LlmConfig.new(model: "test-model", provider: :openai),
+      ledger: ledger, candidate_models: [{model: "test-model-b", provider: "openai"}]))
+    Agentic::ExecutionJournal.replay(path: journal.path).events.find { |e| e[:event] == "agent_built" }
+  end
+
+  # N1: a composition that always errors is never charged (semantics selection_spec, classes_spec, map.rb)
+  describe "N1: only an allowlist of errors moves no score; everything else is the composition's failure" do
+    it "charges a 404 for a retired model to the composition, so the next run tries the candidate (selection_spec)" do
+      broken = ->(model) { (model == "test-model") ? 404 : 200 }
+      first = run_task(1, broken)
+      second = run_task(2, broken)
+
+      expect(first[:composition][:model]).to eq("test-model")
+      expect(second[:composition][:model]).to eq("test-model-b")
+    end
+
+    it "routes a RubyLLM::Error through its HTTP status (map.rb)" do
+      response = Struct.new(:status, :body, :headers).new(404, {"error" => {"message" => "model_not_found"}}, {})
+
+      expect(Agentic::RubyLlmErrorMap.translate(RubyLLM::Error.new("gone", response: response))).to be_a(Agentic::Errors::LlmInvalidRequestError)
+    end
+
+    it "counts an ArgumentError, an error of unknown type and a content-filter stop against the composition (classes_spec, content_filter_spec)" do
+      outcomes = [{event: "task_failed", error_type: "ArgumentError"}, {event: "task_failed"},
+        {event: "task_succeeded", finish_reason: "content_filter"}].map { |line| Agentic::Outcome.classify(line) }
+
+      expect(outcomes.map { |o| o.values_at("failed", "errored") }).to eq([[true, false]] * 3)
+    end
+
+    it "counts a tool call cut off by max_tokens as truncation, never retried (map.rb)" do
+      error = Agentic::RubyLlmErrorMap.translate(RubyLLM::ToolCallTruncatedError.new("cut off"))
+
+      expect(error.retryable?).to be(false)
+      expect(Agentic::Outcome.classify({event: "task_failed", error_type: error.class.name})).to include("truncated" => true, "failed" => true)
+    end
+
+    it "puts the tool round and call limits in the composition's identity (rounds.rb)" do
+      ids = [1, 25].map do |rounds|
+        configuration.tool_rounds = rounds
+        Agentic.reset_assembly!
+        allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+        %w[summarize text_generation].each do |name|
+          spec = Agentic::CapabilitySpecification.new(name: name, description: name, version: "1.0.0")
+          Agentic::AgentCapabilityRegistry.instance.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
+        end
+        runtime_choice.composition.id
+      end
+
+      expect(ids.uniq.size).to eq(2)
+    end
+  end
+
+  describe "N1: a health breaker takes a composition that keeps erroring out of selection" do
+    let(:registry) { Agentic::AgentCapabilityRegistry.instance }
+    let(:requirements) { {"summarize" => {importance: 1.0, version_constraint: nil}} }
+    let(:strategy) do
+      Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai,
+        candidate_models: [{model: "model-b", provider: "openai"}])
+    end
+
+    def errors(composition, count, type: "Agentic::Errors::LlmServerError")
+      path = File.join(dir, "errors-#{SecureRandom.hex(3)}.jsonl")
+      j = Agentic::ExecutionJournal.new(path: path)
+      count.times do |i|
+        j.record(:agent_built, task_id: "e#{i}", description: "d", signature: "writer:summarize", composition_id: composition.id,
+          composition: composition.to_h, chosen_by: "default", reason: "r")
+        j.record(:task_failed, task_id: "e#{i}", description: "d", error: "503", error_type: type)
+      end
+      j.record(:plan_completed, plan_id: "p", status: "failed")
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+    end
+
+    it "holds back a composition after 3 errored attempts of one type in a row, and says so in the journal" do
+      default, candidate = strategy.candidates(requirements, registry)
+      errors(default, 3)
+      choice = strategy.choose(requirements, registry)
+
+      expect(choice.composition.id).to eq(candidate.id)
+      expect(choice.to_journal[:breaker_open]).to contain_exactly(include("composition_id" => default.id, "count" => 3))
+    end
+
+    it "closes it on a manual reset" do
+      default, _candidate = strategy.candidates(requirements, registry)
+      errors(default, 3)
+      sleep 0.002
+      ledger.reset_breaker("writer:summarize", default.id, by: "Ada") if ledger.respond_to?(:reset_breaker)
+
+      expect(strategy.choose(requirements, registry).composition.id).to eq(default.id)
+      errors(default, 3)
+      expect(strategy.choose(requirements, registry).composition.id).not_to eq(default.id)
+    end
+  end
+
+  # N2: a truncated reply counts as success in the live run (semantics truncation_resume_spec)
+  describe "N2: a truncated reply fails the live task, so its dependents don't consume it" do
+    it "skips the dependent of a task whose reply was cut off" do
+      calls = []
+      stub_request(:post, %r{llm.example.test/v1/}).to_return do |request|
+        if request.body.include?("OUTLINE-TASK")
+          calls << :outline
+          reply_body("m", "1. Intro 2. Bo", incomplete: true)
+        else
+          calls << :expand
+          reply_body("m", "Expanded")
+        end
+      end
+      journal = Agentic::ExecutionJournal.new(path: File.join(dir, "j.jsonl"))
+      orchestrator = Agentic::PlanOrchestrator.new(lifecycle_hooks: journal.lifecycle_hooks)
+      agent_spec = {"name" => "Writer", "description" => "w", "instructions" => "write"}
+      outline = Agentic::Task.new(description: "OUTLINE-TASK write an outline", agent_spec: agent_spec)
+      expand = Agentic::Task.new(description: "EXPAND-TASK expand the outline", agent_spec: agent_spec)
+      orchestrator.add_task(outline)
+      orchestrator.add_task(expand, [outline], needs: {"outline" => outline})
+      result = orchestrator.execute_plan(Agentic::DefaultAgentProvider.new(Agentic::LlmConfig.new(model: "m", provider: :openai)))
+
+      expect(calls).to eq([:outline])
+      expect(result.status).not_to eq(:completed)
+    end
+  end
+
+  # N3: RetryHandler ignores Retry-After (semantics review2_ra_spec)
+  describe "N3: RetryHandler honours Retry-After, capped" do
+    it "waits as long as a 429 asks, up to the cap" do
+      handler = Agentic::RetryHandler.new(max_retries: 2, backoff_options: {jitter_factor: 0})
+      waits = []
+      allow(handler).to receive(:sleep) { |delay| waits << delay }
+      tries = 0
+      handler.with_retry do
+        tries += 1
+        raise Agentic::Errors::LlmRateLimitError.new("slow down", retry_after: [20, 600][tries - 1]) if tries <= 2
+
+        :ok
+      end
+
+      expect(waits).to eq([20.0, 60.0])
+    end
+  end
+
+  # N4: max_errors 0 voids a paid verdict on one transient error (semantics max_errors_spec)
+  describe "N4: max_errors defaults to a small fraction, declared in the plan" do
+    it "keeps a verdict valid after one 429 in 40 requests, and writes the threshold into the plan" do
+      count = 0
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return do |request|
+        count += 1
+        body = JSON.parse(request.body)
+        i = JSON.generate(body)[/Task (\d+)\?/, 1].to_i
+        if count == 7
+          {status: 429, headers: {"Content-Type" => "application/json"}, body: {error: {message: "rate"}}.to_json}
+        else
+          reply_body("test-model-2026-01-01", (body["model"] == "test-model-b" || i.odd?) ? "ok" : "nope")
+        end
+      end
+      result = runner(suite: suite(tasks: tasks), matrix: twin_matrix).run
+      plan = JSON.parse(File.read(File.join(result.dir, "plan.json")))
+
+      expect(result.verdict.valid).to be(true)
+      expect(plan.dig("decision_rule", "max_errors")).to eq(0.05)
+    end
+  end
 end

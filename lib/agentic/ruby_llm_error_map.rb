@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "time"
+
 module Agentic
   # Translates RubyLLM (and Faraday transport) exceptions into agentic's typed
   # LLM errors, so RetryHandler and callers can branch on
@@ -14,6 +16,9 @@ module Agentic
     MAPPING = [
       # A plain StandardError in ruby_llm 2.2, raised by the tool loop itself
       ["RubyLLM::ToolRoundLimitError", :tool_round_limit],
+      # A tool call cut off by max_tokens: truncation (a ToolCallParseError, so first)
+      ["RubyLLM::ToolCallTruncatedError", :truncated],
+      ["RubyLLM::ToolCallParseError", :parse],
       ["RubyLLM::UnauthorizedError", :authentication],
       ["RubyLLM::ForbiddenError", :authentication],
       ["RubyLLM::PaymentRequiredError", :authentication],
@@ -25,24 +30,26 @@ module Agentic
       ["RubyLLM::OverloadedError", :server],
       ["RubyLLM::ServiceUnavailableError", :server],
       ["RubyLLM::ServerError", :server],
+      ["RubyLLM::ConnectionError", :connection],
       # Plain StandardError subclasses in ruby_llm 2.x, not RubyLLM::Error
+      ["RubyLLM::CancelledError", :cancelled],
       ["RubyLLM::ModelNotFoundError", :invalid_request],
       ["RubyLLM::ConfigurationError", :authentication],
       ["Faraday::TimeoutError", :timeout],
       ["Faraday::ConnectionFailed", :network],
-      ["RubyLLM::Error", :server],
+      # Any other RubyLLM error (404, 409, 413, 422 ...): by its HTTP status
+      ["RubyLLM::Error", :http],
       # Any other Faraday error RubyLLM lets through: typed by HTTP status
       ["Faraday::Error", :http]
     ].freeze
 
-    # HTTP status to error kind, for Faraday errors that carry a response
+    # HTTP status to error kind. Any other 4xx is an invalid request: the
+    # composition's error (Outcome). 5xx and 529 are server errors
     HTTP_STATUS_KINDS = {
       429 => :rate_limit,
       401 => :authentication,
-      403 => :authentication,
-      400 => :invalid_request,
-      404 => :invalid_request,
-      422 => :invalid_request
+      402 => :authentication,
+      403 => :authentication
     }.freeze
 
     module_function
@@ -70,17 +77,31 @@ module Agentic
     end
 
     # @param error [Exception]
-    # @return [Symbol] the kind for an HTTP error's status; :network without one
+    # @return [Symbol] the kind for an HTTP error's status. A Faraday error
+    #   with no status is a network error; a RubyLLM error with none is of
+    #   unknown cause (:unknown, the composition's error by Outcome's rule)
     def http_kind(error)
-      status = error.respond_to?(:response_status) ? error.response_status : nil
-      return :network unless status
+      status = status_of(error)
+      return (error.class.name.to_s.start_with?("Faraday") ? :network : :unknown) unless status
       return :server if (500..599).cover?(status)
+      return :invalid_request if (400..499).cover?(status) && !HTTP_STATUS_KINDS.key?(status)
 
-      HTTP_STATUS_KINDS.fetch(status, :network)
+      HTTP_STATUS_KINDS.fetch(status, :unknown)
+    end
+
+    # @return [Integer, nil] the HTTP status a RubyLLM or Faraday error carries
+    def status_of(error)
+      return error.response_status if error.respond_to?(:response_status) && error.response_status
+      return nil unless error.respond_to?(:response) && error.response
+
+      response = error.response
+      status = response.is_a?(Hash) ? (response[:status] || response["status"]) : (response.status if response.respond_to?(:status))
+      status.is_a?(Integer) ? status : Integer(status.to_s, exception: false)
     end
 
     def build(kind, error)
       kind = http_kind(error) if kind == :http
+      kind = (error.respond_to?(:timeout?) && error.timeout?) ? :timeout : :network if kind == :connection
       message = error.message.to_s
       context = {source: error.class.name}
       response = response_body(error)
@@ -102,6 +123,14 @@ module Agentic
         Errors::LlmNetworkError.new(message, network_exception: error, context: context)
       when :tool_round_limit
         Errors::ToolRoundLimitError.new(message, context: context)
+      when :truncated
+        Errors::LlmTruncatedError.new(message, response: response, context: context)
+      when :parse
+        Errors::LlmParseError.new(message, parse_exception: error, response: response, context: context)
+      when :cancelled
+        Errors::LlmCancelledError.new(message, context: context)
+      when :unknown
+        Errors::LlmError.new(message, response: response, context: context)
       end
     end
 
@@ -125,10 +154,15 @@ module Agentic
       body.is_a?(Hash) ? body : nil
     end
 
+    # Seconds a 429 asks to wait: Retry-After as seconds or an HTTP date
     def retry_after(error)
       headers = response_headers(error)
-      value = headers&.[]("retry-after")
-      Integer(value.to_s, exception: false) if value
+      value = headers&.[]("retry-after") || headers&.[]("Retry-After")
+      return nil unless value
+
+      Integer(value.to_s, exception: false) || [(Time.httpdate(value.to_s) - Time.now).ceil, 0].max
+    rescue ArgumentError
+      nil
     end
 
     def response_headers(error)

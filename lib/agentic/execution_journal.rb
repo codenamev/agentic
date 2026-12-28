@@ -211,6 +211,7 @@ module Agentic
         after_task_failure: chain(hooks[:after_task_failure]) do |task_id:, task:, failure:, duration:|
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
             completed: false, error: failure.message, error_type: failure.type,
+            **(Outcome.truncated?(nil, nil, failure.type) ? {truncated: true} : {}),
             retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil,
             **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil),
             **attempt_fields(task_id))

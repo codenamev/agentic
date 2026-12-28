@@ -765,7 +765,7 @@ module Agentic
         build_duration: agent_build_duration
       )
 
-      result = task.perform(agent)
+      result = unusable_as_failure(task.perform(agent))
       task_duration = monotonic_now - task_start_time
 
       # Record result and update state
@@ -828,6 +828,24 @@ module Agentic
       )
 
       Agentic.logger.error("Unexpected error in task #{task_id}: #{e.message}")
+    end
+
+    # A reply cut off by the output limit, or stopped by a content filter,
+    # is no answer (Outcome): the task fails, not retried, so its
+    # dependents never consume half an answer and --resume reruns it
+    # @param result [TaskResult]
+    # @return [TaskResult] result, or a failed one in its place
+    def unusable_as_failure(result)
+      reason = (result.successful? && result.respond_to?(:stats)) ? result.stats&.finish_reason : nil
+      return result unless Outcome.unusable?(reason)
+
+      truncated = reason.to_s == Outcome::TRUNCATION
+      failure = TaskFailure.new(
+        message: truncated ? "the reply was cut off by the output limit" : "the reply was stopped by a content filter",
+        type: truncated ? "Agentic::Errors::LlmTruncatedError" : "Agentic::Errors::LlmRefusalError",
+        retryable: false, model: result.stats&.model, cost: result.stats&.cost
+      )
+      TaskResult.new(task_id: result.task_id, success: false, failure: failure, stats: result.stats)
     end
 
     # Schedules tasks that depend on a completed task
