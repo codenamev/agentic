@@ -780,9 +780,10 @@ survived (ADR-025).
    re-scores the trials it judges.
 
    The score is `(successes + 1) / (runs + 2)`, so an untried composition
-   scores 0.5. **Only a verdict promotes**: a valid, unexpired
-   `Agentic::Verdict` that says `promote` (see [verdicts](#verdicts-and-plans)).
-   A tally of runs never does.
+   scores 0.5. **Only an approved verdict promotes**: a valid, unexpired
+   `Agentic::Verdict` that says `promote`, by a listed judge, that a person
+   approved (see [verdicts](#verdicts-and-plans)). A tally of runs never
+   does.
 5. **Second run.** The same seed now has evidence. The strategy picks the
    promoted composition if there is one (a verdict a person approved). Otherwise it picks the highest
    score, with untried compositions at 0.5 and ties going to default order.

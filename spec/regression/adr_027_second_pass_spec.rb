@@ -619,4 +619,15 @@ RSpec.describe "ADR-027 second pass" do
       expect(Agentic::Trials::Statistics).to respond_to(:harm?)
     end
   end
+
+  describe "docs" do
+    it "lists the second pass's breaking changes in the CHANGELOG, and the README documents approval, judges, the error rule and the breaker" do
+      unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[Unreleased\](.*?)## \[/m, 1]
+      readme = File.read(File.expand_path("../../README.md", __dir__))
+
+      expect(unreleased).to include("agentic ledger approve", "c.judges", "Outcome::ERRORED", "reset-breaker", "Retry-After",
+        "max_errors` (default 0.05", "tool_rounds", "\"unknown\"", "implementation_code")
+      expect(readme).to include("agentic ledger approve", "c.judges = ", "short allowlist** of causes outside it", "health breaker", "reset-breaker")
+    end
+  end
 end
