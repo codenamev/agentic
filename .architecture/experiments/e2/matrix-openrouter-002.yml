@@ -1,0 +1,27 @@
+# E2 (#155) pilot, experiment 002: the Haiku arm re-run with an output budget that can't truncate.
+name: e2-pilot-openrouter-002
+base:
+  role: a careful Ruby programmer
+  instructions: Write the requested Ruby method.
+  model: anthropic/claude-haiku-5.5
+  provider: openrouter
+  settings: {max_tokens: 8000}  # 002: raised from 800 so hidden reasoning never cuts the answer off; nothing else changes
+factors:
+  - name: version
+    levels:
+      - name: current           # the reference version
+      - name: candidate         # a real candidate change: an edge-case instruction
+        instructions:
+          - id: edge-cases
+            version: "1"
+            text: >-
+              Before writing the method, list to yourself the edge cases the description implies
+              (empty input, invalid input, boundaries, unusual formats), then make sure the method
+              handles each one. Reply with only the method in a ruby code block.
+design: {type: verdict}
+effect_of_interest: 0.10
+baseline_pass_rate: 0.6
+decision: {min_gain: 0.10, alpha: 0.05}
+difference_sd: 0.39             # assumed (#155) until this pilot measures it
+max_truncation: 0.0              # 002: any truncated run makes the verdict invalid
+validity: {days: 30, scope: "E2 pilot 002: 25 Ruby method tasks, anthropic/claude-haiku-5.5, max_tokens 8000"}

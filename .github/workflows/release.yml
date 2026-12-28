@@ -1,0 +1,32 @@
+name: GitHub Release
+
+# `bundle exec rake release` pushes a vX.Y.Z tag; this turns that tag into a
+# GitHub Release whose notes are the version's CHANGELOG section
+# (bin/release-notes). A release that already exists is left alone.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ruby
+      - name: Create the release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it alone"
+            exit 0
+          fi
+          bin/release-notes "$TAG" > notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag

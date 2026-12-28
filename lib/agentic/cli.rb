@@ -663,6 +663,35 @@ module Agentic
     desc "ledger", "Inspect, fold into, or erase the composition ledger"
     subcommand "ledger", LedgerCommands
 
+    desc "trial SUITE", "Run a task suite under a matrix of conditions (ADR-026)"
+    long_desc <<-LONGDESC
+      Runs every condition of MATRIX on every task of SUITE, REPETITIONS
+      times, in a seeded random order, and judges each run in a separate
+      process. Prints the design's power first and refuses a design too
+      small for the declared effect (unless --underpowered), or one whose
+      conditions send the model identical requests. --dry-run builds every
+      request and sends none. Writes a manifest, one journal per trial and a
+      summary under --out. Never folds into the ledger unless --fold.
+    LONGDESC
+    option :matrix, type: :string, required: true, desc: "Matrix of conditions (JSON or YAML)"
+    option :repetitions, type: :numeric, default: 3, desc: "Runs per condition per task"
+    option :budget, type: :numeric, desc: "USD; trials stop starting once journaled cost reaches it (required live)"
+    option :seed, type: :numeric, desc: "Seed for the run order and the bootstrap (drawn and recorded when absent)"
+    option :fold, type: :boolean, default: false, desc: "Fold the judged trials into the composition ledger"
+    option :underpowered, type: :boolean, default: false, desc: "Run even if the design can't detect the declared effect"
+    option :dry_run, type: :boolean, default: false, desc: "Build every condition's request without calling the model"
+    option :out, type: :string, desc: "Output directory (default trials/SUITE-TIME)"
+    # @param suite [String] path to the suite
+    # @return [void]
+    def trial(suite)
+      result = Trials.run(suite: suite, matrix: options[:matrix], repetitions: options[:repetitions],
+        budget: options[:budget], seed: options[:seed], fold: options[:fold], underpowered: options[:underpowered],
+        dry_run: options[:dry_run], out: options[:out])
+      say "Stopped at the budget" if result.status == :budget_stopped
+    rescue Errors::TrialRefusedError => e
+      raise Thor::Error, (["Trial refused:"] + e.reasons.map { |r| "  - #{r}" }).join("\n")
+    end
+
     desc "pending JOURNAL", "List tasks in a journaled run that are waiting for a human answer"
     long_desc <<-LONGDESC
       Reads an execution journal and lists the tasks paused for a person
