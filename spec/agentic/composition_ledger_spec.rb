@@ -223,6 +223,11 @@ RSpec.describe Agentic::CompositionLedger do
 
       standing = ledger.lookup(signature)
       expect(verdict).to have_attributes(valid: true, outcome: "promote")
+      expect(standing.recommendation).to eq(verdict)
+      expect(standing.promoted_id).to be_nil # a verdict only recommends (ADR-027 Phase 2)
+
+      approve!(ledger, signature: signature, candidate: b)
+      standing = ledger.lookup(signature)
       expect(standing).to have_attributes(promoted_id: b.id, promoted_at: verdict.decided_at)
       expect(standing.verdicts.map(&:id)).to eq([verdict.id])
       expect(standing[b.id].record).to eq("0/1")
@@ -285,6 +290,7 @@ RSpec.describe Agentic::CompositionLedger do
       plan!(ledger)
       ledger.fold(replay([[b, :failure]]))
       promote!(ledger, signature: signature, candidate: b)
+      approve!(ledger, signature: signature, candidate: b)
       expect(ledger.lookup(signature).promoted_id).to eq(b.id)
 
       promote!(ledger, signature: signature, candidate: b, trials: [])  # invalid: decides nothing

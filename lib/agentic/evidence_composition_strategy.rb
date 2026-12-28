@@ -14,9 +14,12 @@ module Agentic
   #
   # The pick:
   # * no candidate has evidence for the signature: the default ("default")
-  # * a promoted candidate (its latest valid verdict, by the current
-  #   judge, is an unexpired promote, CompositionLedger::Standing#promotion),
-  #   decided on the model and host it runs on now: it ("evidence")
+  # * a promoted candidate: a person approved the verdict that is its
+  #   latest valid, unexpired promote by the current judge
+  #   (CompositionLedger::Standing#promotion), decided on the model and host
+  #   it runs on now: it ("evidence"). A verdict nobody approved only
+  #   recommends (ADR-027 Phase 2): it is named in the reason and changes
+  #   nothing
   # * otherwise the highest score, untried candidates scoring 0.5, ties
   #   going to default order ("evidence"). A candidate that has failed and
   #   scores below retire_below is never picked while another candidate is
@@ -131,7 +134,7 @@ module Agentic
       promoted = verdict && candidates.find { |candidate| candidate.id == verdict.candidate }
       return choice(promoted, signature, "evidence", promoted_reason(promoted, standing, verdict)) if promoted && proved_on?(verdict, promoted)
 
-      pick_by_score(candidates, standing, signature)
+      pick_by_score(candidates, standing, signature, unapproved_note(standing))
     end
 
     # Whether a verdict was decided on the model and host this candidate
@@ -197,7 +200,16 @@ module Agentic
       @hosts[key]
     end
 
-    def pick_by_score(candidates, standing, signature)
+    # Says when a verdict recommends a composition no one approved: it
+    # changes nothing until a person does (ADR-027 Phase 2)
+    def unapproved_note(standing)
+      verdict = standing.recommendation(judge: @judge)
+      return nil if verdict.nil? || standing.approval_of(verdict)
+
+      "#{verdict.candidate} recommended by verdict #{verdict.id}, not approved (agentic ledger approve)"
+    end
+
+    def pick_by_score(candidates, standing, signature, note = nil)
       scored = candidates.each_with_index.map do |candidate, index|
         entry = standing[candidate.id]
         {composition: candidate, entry: entry, score: entry ? entry.score : CompositionLedger::UNTRIED_SCORE, index: index}
@@ -206,7 +218,8 @@ module Agentic
       pool = live.empty? ? retired : live
       best = pool.max_by { |c| [c[:score], -c[:index]] }
 
-      choice(best[:composition], signature, "evidence", reason_for(best, scored, retired, live.empty?))
+      reason = [note, reason_for(best, scored, retired, live.empty?)].compact.join("; ")
+      choice(best[:composition], signature, "evidence", reason)
     end
 
     def reason_for(best, scored, retired, all_retired)

@@ -765,7 +765,7 @@ survived (ADR-025).
    `Agentic::Verdict` that says `promote` (see [verdicts](#verdicts-and-plans)).
    A tally of runs never does.
 5. **Second run.** The same seed now has evidence. The strategy picks the
-   promoted composition if there is one. Otherwise it picks the highest
+   promoted composition if there is one (a verdict a person approved). Otherwise it picks the highest
    score, with untried compositions at 0.5 and ties going to default order.
    A composition that failed and scores below 0.34 is not picked again while
    an untried or better one exists. The journal says so:
@@ -787,6 +787,8 @@ agentic ledger show                      # every signature: totals from trials, 
 agentic ledger show --signature 'summarizer:summarize+text_generation'
 agentic ledger fold old-run.jsonl        # record journals' attempts by hand (each counts once)
 agentic ledger forget 'summarizer:summarize+text_generation'
+agentic ledger approve SIGNATURE COMPOSITION_ID --by Ada   # approve a recommended composition
+agentic ledger approvals                 # approvals, and whether each is still in force
 agentic ledger reset                     # asks first; --yes to skip
 ```
 
@@ -830,6 +832,17 @@ validity limit with an expiry, and a `valid` flag.
   What the test alone said is kept as `statistics["test_outcome"]`.
 * **Expired means unknown**, not failed. Every verdict needs
   `validity["expires_at"]`; it holds until then. There is no use count.
+* **A verdict only recommends; a person approves.** Until E8 and E7
+  pass (ADR-027 Phase 2), no verdict changes the running composition by
+  itself. A valid, unexpired promote is a *recommendation*: `ledger show`
+  and the journal's selection reason name it, "not approved". Approve it
+  with `agentic ledger approve SIGNATURE COMPOSITION_ID [--by NAME]`
+  (`ledger.approve(signature, id, by:)`); the approval cites that verdict,
+  and `agentic ledger approvals` lists approvals and whether each is still
+  in force. Selection uses the promoted composition only while the
+  approved verdict is still the candidate's latest valid, unexpired
+  promote and matches the identity it runs on now; otherwise it chooses
+  by the default and the evidence, with no promoted shortcut.
 * **The latest valid verdict per candidate decides.** A later reject or
   inconclusive revokes an earlier promote. An invalid verdict decides
   nothing.

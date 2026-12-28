@@ -603,8 +603,11 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       record_plan
       fold(journal("#{SecureRandom.hex(3)}.jsonl", candidate, event: :task_succeeded, sig: "writer:summarize"), evaluation: evaluation("t1" => true))
       ids = ledger.trials.select { |t| t["composition_id"] == candidate.id }.map { |t| t["id"] }
-      ledger.record_verdict(verdict(outcome: outcome, trials: ids, candidate: candidate, sig: "writer:summarize", judge: judge,
+      recorded = ledger.record_verdict(verdict(outcome: outcome, trials: ids, candidate: candidate, sig: "writer:summarize", judge: judge,
         model: {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.to_h[:host]}}))
+      # Since the second pass a verdict only recommends: a person approves
+      ledger.approve("writer:summarize", candidate.id, by: "spec") if outcome == "promote" && ledger.respond_to?(:approve)
+      recorded
     end
 
     it "doesn't keep a promotion when the candidate's requests go to another host" do
@@ -662,6 +665,8 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
         ledger: ledger, candidate_models: [{model: "test-model-b", provider: "openai"}])
       task = Agentic::Task.new(description: "Add the numbers", input: {}, capabilities: ["summarize"],
         agent_spec: Agentic::AgentSpecification.new(name: "tester", description: "Adds", instructions: "Answer with a number."))
+      sig = ledger.signatures.first
+      ledger.approve(sig, result.verdict.candidate, by: "spec") if ledger.respond_to?(:approve) # recommend-only since the second pass
       choice = provider.get_agent_for_task(task).assembly
 
       expect(choice.composition.id).to eq(result.verdict.candidate)

@@ -55,10 +55,14 @@ RSpec.describe Agentic::CLI::LedgerCommands do
     ledger.fold(Agentic::ExecutionJournal.replay(path: journal_path), evaluation: evaluation("t1" => true))
     promote!(ledger, signature: "writer:summarize", candidate: composition)
     cli("show")
+    expect(output.string).to include("recommended by verdict", "not approved")
+    cli("approve", "writer:summarize", composition.id, "--by", "Ada")
+    cli("approvals")
+    cli("show")
 
     text = output.string
     expect(text).to include("writer:summarize", composition.id, "0.67", "won 1/1", "15 tokens", "$0.0012",
-      "summarize@1.0.0 on model-b", "promoted", "verdict v-", "promote #{composition.id}")
+      "summarize@1.0.0 on model-b", "promoted", "approved by Ada", "verdict v-", "promote #{composition.id}", "in force")
   end
 
   it "says how many runs are unjudged, and that a legacy ledger is kept but not counted" do

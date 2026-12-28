@@ -25,9 +25,11 @@ module Agentic
   # an unparseable reply), is a failure.
   # A person's no (a decline) is counted, but is not a run.
   #
-  # A composition is promoted for its signature only when its latest valid
-  # verdict is an unexpired promote ({#record_verdict}, {Standing#promotion});
-  # a tally of runs never promotes anything. A verdict rests on judged
+  # A verdict only recommends: a composition is promoted for its signature
+  # only when a person approved ({#approve}) the verdict that is its latest
+  # valid, unexpired promote ({#record_verdict}, {Standing#promotion}),
+  # since ADR-027 Phase 2 allows no automatic promotion until E8 and E7
+  # pass. A tally of runs never promotes or recommends anything. A verdict rests on judged
   # trials the ledger holds and on a plan the ledger stored before them.
   # Selection reads the computed scores (EvidenceCompositionStrategy).
   #
@@ -113,25 +115,49 @@ module Agentic
     #   @return [Hash{String=>Entry}] composition id => entry
     # @!attribute [r] verdicts
     #   @return [Array<Verdict>] verdicts on its compositions, oldest first
-    Standing = Data.define(:signature, :entries, :verdicts) do
-      # The verdict that promotes a composition. Only valid verdicts by the
+    # @!attribute [r] approvals
+    #   @return [Array<Hash>] people's approvals ("id", "composition_id",
+    #     "verdict_id", "by", "approved_at"), oldest first
+    Standing = Data.define(:signature, :entries, :verdicts, :approvals) do
+      # The verdict that recommends a composition. Only valid verdicts by the
       # current judge count: a verdict by another judge has to be proved
       # again (ADR-027 point 5). Per candidate, only its latest one counts,
       # so a later reject or inconclusive revokes an earlier promote. Among
       # candidates whose latest verdict is an unexpired promote, the most
-      # recently decided wins. A tally never promotes.
+      # recently decided wins. A tally never recommends anything.
+      #
+      # A recommendation changes nothing by itself: until E8 and E7 pass,
+      # a person approves any change to the running composition (ADR-027
+      # Phase 2). See {#promotion}.
       # @param now [Time]
       # @param judge [Hash, nil] the current judge's identity; nil means the
       #   judge of the latest valid verdict for this signature
       # @return [Verdict, nil]
-      def promotion(now = Time.now, judge: nil)
+      def recommendation(now = Time.now, judge: nil)
         valid = verdicts.select(&:valid)
         judge ||= valid.last&.judge
         latest = valid.select { |verdict| verdict.judge == judge }.group_by(&:candidate).map { |_, decided| decided.last }
         latest.select { |verdict| verdict.promotes?(now) }.max_by(&:decided_at)
       end
 
-      # @return [String, nil] the promoted composition's id
+      # The recommendation, when a person approved that very verdict
+      # ({CompositionLedger#approve}). A later verdict on the candidate
+      # replaces the recommendation, so it revokes the approval with it.
+      # @param now [Time]
+      # @param judge [Hash, nil] see {#recommendation}
+      # @return [Verdict, nil]
+      def promotion(now = Time.now, judge: nil)
+        verdict = recommendation(now, judge: judge)
+        verdict if verdict && approval_of(verdict)
+      end
+
+      # @param verdict [Verdict]
+      # @return [Hash, nil] the approval that cites this verdict
+      def approval_of(verdict)
+        approvals.reverse.find { |a| a["verdict_id"] == verdict.id && a["composition_id"] == verdict.candidate }
+      end
+
+      # @return [String, nil] the promoted (approved) composition's id
       def promoted_id
         promotion&.candidate
       end
@@ -309,16 +335,41 @@ module Agentic
     # @return [Standing, nil] nil when the ledger has no trials or verdicts for it
     # @raise [Errors::LedgerDamagedError] when the file isn't a ledger
     def lookup(signature)
-      data = read
-      trials = data["trials"].select { |_, t| t["signature"] == signature }
-      verdicts = data["verdicts"].values.select { |v| v["signature"] == signature }
-      return nil if trials.empty? && verdicts.empty?
+      standing_in(read, signature)
+    end
 
-      entries = trials.group_by { |_, t| t["composition_id"] }.to_h do |id, pairs|
-        [id, entry(id, data["compositions"][id], pairs)]
+    # Records a person's approval of the composition a verdict recommends
+    # for a signature (ADR-027 Phase 2: no automatic promotion until E8
+    # and E7 pass). The approval cites the recommending verdict by id;
+    # selection uses the composition only while that verdict is still the
+    # candidate's latest valid, unexpired promote. `agentic ledger approve`
+    # calls this.
+    # @param signature [String]
+    # @param composition_id [String]
+    # @param by [String] who approves
+    # @return [Hash] the approval ("id", "signature", "composition_id",
+    #   "verdict_id", "by", "approved_at")
+    # @raise [ArgumentError] when no valid, unexpired promote recommends
+    #   that composition for that signature, or no approver is named
+    def approve(signature, composition_id, by:)
+      raise ArgumentError, "an approval names who approves (by:)" if by.to_s.strip.empty?
+
+      update do |data|
+        verdict = standing_in(data, signature)&.recommendation
+        unless verdict&.candidate == composition_id
+          raise ArgumentError, "no valid, unexpired promote verdict recommends #{composition_id} for #{signature}"
+        end
+
+        approval = {"id" => "a-#{SecureRandom.uuid}", "signature" => signature, "composition_id" => composition_id,
+                    "verdict_id" => verdict.id, "by" => by.to_s.strip, "approved_at" => now}
+        data["approvals"][approval["id"]] = approval
       end
-      Standing.new(signature: signature, entries: entries,
-        verdicts: verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at))
+    end
+
+    # @param signature [String, nil] only this signature's
+    # @return [Array<Hash>] approvals, oldest first
+    def approvals(signature: nil)
+      read["approvals"].values.select { |a| signature.nil? || a["signature"] == signature }.sort_by { |a| a["approved_at"] }
     end
 
     # @param signature [String, nil] only this signature's
@@ -356,6 +407,7 @@ module Agentic
         verdicts = data["verdicts"].select { |_, v| v["signature"] == signature }.keys
         ids.each { |id| data["trials"].delete(id) }
         verdicts.each { |id| data["verdicts"].delete(id) }
+        data["approvals"].delete_if { |_, a| a["signature"] == signature }
         data["forgotten"] |= ids
         !(ids.empty? && verdicts.empty?)
       end
@@ -377,8 +429,21 @@ module Agentic
     private
 
     def empty
-      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "forgotten" => [],
-       "conflicts" => [], "legacy" => nil}
+      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "approvals" => {},
+       "forgotten" => [], "conflicts" => [], "legacy" => nil}
+    end
+
+    def standing_in(data, signature)
+      trials = data["trials"].select { |_, t| t["signature"] == signature }
+      verdicts = data["verdicts"].values.select { |v| v["signature"] == signature }
+      return nil if trials.empty? && verdicts.empty?
+
+      entries = trials.group_by { |_, t| t["composition_id"] }.to_h do |id, pairs|
+        [id, entry(id, data["compositions"][id], pairs)]
+      end
+      Standing.new(signature: signature, entries: entries,
+        verdicts: verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at),
+        approvals: data["approvals"].values.select { |a| a["signature"] == signature }.sort_by { |a| a["approved_at"] })
     end
 
     def now

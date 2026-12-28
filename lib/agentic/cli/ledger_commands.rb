@@ -65,6 +65,39 @@ module Agentic
         end
       end
 
+      desc "approve SIGNATURE COMPOSITION_ID", "Approve the composition a valid, unexpired promote verdict recommends"
+      long_desc <<-LONGDESC
+        A verdict only recommends a composition: until E8 and E7 pass
+        (ADR-027 Phase 2), a person approves any change to the running
+        composition. The approval cites the recommending verdict; a later
+        reject or inconclusive on the candidate revokes it.
+      LONGDESC
+      option :by, type: :string, desc: "Who approves (default: $USER)"
+      # @param signature [String]
+      # @param composition_id [String]
+      # @return [void]
+      def approve(signature, composition_id)
+        by = options[:by] || ENV["USER"]
+        approval = ledger.approve(signature, composition_id, by: by.to_s)
+        say "Approved #{composition_id} for #{signature} (verdict #{approval["verdict_id"]}, by #{approval["by"]})"
+      rescue ArgumentError => e
+        raise Thor::Error, e.message
+      end
+
+      desc "approvals", "List approvals of recommended compositions"
+      option :signature, type: :string, aliases: "-s", desc: "Only this signature's"
+      # @return [void]
+      def approvals
+        list = ledger.approvals(signature: options[:signature])
+        return say("No approvals in #{ledger.path}") if list.empty?
+
+        list.each do |a|
+          standing = ledger.lookup(a["signature"])
+          state = (standing&.promoted_id == a["composition_id"] && standing.promotion.id == a["verdict_id"]) ? "in force" : "no longer in force"
+          say "#{a["approved_at"]}  #{a["signature"]}  #{a["composition_id"]}  verdict #{a["verdict_id"]}  by #{a["by"]}  (#{state})"
+        end
+      end
+
       desc "forget SIGNATURE", "Erase the evidence for one signature"
       # @param signature [String]
       # @return [void]
@@ -98,7 +131,14 @@ module Agentic
       end
 
       def format_entry(entry, standing)
-        marker = (entry.composition_id == standing.promoted_id) ? UI.colorize(" promoted #{standing.promoted_at}", :green) : ""
+        recommended = standing.recommendation
+        marker = if entry.composition_id == standing.promoted_id
+          UI.colorize(" promoted #{standing.promoted_at} (approved by #{standing.approval_of(standing.promotion)["by"]})", :green)
+        elsif recommended&.candidate == entry.composition_id
+          UI.colorize(" recommended by verdict #{recommended.id}, not approved (agentic ledger approve)", :yellow)
+        else
+          ""
+        end
         usage = []
         usage << "#{entry.unjudged} unjudged" if entry.unjudged.positive?
         usage << "#{entry.truncated} truncated" if entry.truncated.positive?

@@ -50,6 +50,12 @@ module LedgerHelpers
     {"candidate" => {"requested" => candidate.model, "provider" => candidate.provider, "host" => candidate.host}}
   end
 
+  # Records a person's approval of the verdict that recommends candidate
+  # @return [Hash] the approval
+  def approve!(ledger, signature:, candidate:)
+    ledger.approve(signature, candidate.id, by: "spec")
+  end
+
   # A month from now, as a verdict's validity
   # @return [Hash]
   def validity

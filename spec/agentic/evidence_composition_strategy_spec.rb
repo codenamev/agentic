@@ -107,7 +107,9 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
       plan!(ledger)
       evidence([a, :failure], [b, :success])
       verdict = promote!(ledger, signature: signature, candidate: b, current: a)
+      expect(strategy.choose(requirements, registry).reason).to start_with("#{b.id} recommended by verdict #{verdict.id}, not approved")
 
+      approve!(ledger, signature: signature, candidate: b)
       expect(strategy.choose(requirements, registry)).to have_attributes(composition: b, chosen_by: "evidence",
         reason: "#{b.id} promoted by verdict #{verdict.id}: won 1/1")
     end
