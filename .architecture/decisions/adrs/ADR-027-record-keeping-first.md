@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-24)
+Proposed (2026-12-24; revised 2026-12-28 after the synthesis review)
 
 Ends the design freeze of ADR-026 for the record-keeping changes in Phase 1 only. Phases 2 and 3 stay frozen until their experiments report. Draws on:
 * the research synthesis "Self assembling primitives synthesis" (`~/src/autogenetica/reports/`, December 2026);
@@ -11,7 +11,7 @@ Ends the design freeze of ADR-026 for the record-keeping changes in Phase 1 only
 
 ## Context
 
-**What the research settled, and what it didn't.** The synthesis reduces self-assembling primitives to five stored records:
+**What the research settled, and what it didn't.** The synthesis proposes five stored records. A later review (`~/src/autogenetica/reviews/Comparison of the two syntheses.md`) confirmed that the five are **a sensible design choice, not something the evidence singles out**, and recommends adding a separate *plan* record. The five records are:
 * **part:** fixed content with a stated promise;
 * **composition:** exactly what ran together, and where;
 * **trial:** one run of one composition on one task;
@@ -80,7 +80,12 @@ These changes follow from the settled part of the research and from our own fail
 6. **One retry layer, journaled.**
    * RubyLLM's retries are disabled in agentic's context, and `RetryHandler` is the only layer.
    * Each attempt is journaled with its outcome and any cost (#164).
-7. **Mark the outside items in code.**
+7. **Fix the ledger faults before trusting its evidence** (found in review, confirmed in the code; #160):
+   * **A late evaluation is ignored.** `CompositionLedger#fold` skips any plan already folded, and the journal folds at `plan_completed` with no evaluation, so a later fold carrying a real evaluation is skipped. Computing totals from journals (point 3) fixes this: a later verdict source re-scores the same trials instead of being dropped.
+   * **A retry hides the failure before it.** On replay, `ExecutionJournal` keeps only the latest `agent_built` per task, and deletes the earlier failure when the task later succeeds. Every attempt must stay a trial, with its own composition and outcome. If composition A fails and B then succeeds, A keeps its failure.
+   * **A replaced part inherits its predecessor's record.** `AgentCapabilityRegistry#register` silently replaces a capability with the same name and version. Registering different content under an existing name and version must be refused; names and versions are never reused. Content hashes (point 2) make the difference visible either way.
+8. **A plan is its own record.** The analysis plan (comparison, minimum gain, decision rule, sample size, stopping rule) is written and hashed before any evidence. A verdict points to its plan, and a verdict whose plan postdates its first trial is invalid. The trial runner's `manifest.json` already records the plan; this makes it a first-class record.
+9. **Mark the outside items in code.**
    * Name the eight outside items in `ARCHITECTURE` docs and in the code that touches them: the judge, hidden checks, the rules of proof, the safety floor, authoritative records, the rule for changing them, budget, and restore.
    * Make sure nothing in agentic's runtime writes them.
    * The trial runner already keeps the judge out of reach. Enforcing this for the runtime journal is Phase 2 work.
@@ -90,22 +95,26 @@ These changes follow from the settled part of the research and from our own fail
 * **Existing `ledger.json` files** are read as legacy, unjudged evidence: kept, but not counted. `agentic ledger reset` clears them.
 * **Pre-1.0:** no deprecation shims, consistent with ADR-024.
 
-### Phase 2: prove the gate (after E7, #161)
+### Phase 2: prove the gate (after E8, then a redesigned E7)
 
-Promotion and grants depend on verdicts being able to tell good changes from bad ones. Until E7 shows that accepted candidates outperform rejected ones on tasks the gate never saw, and that planted faults and cheats are stopped:
+Promotion and grants depend on verdicts being able to tell good changes from bad ones. Two experiments come first, in this order:
+* **E8 (#170, new):** can the system tell what actually ran, and catch a wrong promotion? This needs Phase 1's records and is cheap. The review recommends it as the first experiment.
+* **E7 (#161), redesigned.** As written, E7 asks only whether accepted changes beat rejected ones, so it would pass a gate that accepts harmful changes as long as it rejects worse ones. It also never tests the locked gate on real changes. The redesign compares accepted changes with the unchanged baseline as well, and runs the locked gate on real candidates.
+
+Until both show the gate works on tasks it never saw, and stops planted faults and cheats:
 * **No automatic promotion.** The ledger may *recommend*, but a person approves any change to the default composition.
 * **No grants.**
 
 When E7 passes:
 * **Grants** follow the synthesis's guarantees. A grant covers one kind of change, one exact configuration and named resources. It expires, can be revoked without the system's cooperation, never widens itself, and is enforced outside the process it limits.
-* **The approval rule:**
-  * If a change can be undone, stays within existing powers, came from trusted input and touches no check, an outside check may approve it.
-  * Otherwise, a person approves it.
-  * If it touches a check, the system may only ask.
+* **The approval rule** follows the table in the research report "Earned autonomy and safety", not the synthesis's one-line shortcut, which the review found unsafe. In outline:
+  * A change that can be undone, stays within existing powers, came from trusted input and touches no check **may** be approved by an outside check, **except** changes to always-loaded instructions, which always need a person.
+  * Anything else needs a person.
+  * If a change touches a check, the system may only ask.
 
 ### Phase 3: decide on parts (after E6, E3 and E1)
 
-Whether a catalogue of parts is worth building at all is E6's question (#162): do assembled parts beat simply retrying, at equal cost? Until E6 answers, and only if the gate has passed E7:
+Whether a catalogue of parts is worth building at all is E6's question (#162): do assembled parts beat simply retrying, at equal cost? E6 also needs redesign before it runs. As written, its 5-point kill threshold would discard a true 5-point gain about half the time, so the kill must rest on the interval (stop only if the upper bound falls below the minimum worthwhile gain). Its arms' budgets must also be stated unambiguously. Until E6 answers, and only if the gate has passed E8 and E7:
 * **Capabilities stay as they are,** inert on the default path (#160). Whether they should reach the model (as content, as a contract, or as tools), and where, is E3's question (#157).
 * **Selection and exploration** (#160 point 3): "what to try" will be separated from "what to trust", and the exploration policy replaced. This waits for evidence that there's anything worth exploring, since exploring faster for "didn't crash" is worse than not exploring.
 * **Per-part effects** are estimated only if E1 (#156) finds part-level records predict compositions never seen before. Otherwise the whole composition stays the unit of evidence.
@@ -122,7 +131,7 @@ If E6 finds that retrying wins, agentic keeps the trial log, the outside judge, 
 ### Positive
 * agentic stops reporting "didn't crash" as success. That was the largest gap between what the 0.5 loop claimed and what it measured.
 * Every verdict can be audited and recomputed from journals, and says what it's valid for.
-* The expensive questions (E7 and E6) are answered before agentic builds on their answers.
+* The expensive questions (E8, E7 and E6) are answered before agentic builds on their answers, and two experiments copied from the synthesis are redesigned before any money is spent on them.
 
 ### Negative
 * **Breaking:** existing ledger evidence becomes legacy and unjudged, and composition ids change.
