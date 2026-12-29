@@ -475,4 +475,105 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(ran).to be(false)
     end
   end
+
+  describe "T4, M1, M2, m1: an edit to code a capability runs gives it a new identity" do
+    after { %i[TpCap TpReport TpZed TP_LIST].each { |c| Object.send(:remove_const, c) if Object.const_defined?(c, false) } }
+
+    def source(name, text)
+      path = File.join(dir, name)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, text)
+      path
+    end
+
+    def identity = Agentic::ContentIdentity.of(TpCap)
+
+    # Whether editing a file changes TpCap's identity
+    def noticed?(path, text)
+      before = identity
+      File.write(path, text)
+      identity != before
+    end
+
+    # A loaded gem whose files live at path
+    def loaded_gem(name, path)
+      spec = Gem::Specification.new { |gem| gem.name = name and gem.version = "1.0.0" }
+      allow(spec).to receive(:full_gem_path).and_return(path)
+      allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.merge(name => spec))
+    end
+
+    it "hashes the files of a path: or git: gem, or a gemspec project, which Bundler lists as loaded gems (T4)" do
+      cap = source("mycaps/lib/mycaps.rb", "TpCap = ->(x) { x * 2 }\n")
+      load cap
+      loaded_gem("mycaps", File.join(dir, "mycaps"))
+
+      expect(noticed?(cap, "TpCap = ->(x) { x * 3 }\n")).to be(true)
+    end
+
+    it "still names an installed gem by its version" do
+      cap = source("home/gems/mycaps-1.0.0/lib/mycaps.rb", "TpCap = ->(x) { x * 2 }\n")
+      load cap
+      allow(Gem).to receive(:path).and_return([File.join(dir, "home")])
+      loaded_gem("mycaps", File.join(dir, "home/gems/mycaps-1.0.0"))
+
+      expect(identity.dig("implementation", "libraries")).to include("mycaps" => "1.0.0")
+      expect(noticed?(cap, "TpCap = ->(x) { x * 3 }\n")).to be(false)
+    end
+
+    it "tells agentic's own code apart by its files when it isn't an installed gem" do
+      expect(Agentic::ContentIdentity.agentic_version).to match(/\A#{Regexp.escape(Agentic::VERSION)}\+\h{12}\z/o)
+      Agentic::ContentIdentity.remove_instance_variable(:@agentic_version)
+      allow(Agentic::ContentIdentity).to receive(:installed?).and_return(true)
+      expect(Agentic::ContentIdentity.agentic_version).to eq(Agentic::VERSION)
+    ensure
+      Agentic::ContentIdentity.remove_instance_variable(:@agentic_version)
+    end
+
+    it "doesn't let one namespace's constant hide another's file of the same short name (M1)" do
+      zed = source("zed.rb", "module TpZed; def self.call(x) = x * 2; end\n")
+      load zed
+      load source("report.rb", "module TpReport; TpZed = \"report-zed\"; def self.render(x) = \"\#{TpZed}: \#{x}\"; end\n")
+      load source("cap.rb", "TpCap = ->(x) { TpReport.render(TpZed.call(x)) }\n")
+
+      expect(noticed?(zed, "module TpZed; def self.call(x) = x * 3; end\n")).to be(true)
+    end
+
+    it "hashes the file of a top-level helper method the code calls (M2)" do
+      helper = source("helper.rb", "def tp_helper(x) = x * 2\n")
+      load helper
+      load source("cap.rb", "TpCap = ->(x) { tp_helper(x) }\n")
+
+      expect(noticed?(helper, "def tp_helper(x) = x * 3\n")).to be(true)
+    ensure
+      Object.send(:remove_method, :tp_helper) if Object.private_method_defined?(:tp_helper)
+    end
+
+    it "reads an Array constant as data, never as a file to hash (m1)" do
+      load source("cap.rb", "TP_LIST = [\"x\", \"/etc/hosts\"]\nTpCap = ->(x) { TP_LIST.include?(x) }\n")
+
+      expect(identity["implementation"]).to include("constants" => {"TP_LIST" => ["x", "/etc/hosts"]})
+      expect(identity.dig("implementation", "files").size).to eq(1)
+    end
+
+    it "tells two lambdas of one file apart, though each reads the same files" do
+      load source("cap.rb", "TP_LIST = [->(x) { x * 2 },\n  ->(x) { x * 3 }]\nTpCap = ->(x) { x }\n")
+
+      expect([*TP_LIST, TpCap].map { |code| Agentic::ContentIdentity.of(code) }.uniq.size).to eq(3)
+    end
+
+    it "reads a table of lambdas that names itself, once" do
+      cap = source("cap.rb", "TP_LIST = {a: ->(x) { TP_LIST[:b].call(x) }, b: [->(x) { x * 2 }]}\nTpCap = ->(x) { TP_LIST[:a].call(x) }\n")
+      load cap
+
+      expect(noticed?(cap, "TP_LIST = {a: ->(x) { TP_LIST[:b].call(x) }, b: [->(x) { x * 3 }]}\nTpCap = ->(x) { TP_LIST[:a].call(x) }\n")).to be(true)
+    end
+
+    it "doesn't depend on what else the process has loaded" do
+      load source("cap.rb", "TpCap = ->(x) { x }\n")
+      before = identity
+      load source("zed.rb", "module TpZed; def self.call(x) = x * 2; end\n")
+
+      expect(identity).to eq(before)
+    end
+  end
 end

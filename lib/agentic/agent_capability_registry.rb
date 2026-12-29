@@ -25,8 +25,8 @@ module Agentic
     # specification, its rules' code, and what its implementation is
     # ({ContentIdentity}: the bytes of your source files that define it and
     # its ancestors, the values of the plain-data constants they name, and
-    # the name and version of any gem, agentic included, its code lives
-    # in). The same on every Ruby from 3.3 to 4.1. For what it can't see
+    # the name and version of any installed gem, agentic included, its code
+    # lives in). The same on every Ruby from 3.3 to 4.1. For what it can't see
     # (values a closure captured, runtime state), see ContentIdentity.
     # @param capability [CapabilitySpecification]
     # @param provider [CapabilityProvider, nil]
@@ -77,8 +77,11 @@ module Agentic
     #   default that found the name and version taken, the one that holds it)
     # @raise [Errors::CapabilityConflictError] for different content under
     #   a name and version you already registered
+    # @raise [ArgumentError] for an implementation that isn't a Proc or a
+    #   Class: none other can run, or be told apart by its code
     def register(capability, provider, standard: false)
       validate_capability!(capability)
+      validate_implementation!(capability, provider)
       hash = self.class.content_hash(capability, provider)
       @lock.synchronize { store(capability, provider, hash, standard: standard) }
     end
@@ -301,6 +304,13 @@ module Agentic
       raise "Capability must be a CapabilitySpecification" unless capability.is_a?(CapabilitySpecification)
       raise "Capability name cannot be empty" if capability.name.nil? || capability.name.empty?
       raise "Capability version cannot be empty" if capability.version.nil? || capability.version.empty?
+    end
+
+    def validate_implementation!(capability, provider)
+      implementation = provider.implementation if provider.respond_to?(:implementation)
+      return if implementation.nil? || implementation.is_a?(Proc) || implementation.is_a?(Class)
+
+      raise ArgumentError, "#{capability.name}'s implementation must be a Proc or a Class, got #{implementation.class}"
     end
 
     def get_latest_version(name)

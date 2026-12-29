@@ -21,17 +21,19 @@ RSpec.describe Agentic::ContentIdentity do
 
   # bin/ci-local runs this on Ruby 3.3, 3.4 and the latest Ruby, and the
   # host's (4.0): the same files must give the same hash on each, so a Ruby
-  # upgrade doesn't re-key every composition
+  # upgrade doesn't re-key every composition. agentic's own version is
+  # pinned: from a checkout it carries a digest of lib/, which every edit changes
   it "gives the same content hash on every supported Ruby" do
-    expect(hash_of(sample::Tool)).to eq("dba89385aea6bb6e6d019026702ae450f0ef5f3d44a2f497c10fffcdde510d90")
+    allow(described_class).to receive(:agentic_version).and_return("0.0.0")
+    expect(hash_of(sample::Tool)).to eq("c779b9b633c1aa815458535ecfe06bdbce26df57c2684a1cca0ebf4dd11d2266")
   end
 
   it "reads the file of your code, the plain values of the constants it names, and agentic's version" do
     code = described_class.of(sample::Tool)["implementation"]
 
     expect(code["files"]).to eq([Digest::SHA256.file(File.expand_path("../fixtures/content_identity/sample.rb", __dir__)).hexdigest])
-    expect(code["constants"]).to include("PROMPT" => "Answer in one line.", "LIMITS" => {"max" => 3, "units" => [":words", "lines"]})
-    expect(code["libraries"]).to eq("agentic" => Agentic::VERSION)
+    expect(code["constants"]).to include("ContentIdentitySample::PROMPT" => "Answer in one line.", "ContentIdentitySample::LIMITS" => {"max" => 3, "units" => [":words", "lines"]})
+    expect(code["libraries"]).to eq("agentic" => described_class.agentic_version)
   end
 
   it "follows a delegated service into its own file, with no depth limit" do
@@ -52,7 +54,7 @@ RSpec.describe Agentic::ContentIdentity do
   it "names code in a gem by the gem's name and version" do
     code = described_class.of(Class.new(Agentic::CapabilityProvider) { def extra = 1 })["implementation"]
 
-    expect(code["libraries"]).to include("agentic" => Agentic::VERSION)
+    expect(code["libraries"]).to include("agentic" => described_class.agentic_version, "rspec-core" => RSpec::Core::Version::STRING)
   end
 
   it "never loads a constant to hash it: an autoload stays unloaded, const_missing never runs" do

@@ -583,24 +583,28 @@ its rules' code, and what the implementation is (`Agentic::ContentIdentity`):
 the bytes of every file of yours that defines it (a lambda's file, or the
 files defining a class's methods, its mixins', superclasses' and singleton
 methods), where in them each definition sits, the value of each plain-data
-constant those files name (a prompt in a constant counts), and, followed
-with no depth limit, the files of your own modules and lambdas they name
-(a lambda that delegates to `Service.call` hashes `Service`'s file). Code
-in a gem is named by the gem's name and version, and agentic's own code
-by agentic's version, so a gem or agentic upgrade gives a new identity;
-core and the standard library are left out. A composed capability's hash
-covers its `compose_fn` and its parts' hashes. File bytes, not compiled
-code, so the hash is the same on Ruby 3.3 to 4.1. It is over-sensitive by
+constant those files name (a prompt in a constant counts), the files of the
+top-level methods they name, and, followed with no depth limit, the files
+of your own modules and lambdas they name (a lambda that delegates to
+`Service.call` hashes `Service`'s file). Code in an installed gem is named
+by the gem's name and version, so an upgrade gives a new identity. A gem
+loaded with `path:` or `git:`, and your own project's `gemspec`, count as
+your code: their files are read. agentic's own code is named by its
+version, plus a digest of its files when it runs from a checkout. Core and
+the standard library are left out. A composed capability's hash covers its
+`compose_fn` and its parts' hashes. File bytes, not compiled code, so the
+hash is the same on Ruby 3.3 to 4.1, unless your code names a library that
+is a gem on one of them and not on another (`csv`). It is over-sensitive by
 design: any edit to such a file gives a new identity, a re-proof rather
 than inherited evidence. **What it can't see:** values a closure captured,
 instance variables and other runtime state, constants holding objects that
 aren't plain data, constants not yet loaded (named, never loaded to be
-hashed), monkey patches to classes your files don't name, and code with no
-source file (eval'd code falls back to compiled instructions, which change
-with the Ruby version). It reads the files when the capability is
-registered, so a file rewritten in place before a lazy registration is
-read as rewritten. Two definitions on one line are told apart only by
-their file. When such a part's behaviour changes, give it a new version.
+hashed), names built at run time (`const_get("S" + x)`, `send`), methods of
+objects passed in, monkey patches to classes your files don't name, and
+code with no source file (eval'd code falls back to compiled instructions,
+which change with the Ruby version). It reads the files when the capability
+is registered, so a file rewritten in place before a lazy registration is
+read as rewritten. Two definitions on one line share an identity. When such a part's behaviour changes, give it a new version.
 
 ### Agent Assembly Engine
 

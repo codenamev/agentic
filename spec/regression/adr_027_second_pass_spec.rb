@@ -525,6 +525,8 @@ RSpec.describe "ADR-027 second pass" do
         gem.version = "1.0.0"
       end
       allow(spec).to receive(:full_gem_path).and_return(gem_dir)
+      # Installed: only then does the version say what the files are (third pass T4)
+      allow(Agentic::ContentIdentity).to receive(:installed?).and_return(true)
       allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.merge("acme_caps" => spec))
       before = Agentic::ContentIdentity.of(AcmeCaps::Summarize)
       spec.version = "2.0.0"
@@ -558,9 +560,10 @@ RSpec.describe "ADR-027 second pass" do
   describe "minors" do
     it "never accepts two different user registrations over a standard capability (m1, r_race.rb)" do
       spec = Agentic::CapabilitySpecification.new(name: "text_generation", description: "t", version: "1.0.0")
-      std = Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { "standard" })
-      mine = Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { "mine" })
-      theirs = Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { "theirs" })
+      # Defined in a small file: hashing this one 1,200 times took 20 s
+      File.write(File.join(dir, "racers.rb"), "RACERS = [->(_) { :standard },\n  ->(_) { :mine },\n  ->(_) { :theirs }]\n")
+      load File.join(dir, "racers.rb")
+      std, mine, theirs = RACERS.map { |code| Agentic::CapabilityProvider.new(capability: spec, implementation: code) }
       # A real IO, as in production: the log write between check and store is where threads switched
       allow(Agentic).to receive(:logger).and_return(Logger.new(File.join(dir, "log.txt")))
       both = 400.times.count do
@@ -582,6 +585,8 @@ RSpec.describe "ADR-027 second pass" do
       end
 
       expect(both).to eq(0)
+    ensure
+      Object.send(:remove_const, :RACERS) if Object.const_defined?(:RACERS)
     end
 
     it "refuses a record under a workspace that differs only in case and doesn't exist yet (m2, b4_case2.rb)" do
