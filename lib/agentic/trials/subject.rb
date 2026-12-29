@@ -43,10 +43,17 @@ module Agentic
         # The journal line's outcome fields for this run, which
         # {Outcome.classify} reads: the runner records a trial by the same
         # rule the ledger folds it with
-        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :finish_reason, :truncated
+        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :sent, :finish_reason, :truncated
         def outcome_line
           {event: completed? ? "task_succeeded" : "task_failed", error_type: error&.fetch("type", nil),
-           environment: error&.fetch("environment", nil), finish_reason: finish_reason, truncated: truncated?}
+           environment: error&.fetch("environment", nil), sent: sent?, finish_reason: finish_reason, truncated: truncated?}
+        end
+
+        # @return [Boolean] whether any request reached the point of being
+        #   sent. When none did (a part that failed to load, an exception
+        #   while building the request), the version wasn't tested
+        def sent?
+          !requests.empty?
         end
 
         # @return [String, nil] why the reply ended, nil when unknown
@@ -110,8 +117,8 @@ module Agentic
         opened = Hash.new(0)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         agent = nil
-        # A part that fails to load is this version's failure, like any other
-        # error of its own: it must not take the rest of a paid run with it
+        # A part that fails to load must not take the rest of a paid run with
+        # it. Nothing was sent, so the trial is no loss either (Attempt#sent?)
         output, error = begin
           agent = build_agent(recorder, tools(opened))
           [agent.execute(@assembly.prompt(task)).to_s, nil]

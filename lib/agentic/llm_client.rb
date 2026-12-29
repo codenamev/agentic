@@ -174,7 +174,7 @@ module Agentic
         return handle_error(typed, fail_on_error)
       end
 
-      error = Errors::LlmError.new("Unexpected error in LLM request: #{e.message}", context: {error_class: e.class.name, environment: EnvironmentalCause.of(e)})
+      error = Errors::LlmError.new("Unexpected error in LLM request: #{e.message}", context: {error_class: e.class.name, environment: EnvironmentalCause.of(e) || EnvironmentalCause.of_reply(e)})
       Agentic.logger.error("#{error.safe_message}\n#{Array(e.backtrace).join("\n")}")
       handle_error(error, fail_on_error)
     end

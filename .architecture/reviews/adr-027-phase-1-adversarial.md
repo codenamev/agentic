@@ -292,7 +292,7 @@ The maintainer chose option A. Each fix has a spec in `spec/regression/adr_027_t
 
 **Left open, none blocking:**
 * U8, a hard link to a record inside the workspace;
-* a captive portal's HTML page on a 200, and Gemini's 400 for an unsupported location, still count as the composition's failure;
+* Gemini's 400 for an unsupported location still counts as the composition's failure;
 * a clock stepped back during a run voids its verdict (it fails safe);
 * a `Retry-After` above the cap is still waited for, at the cap;
 * N6 and N7: `back_up_legacy` re-reads the ledger on every write, and replay is quadratic.
@@ -304,4 +304,6 @@ The maintainer chose option A. Each fix has a spec in `spec/regression/adr_027_t
 Run by a separate session with cases this branch's authors haven't seen (#170). **Not a pass: four of five rules held, and the totals rule failed.** No wrong promotion, no misattributed attempt, 24 of 24 sound cases let through. It ran with `min_tasks: 1`, so the default 30-task floor wasn't exercised by it (the specs do). Fixed since:
 * a scored trial that wasn't one its run registered looked unjudged; it is now set aside, with the reason and the judge's result, in its own count;
 * `summary.json` and the printed result could say promote where the ledger's verdict was invalid; they now carry the ledger's verdict, or say no ledger checked them. `verdict.json`'s `statistics` had the same contradiction;
-* a part that failed to load mid-run ended the whole paid run with no summary; it now fails that trial.
+* a part that failed to load mid-run ended the whole paid run with no summary; it failed that trial instead.
+
+**Second run, at 2a102fe:** all 60 cases passed on every rule. An extra check, written down before the run, then found a **wrong promotion**, so Phase 1 wasn't accepted. The last fix above caused it: a version whose part failed to load was charged with losses, so the other won a tie by default. The rule is now general: a trial that sent nothing wasn't a test, so it is errored, never a loss, on either side. Checking for other routes to the same fault found one, which this review had listed as not blocking: a captive portal's HTML page on a 200, seen by one version's provider only, made a tie a valid promote. A reply RubyLLM can't read is now errored too.

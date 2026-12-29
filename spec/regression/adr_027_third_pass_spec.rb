@@ -825,23 +825,106 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect { verdict_run(matrix: broken) }.to raise_error(Agentic::Errors::TrialRefusedError, /nope/)
     end
 
-    it "records the trial as that version's failure when it breaks mid-run, and goes on" do
-      loaded = 0
-      allow_any_instance_of(Agentic::Agent).to receive(:add_capability).and_wrap_original do |original, *arguments|
-        loaded += 1
-        raise "part went away" if loaded == 50 # after the 40 dry renders
+    # Every condition carries a part; the named version's fails to attach
+    # each nth time once the dry renders are done. Both answer alike, so
+    # nothing but the failures could make a difference
+    def broken_run(model, every:, count: 40)
+      renders = 2 * count
+      attached = Hash.new(0)
+      loads = 0
+      allow_any_instance_of(Agentic::Trials::Subject).to receive(:build_agent).and_wrap_original do |original, *arguments|
+        loads += 1
+        broken = original.receiver.assembly.model == model && loads > renders && ((attached[model] += 1) % every).zero?
+        raise "part went away" if broken
 
         original.call(*arguments)
       end
-      parts = [{"name" => "summarize", "version" => "1.0.0"}]
-      with_part = verdict_matrix("base" => {"role" => "tester", "instructions" => "Answer.", "model" => "test-model", "provider" => "openai",
-                                            "settings" => {"temperature" => 0}, "capabilities" => parts})
-      result = verdict_run(matrix: with_part)
-
-      broken = result.records.select { |r| r["error"] }
-      expect(result.records.size).to eq(40)
-      expect(broken.map { |r| r["error"]["message"] }).to eq(["part went away"])
-      expect(broken.first).to include("failed" => true, "errored" => false, "passed" => false)
+      VCR.turned_off do
+        @trial_dir = dir
+        allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+        stub_model { |body| body.to_s[/Task (\d+)\?/, 1].to_i.even? ? "ok" : "no" }
+        io = StringIO.new
+        result = runner(suite: suite(tasks: verdict_tasks(count)), matrix: verdict_matrix, ledger: ledger, fold: true, io: io).run
+        [result, io.string]
+      ensure
+        WebMock.reset!
+      end
     end
+
+    {"always" => 1, "one time in four" => 4}.each do |often, every|
+      {"current" => "test-model", "candidate" => "test-model-b"}.each do |role, model|
+        it "gives no verdict when the #{role} version's part fails to load #{often}: it wasn't tested" do
+          result, printed = broken_run(model, every: every)
+
+          expect(result.records.size).to eq(80)
+          expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive")
+          expect(result.verdict.invalid_reasons.join("; ")).to match(/c0[12] .*couldn't be tested in #{40 / every} of 40 runs: nothing was sent \(RuntimeError: part went away\)/)
+          expect(printed).to include("couldn't be tested")
+          broken = result.records.reject { |r| r["sent"] }
+          expect(broken).to all(include("errored" => true, "failed" => false, "budget_cost" => 0.0))
+          entry = ledger.lookup(ledger.signatures.first).entries.values.find { |e| e.composition.model == model }
+          expect(entry).to have_attributes(errored: 40 / every)
+        end
+      end
+    end
+
+    it "still charges an error after a request was sent" do
+      line = {event: "task_failed", error_type: "Agentic::Errors::LlmInvalidRequestError"}
+
+      expect(Agentic::Outcome.classify(line.merge(sent: true))).to include("failed" => true)
+      expect(Agentic::Outcome.classify(line.merge(sent: false))).to include("failed" => false, "errored" => true)
+    end
+  end
+
+  describe "a reply that isn't the provider's" do
+    before { limits(min_tasks: 1, allow_underpowered: true) }
+
+    # A tie, except that the current version's provider answers with body
+    def tie_with(body, type: "text/html")
+      VCR.turned_off do
+        @trial_dir = dir
+        allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+        stub_model { |request| request.to_s[/Task (\d+)\?/, 1].to_i.even? ? "ok" : "no" }
+        stub_request(:post, TrialsHelpers::ENDPOINT).with { |r| JSON.parse(r.body)["model"] == "test-model" }
+          .to_return(status: 200, headers: {"Content-Type" => type}, body: body)
+        runner(suite: suite(tasks: verdict_tasks(40)), matrix: verdict_matrix, ledger: ledger, fold: true).run
+      ensure
+        WebMock.reset!
+      end
+    end
+
+    it "doesn't let the other version win a tie: no model answered" do
+      ["<html>Log in to the network</html>", "{not json", "", "{}", "{\"error\": \"busy\"}"].each do |body|
+        result = tie_with(body, type: body.start_with?("{") ? "application/json" : "text/html")
+
+        expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive"), body
+        expect(result.records.select { |r| r["condition_id"] == "c01" }).to all(include("errored" => true, "failed" => false)), body
+      end
+    end
+
+    it "still charges an exception from a tool or a capability's own code" do
+      error = begin
+        JSON.parse("{nope")
+      rescue => e
+        e
+      end
+
+      expect(Agentic::EnvironmentalCause.of_reply(error)).to be_nil
+      expect(Agentic::EnvironmentalCause.of_reply(raised_here)).to be_nil
+    end
+
+    def raised_here
+      nil.upcase
+    rescue => e
+      e
+    end
+  end
+
+  it "says how many tasks an underpowered plan needs" do
+    limits
+    io = StringIO.new
+    verdict_run(io: io, count: 32, matrix: verdict_matrix("effect_of_interest" => 0.1))
+
+    expect(io.string).to match(/underpowered: its 32 tasks can detect 22\.3 points, and it declares 10\.0; it needs about 159/)
   end
 end

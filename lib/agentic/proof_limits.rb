@@ -54,7 +54,7 @@ module Agentic
         over("max_truncation", rule["max_truncation"], max_truncation)
       ]
       found << "its plan's alpha must be above 0" if rule["alpha"].is_a?(Numeric) && !rule["alpha"].positive?
-      found << "its design is underpowered for the effect it declares, or doesn't say" unless allow_underpowered || sample["underpowered"] == false
+      found << underpowered(sample) unless allow_underpowered || sample["underpowered"] == false
       found.compact
     end
 
@@ -68,6 +68,14 @@ module Agentic
     end
 
     private
+
+    def underpowered(sample)
+      figures = sample.values_at("tasks", "detectable", "effect_of_interest", "tasks_needed")
+      return "its design is underpowered for the effect it declares, or doesn't say" unless figures.all?(Numeric)
+
+      format("its design is underpowered: its %d tasks can detect %.1f points, and it declares %.1f; it needs about %d",
+        figures[0], figures[1] * 100, figures[2] * 100, figures[3])
+    end
 
     def over(name, value, limit)
       return "its plan states no #{name}" unless value.is_a?(Numeric)

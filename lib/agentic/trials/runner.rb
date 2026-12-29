@@ -258,6 +258,10 @@ module Agentic
         sample = {"tasks" => power_tasks, "repetitions" => @repetitions,
                   "runs" => Design.conditions(@matrix).size * @suite.tasks.size * @repetitions, "seed" => @seed,
                   "detectable" => power["main"], "underpowered" => power["underpowered"]}
+        if @matrix.verdict? && (effect = @matrix.effect_of_interest["main"])&.positive?
+          sample["effect_of_interest"] = effect
+          sample["tasks_needed"] = Power.tasks_needed(@matrix.difference_sd, effect)
+        end
         # The trials a verdict rests on: both versions on every deciding task
         sample["verdict_trials"] = 2 * power_tasks * @repetitions if @matrix.verdict?
         AnalysisPlan.new(comparison: comparison, min_gain: decision["min_gain"],
@@ -345,9 +349,9 @@ module Agentic
           "judge" => judge.identity,
           "parts" => attempt.parts, "shares" => @matrix.shares,
           "request_hash" => first["hash"], "request_hashes" => attempt.requests.map { |r| r["hash"] },
-          "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || @suite.estimated_cost_per_run,
+          "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || (attempt.sent? ? @suite.estimated_cost_per_run : 0.0),
           # How the run ended, by the rule the ledger folds it with
-          "completed" => outcome["completed"],
+          "completed" => outcome["completed"], "sent" => attempt.sent?,
           "finish_reason" => attempt.finish_reason,
           "truncated" => outcome["truncated"],
           "errored" => outcome["errored"],
@@ -401,7 +405,7 @@ module Agentic
           journal.record(:task_failed, id: id, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
             error_type: attempt.error&.fetch("type", nil), completed: false, truncated: attempt.truncated?,
             finish_reason: attempt.finish_reason, model: record.dig("model", "reported"), cost: record["cost"],
-            **{environment: attempt.error&.fetch("environment", nil)}.compact)
+            **{environment: attempt.error&.fetch("environment", nil), sent: (false unless attempt.sent?)}.compact)
         end
         journal.record(:trial_record, record: record)
         journal.record(:plan_completed, plan_id: id, status: attempt.completed? ? "completed" : "failed")
@@ -441,13 +445,15 @@ module Agentic
       def section(records, conditions)
         stats = Statistics.new(records, conditions: conditions, factors: @matrix.factors, seed: @seed)
         result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => bounded(stats.per_condition),
-                  "truncation" => share(records, conditions, "truncated"), "errors" => share(records, conditions, "errored")}
+                  "truncation" => share(records, conditions, "truncated"), "errors" => share(records, conditions, "errored"),
+                  "untested" => untested(records, conditions)}
         if @matrix.verdict?
           decision = @matrix.decision
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
             min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f).merge("valid" => true)
           flag_share!(result["verdict"], result["truncation"], @matrix.max_truncation, "cut off by the output limit")
           flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "ended in an error (no answer)")
+          result["untested"].each { |id, note| invalidate!(result["verdict"], note) if result["errors"][id]["rate"] > @matrix.max_errors }
           flag_bounds!(result["verdict"], result["per_condition"], conditions[0].id, conditions[1].id)
           invalidate!(result["verdict"], Statistics.missing_problem(result["verdict"]))
           decide_validity!(result["verdict"])
@@ -457,6 +463,20 @@ module Agentic
           result["model_comparison"] = stats.model_comparison
         end
         result
+      end
+
+      # Conditions some of whose runs sent nothing, each with a line that says
+      # so: they were not beaten, they weren't tested
+      # @return [Hash{String=>String}]
+      def untested(records, conditions)
+        conditions.filter_map do |condition|
+          runs = records.select { |r| r["condition_id"] == condition.id }
+          unsent = runs.reject { |r| r["sent"] }
+          next if unsent.empty?
+
+          why = unsent.map { |r| r["error"] ? r["error"].values_at("type", "message").join(": ") : "no error" }.tally.max_by(&:last).first
+          [condition.id, "#{condition.id} (#{condition.label}) couldn't be tested in #{unsent.size} of #{runs.size} runs: nothing was sent (#{why})"]
+        end.to_h
       end
 
       # Per condition: runs with this flag (truncated, errored), and their share
@@ -607,6 +627,7 @@ module Agentic
           section["per_condition"].each do |id, c|
             say "  [#{name}] #{id} is at the #{c["bound"]}" if c["bound"]
           end
+          section["untested"].each_value { |note| say "  [#{name}] #{note}" }
           if (verdict = section["verdict"])
             invalid = " (INVALID: #{verdict["invalid_reason"]}; the test alone said #{verdict["test_outcome"]})" if verdict["valid"] == false
             alone = " (the test alone: not checked by a ledger, so it approves nothing)" if verdict["checked_by"] == "runner only"

@@ -82,12 +82,14 @@ module Agentic
 
     # @param error [Exception]
     # @return [Symbol] the kind for an HTTP error's status. A Faraday error
-    #   with no status is a network error; a RubyLLM error with none is of
+    #   with no status is a network error, and so is an untyped error on a
+    #   2xx (a reply RubyLLM can't use); a RubyLLM error with no status is of
     #   unknown cause (:unknown, the composition's error by Outcome's rule)
     def http_kind(error)
       status = status_of(error)
       return (error.class.name.to_s.start_with?("Faraday") ? :network : :unknown) unless status
       return :server if (500..599).cover?(status)
+      return :network if (200..299).cover?(status) # an empty body, or not JSON: no model answered
       return :invalid_request if (400..499).cover?(status) && !HTTP_STATUS_KINDS.key?(status)
 
       HTTP_STATUS_KINDS.fetch(status, :unknown)

@@ -18,6 +18,9 @@ module Agentic
       "machine" => %w[Errno::ENOSPC Errno::EDQUOT Errno::EMFILE Errno::ENFILE Errno::ENOMEM Errno::EROFS]
     }.freeze
 
+    # Files a parsing error passes through on its way from RubyLLM's code
+    PARSERS = %r{/json[-/][^/]*|/lib/ruby/\d[^/]*/(?!gems/)}
+
     module_function
 
     # @param error [Exception]
@@ -31,6 +34,19 @@ module Agentic
         return kind if names.any? { |name| (klass = constant(name)) && error.is_a?(klass) }
       end
       nil
+    end
+
+    # Whether an untyped exception was raised by RubyLLM's own code while it
+    # read a reply: what came back wasn't the provider's JSON (a captive
+    # portal's or proxy's HTML page on a 200), so no model answered. An
+    # exception from a tool or a capability starts in its own file. Ask only
+    # about a call that RubyLLM made, and after its typed errors.
+    # @param error [Exception]
+    # @return [String, nil] "network", or nil
+    def of_reply(error)
+      home = Gem.loaded_specs["ruby_llm"]&.full_gem_path
+      raised_in = Array(error.backtrace_locations).filter_map(&:absolute_path).find { |path| !path.match?(PARSERS) }
+      "network" if home && raised_in&.start_with?(File.join(home, "lib") + File::SEPARATOR)
     end
 
     # @return [Module, nil] the constant, when it is loaded

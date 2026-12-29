@@ -782,6 +782,7 @@ module Agentic
         "signature" => build[:signature], "composition_id" => id,
         "run_id" => run_id, "case" => scheduled&.fetch("case", nil),
         "set_aside" => (set_aside(data, attempt, id, judged[:judge], run_id) unless scored),
+        "sent" => (false if line[:sent] == false),
         "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),
         "chosen_by" => build[:chosen_by],
         "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
