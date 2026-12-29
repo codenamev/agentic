@@ -140,18 +140,16 @@ RSpec.describe Agentic::CompositionLedger do
       expect(ledger.lookup(signature)[a.id]).to have_attributes(runs: 1, successes: 1)
     end
 
-    # A trial run's layout: <run>/manifest.json, <run>/plan.json and
-    # <run>/trials/<trial id>.jsonl
-    def trial_journal(run_dir, manifest_plan: nil, chosen_by: "trial", in_ledger: true)
+    # One trial's journal, as the runner writes it. The ledger judges it
+    # only when the run registered it, with this composition
+    def trial_journal(run_dir, chosen_by: "trial", scheduled: a)
       plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
-      ledger.record_plan(plan) if in_ledger
-      FileUtils.mkdir_p(File.join(run_dir, "trials"))
-      plan.write(File.join(run_dir, "plan.json"))
-      File.write(File.join(run_dir, "manifest.json"), JSON.generate("run_id" => "run", "plan" => manifest_plan || plan.reference))
+      ledger.record_plan(plan)
+      schedule_trial!(ledger, "run", plan, "run-t00001", scheduled, signature) if scheduled
       path = File.join(run_dir, "trials", "run-t00001.jsonl")
       journal = Agentic::ExecutionJournal.new(path: path)
       journal.record(:agent_built, task_id: "run-t00001", signature: signature, composition_id: a.id, composition: a.to_h, chosen_by: chosen_by, reason: "r")
-      journal.record(:task_succeeded, task_id: "run-t00001", description: "add", output: "5")
+      journal.record(:task_succeeded, id: "run-t00001", task_id: "run-t00001", description: "add", output: "5")
       journal.record(:trial_record, record: {trial_id: "run-t00001", run_id: "run", scored: true, passed: false})
       journal.record(:plan_completed, plan_id: "run-t00001", status: "completed")
       Agentic::ExecutionJournal.replay(path: path)
@@ -163,20 +161,30 @@ RSpec.describe Agentic::CompositionLedger do
       expect(ledger.trials.first).to include("passed" => false, "failed" => true, "verdict_source" => "trial judge")
     end
 
-    it "ignores trial_record lines outside a trial run, whose run's plan doesn't match its manifest, or that the ledger never held" do
-      ledger.fold(trial_journal(File.join(dir, "forged"), manifest_plan: {"sha256" => "0" * 64}))
-      ledger.fold(trial_journal(File.join(dir, "runtime"), chosen_by: "default"))
-      sleep 0.002 # another plan (created_at differs)
-      ledger.fold(trial_journal(File.join(dir, "unrecorded"), in_ledger: false))
+    {"it never registered" => {scheduled: nil}, "it registered with another composition" => {scheduled: Agentic::Composition.new(model: "other")},
+     "the runner didn't build" => {chosen_by: "default"}}.each do |name, options|
+      it "ignores the trial_record of a trial #{name}" do
+        ledger.fold(trial_journal(File.join(dir, "trial"), **options))
 
-      expect(ledger.trials.map { |t| t["passed"] }).to eq([nil, nil, nil])
+        expect(ledger.trials.first).to include("passed" => nil)
+        expect(ledger.trials.first).not_to include("case")
+      end
+    end
+
+    it "judges no trial of a run after it closed, and keeps what it judged before" do
+      judged = trial_journal(File.join(dir, "trial"))
+      ledger.fold(judged)
+      ledger.close_run("run")
+
+      expect(ledger.fold(judged)).to eq([])
+      expect(ledger.trials.first).to include("passed" => false, "verdict_source" => "trial judge")
     end
 
     it "never lets an evaluation, or another journal under the same id, change what the trial judge said" do
       judged = trial_journal(File.join(dir, "trial"))
       ledger.fold(judged)
       copy = File.join(dir, "copy.jsonl")
-      FileUtils.cp(judged.path, copy)
+      File.write(copy, File.readlines(judged.path).reject { |line| line.include?("trial_record") }.join)
       ledger.fold(Agentic::ExecutionJournal.replay(path: copy), evaluation: evaluation("run-t00001" => true))
 
       expect(ledger.trials.first).to include("passed" => false, "verdict_source" => "trial judge")
@@ -255,7 +263,7 @@ RSpec.describe Agentic::CompositionLedger do
     it "counts a verdict only when its judge is listed in the configuration" do
       plan = evidence!
       verdict = promote!(ledger, signature: signature, candidate: b, current: a, plan: plan)
-      Agentic.configuration.judges = [{"name" => "another judge"}]
+      Agentic.configuration.judges = [LedgerHelpers::JUDGE.merge("name" => "another judge")]
 
       expect(verdict.valid).to be(true)
       expect(ledger.lookup(signature).recommendation).to be_nil
@@ -322,7 +330,7 @@ RSpec.describe Agentic::CompositionLedger do
       no_current = promote!(ledger, signature: signature, candidate: b, plan: plan)
 
       expect(wrong.invalid_reasons).to include("its outcome (promote) isn't what its plan's rule gives on its trials (reject)")
-      expect(short.invalid_reasons).to include("it cites 9 trials; its plan needs at least 16")
+      expect(short.invalid_reasons).to include("it cites 9 trials; its plan needs 16")
       expect(no_current.invalid_reasons).to include("it names no current composition")
     end
 
@@ -340,8 +348,8 @@ RSpec.describe Agentic::CompositionLedger do
         judge: LedgerHelpers::JUDGE, model: model_identity(b), valid: false, invalid_reasons: ["at a ceiling"]))
       expect(ledger.lookup(signature).promoted_id).to eq(b.id) # an invalid verdict decides nothing either
 
-      Agentic.configuration.judges = [LedgerHelpers::JUDGE, {"name" => "second"}]
-      second = {"name" => "second"}
+      Agentic.configuration.judges = [LedgerHelpers::JUDGE, LedgerHelpers::JUDGE.merge("name" => "second")]
+      second = LedgerHelpers::JUDGE.merge("name" => "second")
       ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: "inconclusive", signature: signature, candidate: b.id,
         current: a.id, trials: ledger.trials(signature: signature).map { |t| t["id"] }, validity: validity,
         judge: second, model: model_identity(b), valid: false, invalid_reasons: ["budget"]))

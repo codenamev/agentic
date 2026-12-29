@@ -67,14 +67,21 @@ module Agentic
     attr_reader :breaker_cooldown
 
     # @return [Array<Hash{String=>Object}>] the judges whose verdicts count
-    #   (ADR-027's first outside item). Each entry lists identity fields, as
-    #   the trial runner prints and records a judge's identity ("version",
-    #   "scorers", "assertions_sha256", ...); a verdict's judge matches an
-    #   entry when it has every field the entry lists, with the same value.
-    #   A verdict by any other judge is recorded but never counted: it
-    #   neither recommends nor revokes. Empty by default, so nothing counts
-    #   until a person lists a judge
+    #   (ADR-027's first outside item). Each entry pins one judge by at
+    #   least the {JUDGE_FIELDS} of its identity; the trial runner prints
+    #   the entry to paste. A verdict's judge matches an entry when it has
+    #   every field the entry lists, with the same value. A verdict by any
+    #   other judge is recorded but never counted: it neither recommends nor
+    #   revokes. Empty by default, so nothing counts until a person lists a
+    #   judge
     attr_reader :judges
+
+    # @return [ProofLimits] the loosest plan a counted verdict may rest on
+    attr_reader :proof_limits
+
+    # Identity fields every entry in {#judges} must have. "model" may be nil
+    # (a judge that uses none), and so may no other
+    JUDGE_FIELDS = %w[version assertions_sha256 scorers model].freeze
 
     # Turns model names and {model:, provider:} hashes (String or Symbol
     # keys) into {model:, provider:} hashes, dropping blanks
@@ -103,6 +110,7 @@ module Agentic
       @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmChat::DEFAULT_TOOL_CALLS)
       self.candidate_models = ENV["AGENTIC_CANDIDATE_MODELS"].to_s.split(",")
       self.judges = []
+      self.proof_limits = {}
       self.breaker_threshold = ENV.fetch("AGENTIC_BREAKER_THRESHOLD", 3)
       self.breaker_cooldown = ENV.fetch("AGENTIC_BREAKER_COOLDOWN", 900)
       @ruby_llm_settings = []
@@ -122,16 +130,30 @@ module Agentic
       @breaker_cooldown = positive_integer("breaker_cooldown", seconds)
     end
 
-    # @param entries [Array<Hash>] judge identities (or parts of them) whose
-    #   verdicts count; see {#judges}
+    # @param entries [Array<Hash>] judge identities whose verdicts count; see
+    #   {#judges}
     # @return [void]
-    # @raise [ArgumentError] for an entry that isn't a non-empty Hash
+    # @raise [ArgumentError] for an entry that isn't a Hash with every one of
+    #   {JUDGE_FIELDS}: a looser one could list judges nobody looked at
     def judges=(entries)
       @judges = Array(entries).map do |entry|
-        raise ArgumentError, "a judge entry is a non-empty Hash of identity fields, got #{entry.inspect}" unless entry.is_a?(Hash) && !entry.empty?
+        entry = entry.is_a?(Hash) ? JSON.parse(JSON.generate(entry)) : {}
+        missing = JUDGE_FIELDS.reject { |field| entry.key?(field) && (field == "model" || !entry[field].nil?) }
+        unless missing.empty?
+          raise ArgumentError, "a judge entry pins its #{JUDGE_FIELDS.join(", ")} (model may be nil); this one lacks #{missing.join(", ")}. " \
+            "`agentic trial` prints the entry for a suite's judge"
+        end
 
-        JSON.parse(JSON.generate(entry)).freeze
+        entry.freeze
       end.freeze
+    end
+
+    # @param limits [ProofLimits, Hash{Symbol=>Object}] a Hash changes only
+    #   the limits it names from ProofLimits' defaults
+    # @return [void]
+    # @raise [ArgumentError] for an unknown limit or a value that isn't one
+    def proof_limits=(limits)
+      @proof_limits = limits.is_a?(ProofLimits) ? limits : ProofLimits.new(**limits.to_h.transform_keys(&:to_sym))
     end
 
     # @param identity [Hash, nil] a verdict's judge

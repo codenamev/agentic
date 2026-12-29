@@ -273,6 +273,7 @@ RSpec.describe Agentic::Trials::Runner do
     it "is recorded in the ledger with fold: true, next to the trials it rests on" do
       stub_model { |body| JSON.generate(body).include?("step by step") ? "4 and 9" : "no" }
       ledger = Agentic::CompositionLedger.new(path: File.join(@trial_dir, "ledger.json"))
+      Agentic.configuration.proof_limits = {min_tasks: 1, allow_underpowered: true}
       result = runner(matrix: matrix(**verdict_matrix.data.transform_keys(&:to_sym).slice(:design), "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
         "ceiling" => 1.0, "floor" => 0.0), ledger: ledger, fold: true).run
       standing = ledger.lookup(ledger.signatures.first)

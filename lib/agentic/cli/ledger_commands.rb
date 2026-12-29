@@ -35,6 +35,9 @@ module Agentic
           return
         end
 
+        if Agentic.configuration.judges.empty?
+          say "No judge is listed (Agentic.configure { |c| c.judges = [...] }): no verdict counts."
+        end
         judged = false
         signatures.each do |signature|
           standing = ledger.lookup(signature)
@@ -45,8 +48,10 @@ module Agentic
             judged ||= entry.evaluated.positive?
             say format_entry(entry, standing)
           end
-          standing.verdicts.each { |verdict| say format_verdict(verdict) }
+          standing.verdicts.each { |verdict| say format_verdict(verdict, standing) }
         end
+        conflicts = ledger.conflicts.size
+        say "#{conflicts} fold(s) tried to change a recorded trial and were refused (\"conflicts\" in #{ledger.path})" if conflicts.positive?
         say "Nothing in this ledger was judged: scores can't rise without a verdict source (an evaluation, or trials run with --fold)." unless judged
       end
 
@@ -178,9 +183,15 @@ module Agentic
         "  #{entry.composition_id}  #{format("%.2f", entry.score)}  won #{entry.record}#{usage}  #{entry.composition}#{marker}"
       end
 
-      def format_verdict(verdict)
+      def format_verdict(verdict, standing)
         status = verdict.status
-        detail = verdict.valid ? "" : " (invalid: #{verdict.invalid_reasons.join("; ")})"
+        detail = if !verdict.valid
+          " (invalid: #{verdict.invalid_reasons.join("; ")})"
+        elsif !standing.counts?(verdict)
+          " (not counted: its judge isn't listed, see c.judges)"
+        else
+          ""
+        end
         "  verdict #{verdict.id}: #{status} #{verdict.candidate} over #{verdict.current}, " \
           "#{verdict.trials.size} trials, decided #{verdict.decided_at}#{detail}"
       end

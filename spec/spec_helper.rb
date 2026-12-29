@@ -96,6 +96,9 @@ RSpec.configure do |config|
   # No judge counts unless a spec lists one (LegacyConfiguration#judges)
   config.before(:each) { Agentic.configuration.judges = [] }
 
+  # The default proof limits, unless a spec lowers them (LegacyConfiguration#proof_limits)
+  config.before(:each) { Agentic.configuration.proof_limits = {} }
+
   # VCR configuration
   config.around(:each, :vcr) do |example|
     name = example.metadata[:cassette_name] || example.full_description.downcase.gsub(/\W+/, "_")

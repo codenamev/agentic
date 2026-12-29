@@ -67,6 +67,12 @@ module Agentic
         }
       end
 
+      # @return [Hash] the entry that lists this judge
+      #   (LegacyConfiguration#judges)
+      def entry
+        identity.slice(*LegacyConfiguration::JUDGE_FIELDS)
+      end
+
       # @param task [Suite::Task]
       # @param output [String, nil] the candidate's reply; nil when it didn't complete
       # @return [Hash] "passed" (true, false, or nil when unscored), "detail", "error"

@@ -286,11 +286,11 @@ module Agentic
     # its own (a build that failed) is charged to none.
     #
     # Verdict sources: trial_record lines (the trial runner's judge), then
-    # the evaluation report. A trial_record counts only in a trial run's
-    # journal: under <run>/trials/, next to the run's manifest.json and a
-    # plan.json that matches the hash the manifest recorded, for an
-    # attempt the runner built (chosen_by "trial", plan id = trial id),
-    # whose trial id carries the run's id. The judge outranks an evaluation.
+    # the evaluation report. A trial_record counts only for a trial the
+    # ledger expects: one a run registered before it started
+    # ({#register_run}), with the composition, slot and task it was
+    # scheduled with, while the run is open. Files next to a journal prove
+    # nothing. The judge outranks an evaluation.
     #
     # @param state [ExecutionJournal::ReplayedState] a replayed journal
     # @param evaluation [RubyLLM::Evaluation::Report, nil] optional. Each
@@ -303,7 +303,7 @@ module Agentic
       evaluated = evaluation_verdicts(evaluation)
 
       update do |data|
-        judged = {judge: journal_verdicts(data, state), evaluation: evaluated}
+        judged = {judge: journal_verdicts(state), evaluation: evaluated}
         forgotten = data["forgotten"].to_h { |id| [id, true] }
         (state.attempts || []).filter_map do |attempt|
           next if forgotten[attempt.id]
@@ -346,6 +346,35 @@ module Agentic
       end
     end
 
+    # Registers a trial run before any of its trials start: the trials it
+    # scheduled, and the plan it runs under. Only these can be judged by the
+    # trial judge ({#fold}), so a journal planted later, or a run directory
+    # someone made, is no evidence.
+    # @param run_id [String]
+    # @param plan [AnalysisPlan] one the ledger holds ({#record_plan})
+    # @param trials [Hash{String=>Hash}] trial id => "composition_id",
+    #   "signature" and "case" (the suite task)
+    # @return [Hash] the registration
+    # @raise [ArgumentError] for a run id already registered, or a plan the
+    #   ledger doesn't hold
+    def register_run(run_id, plan:, trials:)
+      update do |data|
+        raise ArgumentError, "run #{run_id} is already registered" if data["runs"].key?(run_id)
+        raise ArgumentError, "record the plan before registering its run" unless data["plans"].key?(plan.sha256)
+
+        data["runs"][run_id] = {"plan_sha256" => plan.sha256, "registered_at" => now, "closed_at" => nil, "trials" => trials}
+      end
+    end
+
+    # Closes a registered run: a trial of it that wasn't folded by now stays
+    # unjudged
+    # @param run_id [String]
+    # @return [void]
+    def close_run(run_id)
+      update { |data| data["runs"].fetch(run_id)["closed_at"] ||= now }
+      nil
+    end
+
     # Records a verdict (ADR-027 points 4 and 8). The ledger assigns its id
     # and decided_at; a caller's are ignored, so no verdict overwrites
     # another. A verdict counts only when its judge is listed in the
@@ -353,20 +382,25 @@ module Agentic
     # It is recorded invalid, so it decides nothing, when:
     # * it cites no trials, or trials the ledger doesn't hold;
     # * a cited trial ran neither its current nor its candidate
-    #   composition, or comes from another slot, or wasn't judged;
+    #   composition, or comes from another slot, or wasn't judged (one that
+    #   errored is missing, and allowed);
     # * none of its trials ran the candidate;
     # * it doesn't name its judge, or the model identity the candidate ran
     #   on (model["candidate"]: requested, provider, host, ...);
     # * its plan isn't in the ledger ({#record_plan}), doesn't match its
     #   hash or date, or the ledger received it after its first trial (by
     #   the ledger's own clock, each trial's "recorded_at");
-    # * it names no current composition, its trials don't say which of the
-    #   plan's tasks they ran (only a trial run's do), or they fall short of
-    #   the plan's sample (its "verdict_trials", less the share of errors the
-    #   plan allows, "max_errors");
+    # * its plan is looser than the configuration allows
+    #   (LegacyConfiguration#proof_limits), or it holds for longer;
+    # * it names no current composition, or its trials aren't the plan's: a
+    #   run registered under that plan ({#register_run}) scheduled each of
+    #   them, and they reach the plan's sample ("verdict_trials"), with no
+    #   more errors per composition than it allows ("max_errors");
     # * its outcome isn't the one the plan's decision rule gives on the
     #   trials it cites: the ledger recomputes it (Trials::Statistics, with
-    #   the plan's seed).
+    #   the plan's seed);
+    # * its outcome doesn't survive its missing (errored) trials
+    #   (Trials::Statistics.missing_problem).
     # @param verdict [Verdict]
     # @return [Verdict] the verdict as recorded
     # @raise [ArgumentError] for a verdict with no candidate, no signature
@@ -511,7 +545,7 @@ module Agentic
     private
 
     def empty
-      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "verdicts" => {}, "approvals" => {},
+      {"format" => FORMAT, "compositions" => {}, "trials" => {}, "plans" => {}, "runs" => {}, "verdicts" => {}, "approvals" => {},
        "breaker_resets" => [], "forgotten" => [], "conflicts" => [], "legacy" => nil}
     end
 
@@ -580,43 +614,58 @@ module Agentic
       problems << "#{cited.size - held.size} of its trials are not in the ledger" if held.size < cited.size
       {"ran another composition" => ->(t) { !ran.include?(t["composition_id"]) },
        "are from another slot" => ->(t) { t["signature"] != verdict.signature },
-       "were not judged" => ->(t) { t["passed"].nil? }}.each do |reason, bad|
+       "were not judged" => ->(t) { t["passed"].nil? && !t["errored"] }}.each do |reason, bad|
         n = held.count(&bad)
         problems << "#{n} of its trials #{reason}" if n.positive?
       end
       problems << "none of its trials ran the candidate" if held.none? { |t| t["composition_id"] == verdict.candidate }
       problems << "it doesn't name the candidate's model identity" unless verdict.model["candidate"].is_a?(Hash)
       problems << "it doesn't name its judge" if verdict.judge.empty?
+      problems.concat(configuration.proof_limits.validity_problems(time(verdict.validity["expires_at"])))
       problems.concat(plan_problems(data, verdict, held))
     end
 
     # The outcome a verdict claims must be the one its plan's rule gives on
     # the trials it cites, and they must cover the planned sample
-    def derived_problems(stored, verdict, held)
-      return ["it names no current composition"] if verdict.current.to_s.empty?
-      return ["its trials don't say which of the plan's tasks they ran"] if held.empty? || held.any? { |t| t["case"].nil? }
+    def derived_problems(data, stored, verdict, held)
+      problems = configuration.proof_limits.problems(stored)
+      return problems << "it names no current composition" if verdict.current.to_s.empty?
 
-      rule = stored["decision_rule"].to_h
-      size = stored["sample_size"].to_h
-      planned = size["verdict_trials"]
-      return ["its plan doesn't say how many trials a verdict rests on"] unless planned.is_a?(Integer)
+      other = held.count { |t| data["runs"].dig(t["run_id"], "plan_sha256") != stored["sha256"] }
+      return problems << "#{other} of its trials weren't scheduled under its plan" if held.empty? || other.positive?
 
-      needed = (planned * (1 - rule["max_errors"].to_f)).ceil
-      problems = (held.size < needed) ? ["it cites #{held.size} trials; its plan needs at least #{needed}"] : []
-      derived = derived_outcome(verdict, held, rule, size["seed"])
-      claimed = verdict.valid ? verdict.outcome : (verdict.statistics["test_outcome"] || verdict.outcome)
-      problems << "its outcome (#{claimed}) isn't what its plan's rule gives on its trials (#{derived})" unless derived == claimed
-      problems
+      planned = stored["sample_size"].to_h["verdict_trials"]
+      return problems << "its plan doesn't say how many trials a verdict rests on" unless planned.is_a?(Integer)
+
+      problems << "it cites #{held.size} trials; its plan needs #{planned}" if held.size < planned
+      problems.concat(error_problems(held, stored["decision_rule"].to_h["max_errors"].to_f))
+      problems.concat(outcome_problems(verdict, held, stored))
     end
 
-    # The decision rule's outcome on the cited trials, the way the trial
-    # runner computed it
-    def derived_outcome(verdict, held, rule, seed)
-      records = held.map { |t| {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true} }
+    def error_problems(held, limit)
+      held.group_by { |t| t["composition_id"] }.filter_map do |id, trials|
+        errored = trials.count { |t| t["errored"] }
+        "#{errored} of #{trials.size} trials of #{id} errored, above its plan's #{(limit * 100).round(1)}%" if errored.fdiv(trials.size) > limit
+      end
+    end
+
+    def outcome_problems(verdict, held, stored)
+      derived = derived_verdict(verdict, held, stored["decision_rule"].to_h, stored["sample_size"].to_h["seed"])
+      claimed = verdict.valid ? verdict.outcome : (verdict.statistics["test_outcome"] || verdict.outcome)
+      return ["its outcome (#{claimed}) isn't what its plan's rule gives on its trials (#{derived["outcome"]})"] unless derived["outcome"] == claimed
+
+      [Trials::Statistics.missing_problem(derived)].compact - verdict.invalid_reasons
+    end
+
+    # The decision rule's verdict on the cited trials, the way the trial
+    # runner computed it. A rule that states no alpha proves nothing (0)
+    def derived_verdict(verdict, held, rule, seed)
+      records = held.map do |t|
+        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "errored" => t["errored"]}
+      end
       conditions = [verdict.current, verdict.candidate].map { |id| Trials::Design::Condition.new(id: id, levels: {}) }
       stats = Trials::Statistics.new(records, conditions: conditions, factors: [], seed: Integer(seed || 0), resamples: 0)
-      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f,
-        alpha: (rule["alpha"] || 0.05).to_f)["outcome"]
+      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f, alpha: rule["alpha"].to_f)
     end
 
     # A verdict's plan must be the one the ledger stored before its first trial
@@ -634,7 +683,7 @@ module Agentic
       return ["its plan has no readable date"] if planned.nil? || time(stored["created_at"]).nil?
       return ["its plan was written after its first trial"] if first.nil? || planned >= first
 
-      derived_problems(stored, verdict, held)
+      derived_problems(data, stored, verdict, held)
     end
 
     # @return [Time, nil] nil for a missing or malformed ISO 8601 time
@@ -711,11 +760,12 @@ module Agentic
       id = composition.id
       data["compositions"][id] ||= JSON.parse(JSON.generate(composition.to_h))
       line = attempt.outcome
-      verdict = (judged[:judge][attempt.task_id] if trial_built?(attempt)) || judged[:evaluation][attempt.task_id]
+      run_id, scheduled = registration(data, attempt, id)
+      verdict = judge_verdict(data, attempt, judged[:judge], run_id) || judged[:evaluation][attempt.task_id]
       Outcome.classify(line, verdict).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
         "signature" => build[:signature], "composition_id" => id,
-        "case" => (verdict[:case] if verdict && verdict[:source] == "trial judge"),
+        "run_id" => run_id, "case" => scheduled&.fetch("case", nil),
         "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),
         "chosen_by" => build[:chosen_by],
         "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
@@ -725,9 +775,29 @@ module Agentic
       ).reject { |key, value| value.nil? && !KEPT_NIL.include?(key) }
     end
 
-    # A trial run's attempt: built by the runner, its plan id its trial id
-    def trial_built?(attempt)
-      attempt.build[:chosen_by] == "trial" && attempt.plan_id == attempt.task_id
+    # The registered run that scheduled this attempt, and what it scheduled
+    # ({#register_run}); nil for any other attempt, or one that isn't what
+    # was scheduled under its id
+    # @return [Array(String, Hash), nil]
+    def registration(data, attempt, composition_id)
+      return nil unless attempt.build[:chosen_by] == "trial" && attempt.id == attempt.task_id && attempt.plan_id == attempt.task_id
+
+      run_id, run = data["runs"].find { |_, r| r["trials"].key?(attempt.id) }
+      scheduled = run && run["trials"][attempt.id]
+      return nil unless scheduled && scheduled["composition_id"] == composition_id && scheduled["signature"] == attempt.build[:signature]
+
+      [run_id, scheduled]
+    end
+
+    # The trial judge's verdict on a scheduled trial. Once the run is closed
+    # it is read only for a trial the judge already scored, where it can
+    # change nothing but show up as a conflict
+    def judge_verdict(data, attempt, verdicts, run_id)
+      return nil unless run_id
+      return nil if data["runs"][run_id]["closed_at"] && data["trials"].dig(attempt.id, "verdict_source") != "trial judge"
+
+      verdict = verdicts[attempt.id]
+      verdict if verdict && verdict[:run_id] == run_id
     end
 
     # The record to keep for a trial that may already be held: only its
@@ -792,40 +862,15 @@ module Agentic
       {"error_types" => streak.map { |t| t["error_type"] }.uniq.sort, "count" => streak.size, "since" => streak.last["at"] || streak.last["recorded_at"]}
     end
 
-    # task id => {passed:, source:} from the trial_record lines of a trial
-    # run's journal; none from any other journal
-    def journal_verdicts(data, state)
-      run_id = trial_run_id(data, state.path)
-      return {} unless run_id
-
+    # trial id => {passed:, source:, run_id:} from a journal's trial_record
+    # lines; {#judge_verdict} decides which of them count
+    def journal_verdicts(state)
       Array(state.events).each_with_object({}) do |event, verdicts|
         record = event[:record] if event[:event] == "trial_record"
         next unless record.is_a?(Hash) && record[:scored] && record[:trial_id]
-        next unless record[:run_id] == run_id && record[:trial_id].to_s.start_with?("#{run_id}-")
 
-        verdicts[record[:trial_id].to_s] = {passed: record[:passed] == true, source: "trial judge", case: record[:task_id]&.to_s}
+        verdicts[record[:trial_id].to_s] = {passed: record[:passed] == true, source: "trial judge", run_id: record[:run_id].to_s}
       end
-    end
-
-    # The run id of the trial run a journal belongs to: its directory is
-    # <run>/trials, <run> holds the manifest and the plan it recorded, and
-    # the ledger already holds that plan (recorded before the run, as
-    # `trial --fold` does). nil for any other journal: hand-written run
-    # files prove nothing the ledger didn't see first.
-    def trial_run_id(data, path)
-      return nil unless path && File.basename(File.dirname(path)) == "trials"
-
-      run = File.dirname(path, 2)
-      manifest = JSON.parse(File.read(File.join(run, "manifest.json")))
-      return nil unless manifest.is_a?(Hash) && manifest["run_id"].is_a?(String) && manifest["plan"].is_a?(Hash)
-
-      sha = manifest["plan"]["sha256"]
-      return nil unless data["plans"].key?(sha)
-
-      AnalysisPlan.read(File.join(run, "plan.json"), expected_sha256: sha)
-      manifest["run_id"]
-    rescue SystemCallError, JSON::ParserError, ArgumentError
-      nil
     end
 
     # task id => {passed:, source:}: passed only if every trial for it passed

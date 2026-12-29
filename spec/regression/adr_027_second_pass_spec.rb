@@ -60,6 +60,7 @@ RSpec.describe "ADR-027 second pass" do
 
   # The trial runner's real verdict, folded: b passes every task, a none
   def run_trial(reply: ->(body) { (body["model"] == "test-model-b") ? "ok" : "no" }, **options)
+    allow_small_trials!
     stub_model { |body| reply.call(body) }
     result = runner(suite: suite(tasks: tasks), matrix: twin_matrix, ledger: ledger, fold: true, **options).run
     allow_judge(result.verdict.judge)
@@ -69,6 +70,7 @@ RSpec.describe "ADR-027 second pass" do
   # Lists a judge in the configuration's allowlist, when there is one
   def allow_judge(identity)
     configuration.judges = [identity] if configuration.respond_to?(:judges=)
+    allow_small_trials!
   end
 
   def runtime_choice
@@ -115,7 +117,7 @@ RSpec.describe "ADR-027 second pass" do
   let(:sig) { "writer:text_generation" }
   let(:cur) { Agentic::Composition.new(model: "current") }
   let(:cand) { Agentic::Composition.new(model: "cand") }
-  let(:judge) { {"name" => "real judge", "version" => "1"} }
+  let(:judge) { LedgerHelpers::JUDGE.merge("name" => "real judge") }
   let(:old_plan) do
     Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {"runs" => 40},
       stopping_rule: "fixed", created_at: "2000-01-01T00:00:00.000Z")
@@ -219,6 +221,7 @@ RSpec.describe "ADR-027 second pass" do
       plan = Agentic::AnalysisPlan.new(comparison: {"x" => 1}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
       plan.write(File.join(run, "plan.json"))
       ledger.record_plan(plan)
+      schedule_trial!(ledger, "r1", plan, "r1-t00001", cand, sig)
       File.write(File.join(run, "manifest.json"), JSON.generate("run_id" => "r1", "plan" => plan.reference))
       sleep 0.01
       judged_journal(run, "r1", "r1-t00001", false)

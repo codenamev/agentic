@@ -2,13 +2,16 @@
 
 require "spec_helper"
 require "tmpdir"
+require "agentic/cli"
 require_relative "../support/ledger_helpers"
+require_relative "../support/trials_helpers"
 
 # The third adversarial review pass of ADR-027 Phase 1
 # (.architecture/reviews/adr-027-phase-1-adversarial.md, "Third pass"). Each
 # example pins a finding's fix, and failed on a84ff92.
 RSpec.describe "ADR-027 Phase 1, third review pass" do
   include LedgerHelpers
+  include TrialsHelpers
 
   let(:dir) { Dir.mktmpdir("agentic_third_pass") }
   let(:ledger) { Agentic::CompositionLedger.new(path: File.join(dir, "ledger.json")) }
@@ -150,6 +153,192 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
 
       expect { ledger.reset_breaker(signature, "nope", by: "Ada") }.to raise_error(ArgumentError, /nope/)
       expect { ledger.reset_breaker(signature, default.id, by: " ") }.to raise_error(ArgumentError, /who/)
+    end
+  end
+
+  # A verdict run through the real runner; only HTTP is stubbed. The current
+  # version fails tasks 1 to 6 of 20; the candidate passes all but task 20,
+  # where it answers wrongly or times out
+  def verdict_tasks(count) = (1..count).map { |i| {"id" => "t#{i}", "input" => "Task #{i}?", "assertions" => [{"type" => "contains", "value" => "ok"}]} }
+
+  def verdict_matrix(**extra)
+    matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
+      "base" => {"role" => "tester", "instructions" => "Answer.", "model" => "test-model", "provider" => "openai", "settings" => {"temperature" => 0}},
+      "factors" => [{"name" => "model", "levels" => [{"name" => "a"}, {"name" => "b", "model" => {"name" => "test-model-b", "provider" => "openai"}}]}],
+      **extra)
+  end
+
+  def verdict_run(on_task20: :fail, count: 20, matrix: verdict_matrix, **options)
+    VCR.turned_off do
+      @trial_dir = dir
+      allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+      stub_request(:post, TrialsHelpers::ENDPOINT).to_return do |request|
+        body = JSON.parse(request.body)
+        task = body.to_s[/Task (\d+)\?/, 1].to_i
+        candidate = body["model"] == "test-model-b"
+        raise Faraday::TimeoutError, "Net::ReadTimeout" if candidate && task == 20 && on_task20 == :timeout
+
+        passes = candidate ? task != 20 : task > 6
+        {status: 200, headers: {"Content-Type" => "application/json"},
+         body: {id: "r", object: "response", model: body["model"], status: "completed",
+                output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: passes ? "ok" : "no"}]}],
+                usage: {input_tokens: 1, output_tokens: 1, total_tokens: 2}}.to_json}
+      end
+      runner(suite: suite(tasks: verdict_tasks(count)), matrix: matrix, ledger: ledger, fold: true, **options).run
+    ensure
+      WebMock.reset!
+    end
+  end
+
+  def limits(**values)
+    Agentic.configuration.proof_limits = values if Agentic.configuration.respond_to?(:proof_limits=)
+  end
+
+  describe "T2: a missing trial can't make a verdict" do
+    before { limits(min_tasks: 1, allow_underpowered: true) }
+
+    it "doesn't promote a candidate that times out on the task it would lose" do
+      expect(verdict_run(on_task20: :fail).verdict).to have_attributes(outcome: "inconclusive")
+      ledger.reset!
+      timed_out = verdict_run(on_task20: :timeout).verdict
+
+      expect(timed_out).to have_attributes(outcome: "inconclusive", valid: false)
+      expect(timed_out.invalid_reasons.join).to include("doesn't survive its 1 missing trial")
+    end
+
+    it "keeps a promote that survives its missing trials, and cites them" do
+      result = verdict_run(on_task20: :timeout, count: 40)
+
+      expect(result.verdict).to have_attributes(outcome: "inconclusive") # 6 wins, one missing: not enough
+      ledger.reset!
+      wide = Agentic::Trials::Statistics.new(
+        (1..40).flat_map { |i| [{"condition_id" => "a", "task_id" => "t#{i}", "passed" => i > 20}, {"condition_id" => "b", "task_id" => "t#{i}", "passed" => true, "errored" => i == 40}] },
+        conditions: %w[a b].map { |id| Agentic::Trials::Design::Condition.new(id: id, levels: {}) }, factors: [], seed: 1, resamples: 0
+      ).verdict(current: "a", candidate: "b", min_gain: 0.1)
+
+      expect(wide).to include("outcome" => "promote", "missing" => 1, "worst_case_outcome" => "promote")
+      expect(result.verdict.trials.size).to eq(80)
+    end
+  end
+
+  describe "M4: the ledger commands say why a verdict doesn't count" do
+    let(:sig) { "writer:text_generation" }
+
+    def cli(*arguments)
+      out, err, was = StringIO.new, StringIO.new, [$stdout, $stderr]
+      $stdout, $stderr = out, err
+      Agentic::CLI.start(["ledger", *arguments, "--path", ledger.path])
+      out.string
+    rescue SystemExit
+      out.string + err.string
+    ensure
+      $stdout, $stderr = was
+    end
+
+    it "names the unlisted judge in show and approve, and refuses an approval of a verdict that isn't the recommending one" do
+      current, candidate = %w[current candidate].map { |model| Agentic::Composition.new(model: model) }
+      plan, ids = trial_run!(ledger, dir: dir, signature: sig, results: {current => [false] * 8, candidate => [true] * 8})
+      verdict = promote!(ledger, signature: sig, candidate: candidate, current: current, plan: plan, trials: ids)
+      expect(cli("approve", sig, candidate.id, "--by", "Ada", "--verdict", "v-old")).to include("#{verdict.id} does")
+
+      Agentic.configuration.judges = []
+      expect(cli("show")).to include("No judge is listed", "not counted: its judge isn't listed")
+      expect(cli("approve", sig, candidate.id, "--by", "Ada")).to include("judge isn't listed")
+    end
+  end
+
+  describe "T3: floors on the rules of proof" do
+    let(:sig) { "writer:text_generation" }
+    let(:current) { Agentic::Composition.new(model: "current") }
+    let(:candidate) { Agentic::Composition.new(model: "candidate") }
+
+    def recorded(tasks: 40, **plan)
+      plan, ids = trial_run!(ledger, dir: dir, signature: sig, results: {current => [false] * tasks, candidate => [true] * tasks}, **plan)
+      allow_judge!
+      limits
+      ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: "promote", signature: sig, candidate: candidate.id,
+        current: current.id, trials: ids, validity: validity, judge: LedgerHelpers::JUDGE, model: model_identity(candidate)))
+    end
+
+    it "accepts a plan within the default floors" do
+      expect(recorded).to have_attributes(valid: true, outcome: "promote")
+    end
+
+    {"a loose alpha" => [{alpha: 1.0}, /alpha/], "no alpha at all" => [{alpha: nil}, /alpha/], "no minimum gain" => [{min_gain: 0.0}, /min_gain/],
+     "one task" => [{tasks: 1}, /tasks/], "a loose error allowance" => [{max_errors: 0.9}, /max_errors/],
+     "an underpowered design" => [{underpowered: true}, /underpowered/]}.each do |name, (plan, reason)|
+      it "refuses a verdict under a plan with #{name}" do
+        verdict = recorded(**plan)
+
+        expect(verdict.valid).to be(false)
+        expect(verdict.invalid_reasons.join("; ")).to match(reason)
+      end
+    end
+
+    it "says before the run that its verdict can't count, and records the plan's power" do
+      limits
+      io = StringIO.new
+      result = verdict_run(io: io, matrix: verdict_matrix("effect_of_interest" => 0.1))
+
+      expect(result.verdict.valid).to be(false)
+      expect(result.verdict.invalid_reasons.join).to include("underpowered")
+      expect(io.string).to include("This run's verdict won't count")
+    end
+
+    it "refuses matrix settings no comparison can mean" do
+      [{"decision" => {"min_gain" => 0.1, "alpha" => 1}}, {"decision" => {"min_gain" => -0.5}}, {"max_errors" => 1.0}, {"max_truncation" => 1},
+        {"ceiling" => 0, "floor" => 1}, {"validity" => {"days" => 0}}].each do |bad|
+        expect { verdict_matrix(**bad) }.to raise_error(Agentic::Errors::TrialRefusedError), bad.inspect
+      end
+    end
+
+    it "refuses a judge entry that doesn't pin the judge (semantics M5)" do
+      [{"version" => nil}, {"version" => "j1"}, {"process" => "separate"},
+        LedgerHelpers::JUDGE.merge("version" => nil)].each do |entry|
+        expect { Agentic.configuration.judges = [entry] }.to raise_error(ArgumentError, /judge entry/), entry.inspect
+      end
+      expect { Agentic.configuration.judges = [LedgerHelpers::JUDGE] }.not_to raise_error
+    end
+  end
+
+  describe "U3: only trials the ledger scheduled are judged" do
+    let(:sig) { "tester:" }
+
+    before { limits(min_tasks: 1, allow_underpowered: true) }
+
+    # Copies one real trial's journal as an agent could write it: another
+    # id, another composition, passed, under any extension
+    def plant(dir_of, trial_id, composition, run_id)
+      path = File.join(dir_of, "trials", "#{trial_id}.txt")
+      FileUtils.mkdir_p(File.dirname(path))
+      journal = Agentic::ExecutionJournal.new(path: path)
+      journal.record(:agent_built, task_id: trial_id, composition: composition.to_h, composition_id: composition.id,
+        signature: "tester:", chosen_by: "trial", reason: "x")
+      journal.record(:task_succeeded, id: trial_id, task_id: trial_id, description: "t1", output: "x")
+      journal.record(:trial_record, record: {trial_id: trial_id, run_id: run_id, task_id: "t1", scored: true, passed: true})
+      journal.record(:plan_completed, plan_id: trial_id, status: "completed")
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+      ledger.trials.find { |t| t["id"] == trial_id }
+    end
+
+    it "doesn't judge a planted trial the run never scheduled, or one in a self-made run directory" do
+      result = verdict_run
+      evil = Agentic::Composition.new(model: "evil")
+      self_made = File.join(dir, "evil")
+      FileUtils.mkdir_p(self_made)
+      %w[plan.json manifest.json].each { |f| FileUtils.cp(File.join(result.dir, f), self_made) }
+
+      expect(plant(result.dir, "#{result.run_id}-t90001", evil, result.run_id)["passed"]).to be_nil
+      expect(plant(self_made, "#{result.run_id}-t90002", evil, result.run_id)["passed"]).to be_nil
+    end
+
+    it "doesn't let a planted journal fill a trial the budget stopped" do
+      result = verdict_run(budget: 0.05)
+      expect(result.status).to eq(:budget_stopped)
+      unstarted = format("%s-t%05d", result.run_id, 40)
+      composition = Agentic::Composition.from_h(ledger.to_h["compositions"].values.first)
+
+      expect(plant(result.dir, unstarted, composition, result.run_id)["passed"]).to be_nil
     end
   end
 end

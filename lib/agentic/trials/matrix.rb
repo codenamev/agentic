@@ -221,7 +221,23 @@ module Agentic
         end
         errors << "a verdict needs decision.min_gain declared before the run" if verdict? && decision["min_gain"].nil?
         errors << "validity.uses isn't enforced: a verdict holds until it expires (validity.days)" if validity.key?("uses")
+        errors.concat(range_errors)
         raise Errors::TrialRefusedError, errors unless errors.empty?
+      end
+
+      # Settings outside these ranges make every comparison meaningless.
+      # What a counted verdict may rest on is stricter (ProofLimits)
+      def range_errors
+        checks = {
+          "decision.alpha must be above 0 and below 1" => [decision["alpha"], ->(v) { v.positive? && v < 1 }],
+          "decision.min_gain must be from 0 to 1" => [decision["min_gain"] || 0, ->(v) { v.between?(0, 1) }],
+          "max_errors must be 0 or more and below 1" => [@data["max_errors"] || 0, ->(v) { v >= 0 && v < 1 }],
+          "max_truncation must be 0 or more and below 1" => [@data["max_truncation"] || 0, ->(v) { v >= 0 && v < 1 }],
+          "ceiling must be above 0.5, up to 1" => [@data["ceiling"] || 0.9, ->(v) { v > 0.5 && v <= 1 }],
+          "floor must be 0 or more and below 0.5" => [@data["floor"] || 0.1, ->(v) { v >= 0 && v < 0.5 }],
+          "validity.days must be above 0" => [validity["days"], ->(v) { v.positive? }]
+        }
+        checks.filter_map { |message, (value, ok)| "#{message}, got #{value.inspect}" unless value.is_a?(Numeric) && ok.call(value) }
       end
 
       def factor_errors(factor)

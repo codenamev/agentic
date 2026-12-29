@@ -36,17 +36,24 @@ module LedgerHelpers
   # folded. results maps each composition to its judged result per task
   # ("t1", "t2", ...); every composition runs every task once.
   # @return [Array(Agentic::AnalysisPlan, Array<String>)] the plan and the trial ids
-  def trial_run!(ledger, dir:, signature:, results:, min_gain: 0.1, max_errors: 0.0, run_id: "run-#{SecureRandom.hex(3)}")
+  def trial_run!(ledger, dir:, signature:, results:, min_gain: 0.1, max_errors: 0.0,
+    alpha: 0.05, underpowered: false, run_id: "run-#{SecureRandom.hex(3)}")
     tasks = results.values.first.size
     plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: min_gain,
-      decision_rule: {"min_gain" => min_gain, "alpha" => 0.05, "max_errors" => max_errors}, stopping_rule: "fixed",
-      sample_size: {"tasks" => tasks, "repetitions" => 1, "seed" => 7, "verdict_trials" => results.size * tasks})
+      decision_rule: {"min_gain" => min_gain, "alpha" => alpha, "max_errors" => max_errors, "max_truncation" => 0.0}, stopping_rule: "fixed",
+      sample_size: {"tasks" => tasks, "repetitions" => 1, "seed" => 7, "verdict_trials" => results.size * tasks, "underpowered" => underpowered})
     ledger.record_plan(plan)
     sleep 0.002 # the ledger's clock must move on before the trials arrive
     run = File.join(dir, run_id)
     FileUtils.mkdir_p(File.join(run, "trials"))
     plan.write(File.join(run, "plan.json"))
     File.write(File.join(run, "manifest.json"), JSON.generate("run_id" => run_id, "plan" => plan.reference))
+    scheduled = results.flat_map { |composition, passes| passes.each_index.map { |i| [composition, "t#{i + 1}"] } }
+    if ledger.respond_to?(:register_run) # the runner registers its schedule first (third pass U3)
+      ledger.register_run(run_id, plan: plan, trials: scheduled.each_with_index.to_h do |(composition, task), i|
+        [format("%s-t%05d", run_id, i + 1), {"composition_id" => composition.id, "signature" => signature, "case" => task}]
+      end)
+    end
     ids = []
     results.each do |composition, passes|
       passes.each_with_index do |passed, index|
@@ -77,8 +84,8 @@ module LedgerHelpers
     plan
   end
 
-  # The judge a spec's verdicts name
-  JUDGE = {"name" => "spec judge", "version" => "1"}.freeze
+  # The judge a spec's verdicts name, pinned by every field an entry needs
+  JUDGE = {"name" => "spec judge", "version" => "1", "assertions_sha256" => "a" * 64, "scorers" => {}, "model" => nil}.freeze
 
   # A verdict's model identity for a candidate composition, as the trial
   # runner records it
@@ -88,9 +95,27 @@ module LedgerHelpers
                      "reported" => reported, "agentic" => Agentic::VERSION, "ruby_llm" => RubyLLM::VERSION}}
   end
 
+  # Lowers the proof limits a spec's handful of tasks can't meet. The
+  # default limits have their own specs, in adr_027_third_pass_spec.rb
+  # @return [void]
+  def allow_small_trials!
+    return unless Agentic.configuration.respond_to?(:proof_limits=)
+
+    Agentic.configuration.proof_limits = {min_tasks: 1, allow_underpowered: true}
+  end
+
+  # Registers a run of one trial, as the runner does before it starts
+  # @return [void]
+  def schedule_trial!(ledger, run_id, plan, trial_id, composition, signature, task: "task-1")
+    return unless ledger.respond_to?(:register_run)
+
+    ledger.register_run(run_id, plan: plan, trials: {trial_id => {"composition_id" => composition.id, "signature" => signature, "case" => task}})
+  end
+
   # Lists the spec judge in the configuration, so its verdicts count
   # @return [void]
   def allow_judge!
+    allow_small_trials!
     Agentic.configuration.judges = [JUDGE] if Agentic.configuration.respond_to?(:judges=)
   end
 

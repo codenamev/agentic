@@ -869,20 +869,32 @@ validity limit with an expiry, and a `valid` flag.
 * **Expired means unknown**, not failed. Every verdict needs
   `validity["expires_at"]`; it holds until then. There is no use count.
 * **Only a listed judge counts.** The judge is an outside item: list the
-  judges whose verdicts count in configuration,
-  `Agentic.configure { |c| c.judges = [{"version" => "j1", "scorers" => {...}}] }`.
-  An entry lists identity fields; a verdict's judge matches it when it has
-  each of them with the same value. `agentic trial` prints its judge's
-  identity, and says when it isn't listed. A verdict by any other judge is
-  recorded but never counted: it neither recommends nor revokes. Nothing
-  is listed by default.
+  judges whose verdicts count in configuration, `c.judges = [...]`. An
+  entry pins one judge by at least its `version`, `assertions_sha256`,
+  `scorers` and `model` (which may be nil); a looser entry is refused.
+  `agentic trial` prints the entry to paste, and says when the judge isn't
+  listed. A verdict by any other judge is recorded but never counted: it
+  neither recommends nor revokes. Nothing is listed by default.
+* **A careless plan proves nothing.** `c.proof_limits` sets the loosest plan
+  a counted verdict may rest on: `max_alpha` 0.05, `min_gain` 0.05,
+  `min_tasks` 30, `max_errors` 0.05, `max_truncation` 0,
+  `max_validity_days` 180 and `allow_underpowered` false. A verdict beyond
+  them is recorded invalid, and `agentic trial` says so before it spends
+  anything. `c.proof_limits = {min_tasks: 71}` changes one.
+* **A missing trial can't make a verdict.** A trial that errors gives no
+  answer. The test runs again with every missing trial against the outcome
+  (for a promote, the candidate's as fails and the current version's as
+  passes), and a verdict that doesn't survive that is invalid.
+* **Only scheduled trials are judged.** `trial --fold` registers its run in
+  the ledger before it starts: the plan, and each trial's composition and
+  task. The judge's verdict counts only for those, and only until the run
+  closes, whatever files turn up beside the journals later.
 * **A verdict is derived, not asserted.** `record_verdict` recomputes the
   outcome from the trials it cites under its plan's decision rule (with
   the plan's seed) and records the verdict invalid when the two differ,
-  when the trials fall short of the plan's sample (`verdict_trials`, less
-  the share of errors the plan allows), when it names no current
-  composition, or when its trials don't say which of the plan's tasks they
-  ran (only a trial run's do). The ledger assigns every verdict's id and
+  when the trials fall short of the plan's sample (`verdict_trials`), when
+  it names no current composition, or when its trials weren't scheduled
+  under its plan. The ledger assigns every verdict's id and
   date, so no verdict overwrites another.
 * **A verdict only recommends; a person approves.** Until E8 and E7
   pass (ADR-027 Phase 2), no verdict changes the running composition by

@@ -1497,14 +1497,15 @@ module Agentic
       Workspace.new(workspace_path, persistent: true)
     end
 
-    # Refuses to start when the journal, the ledger or the agent store
-    # would be inside the workspace, where the agent's artifacts could
+    # Refuses to start when the journal, the ledger, the agent store or a
+    # trial run's output (trials/ here, by default) would be inside the workspace, where the agent's artifacts could
     # overwrite them (ADR-027 outside items, #175)
     # @param workspace_path [String]
     # @return [void]
     # @raise [Thor::Error] naming each record and where it resolves
     def refuse_records_in_workspace!(workspace_path)
-      OutsideRecords.check!(workspace_path, "journal" => options[:journal], "ledger" => run_ledger&.path,
+      trials = File.expand_path("trials") if Dir.glob("trials/*/manifest.json").any?
+      OutsideRecords.check!(workspace_path, "trial output" => trials, "journal" => options[:journal], "ledger" => run_ledger&.path,
         "agent store" => Agentic.configuration.agent_store_path)
     rescue Errors::RecordInWorkspaceError => e
       raise Thor::Error, "Refusing to start: #{e.message}"

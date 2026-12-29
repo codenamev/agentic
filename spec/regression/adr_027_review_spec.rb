@@ -627,7 +627,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
       promote(candidate, default)
       expect(strategy.choose(requirements, registry).reason).to include("promoted")
 
-      expect(strategy(judges: [{"name" => "new judge", "version" => "2"}]).choose(requirements, registry).reason).not_to include("promoted")
+      expect(strategy(judges: [LedgerHelpers::JUDGE.merge("name" => "new judge", "version" => "2")]).choose(requirements, registry).reason).not_to include("promoted")
     end
   end
 
@@ -655,6 +655,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     end
 
     it "lets a trial's promote verdict choose the runtime's agent" do
+      allow_small_trials!
       stub_model { |body| (body["model"] == "test-model-b") ? "ok" : "no" }
       tasks = (1..20).map { |i| {"id" => "t#{i}", "input" => "Task #{i}?", "assertions" => [{"type" => "contains", "value" => "ok"}]} }
       m = matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
