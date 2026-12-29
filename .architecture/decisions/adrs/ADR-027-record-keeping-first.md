@@ -102,6 +102,18 @@ These changes follow from the settled part of the research and from our own fail
 * **Existing `ledger.json` files** are read as legacy, unjudged evidence: kept, but not counted. `agentic ledger reset` clears them.
 * **Pre-1.0:** no deprecation shims, consistent with ADR-024.
 
+### Selection until E7 passes: the default or an approved composition (decided 2026-12-29)
+
+The third review pass found that recommend-only verdicts weren't enough. Scores and the health breaker still switched the running composition with no person involved. One untrusted-triggered error retired the default, and a trial fold with no judge changed production. So, until E7 passes:
+
+* **Selection runs exactly one of two things.**
+  * **The approved promotion,** if a person's approval cites a valid, unexpired promote verdict that matches the current identity, and the breaker isn't holding it back.
+  * **Otherwise, the default composition.**
+* **Scores, the ledger's evidence and the health breaker produce recommendations and alerts, never switches.** A breaker holding back an approved composition falls back to the **default**, never to an unapproved candidate.
+* **Automatic switching on evidence** (ADR-025's loop) is suspended. Restoring it is something E7, and the grants experiment after it, have to earn.
+
+This removes runtime selection-by-score code rather than adding to it. ADR-025 is amended to match.
+
 ### Phase 1 threat model (decided 2026-12-29)
 
 Two adversarial review rounds on Phase 1 kept finding attacks by code running inside agentic's own process. Without a stated threat model, Phase 1 would never end. So:
