@@ -102,6 +102,16 @@ These changes follow from the settled part of the research and from our own fail
 * **Existing `ledger.json` files** are read as legacy, unjudged evidence: kept, but not counted. `agentic ledger reset` clears them.
 * **Pre-1.0:** no deprecation shims, consistent with ADR-024.
 
+### Phase 1 threat model (decided 2026-12-29)
+
+Two adversarial review rounds on Phase 1 kept finding attacks by code running inside agentic's own process. Without a stated threat model, Phase 1 would never end. So:
+
+* **Trusted:** the operator, and the code they run in-process (the gem, their capabilities, their configuration). They can make **honest mistakes**: a misconfiguration, a stale verdict, a careless plan. Phase 1 must catch those, for example by enforcing floors for a plan's `alpha` and sample size, and by refusing loose judge allowlist entries.
+* **Untrusted:** everything that comes from models and agents: model output, tool calls, files written into a workspace, journals and other artifacts a run produces, and anything a run could tamper with. **Phase 1 must hold against these.**
+* **Phase 2:** in-process code that turns hostile, or a compromised machine. That includes code rewriting configuration (such as the judge allowlist), forging approvals, or writing the runtime journal before it's folded. Moving the authoritative records, the judge and the rules of proof out of the process's reach is Phase 2's job.
+
+Review findings are classified against this model. An attack that needs hostile in-process code is recorded as a Phase 2 finding, not a Phase 1 blocker.
+
 ### Phase 2: prove the gate (after E8, then a redesigned E7)
 
 Promotion depends on verdicts being able to tell good changes from bad ones. The designs are in `~/src/autogenetica/experiments/Three experiments before ADR-027.md`, which replaces the synthesis's versions. In order:
