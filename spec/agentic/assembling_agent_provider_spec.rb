@@ -2,8 +2,11 @@
 
 require "spec_helper"
 require "tmpdir"
+require_relative "../support/ledger_helpers"
 
 RSpec.describe Agentic::AssemblingAgentProvider do
+  include LedgerHelpers
+
   let(:dir) { Dir.mktmpdir("agentic_provider") }
   let(:ledger) { Agentic::CompositionLedger.new(path: File.join(dir, "ledger.json")) }
   let(:registry) { Agentic::AgentCapabilityRegistry.instance }
@@ -38,6 +41,14 @@ RSpec.describe Agentic::AssemblingAgentProvider do
       error_type: "Agentic::Errors::LlmInvalidRequestError")
     journal.record(:plan_completed, plan_id: SecureRandom.uuid, status: "completed")
     ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+  end
+
+  # A person approves the default composition moved to another model
+  def approve_on(model, provider, default)
+    composition = default.composition.with_model(model, provider, host: Agentic::Composition.host_for(Agentic.configuration, provider, model))
+    plan, = trial_run!(ledger, dir: dir, signature: default.signature, results: {default.composition => [false] * 8, composition => [true] * 8})
+    promote!(ledger, signature: default.signature, candidate: composition, current: default.composition, plan: plan)
+    approve!(ledger, signature: default.signature, candidate: composition)
   end
 
   it "honors the agent_spec like DefaultAgentProvider, plus the capabilities" do
@@ -80,20 +91,28 @@ RSpec.describe Agentic::AssemblingAgentProvider do
     expect(Agentic.logger).to have_received(:warn).with(/failed to attach/)
   end
 
-  it "configures the LLM client for the composition evidence picks" do
+  it "configures the LLM client for the composition a person approved" do
     provider = described_class.new(llm_config, ledger: ledger, store: false, candidate_models: ["model-b"])
-    fold(provider.get_agent_for_task(task), :failure)
+    default = provider.get_agent_for_task(task).assembly
+    approve_on("model-b", nil, default)
 
     agent = provider.get_agent_for_task(task)
 
-    expect(agent.assembly).to have_attributes(chosen_by: "evidence", reason: end_with("(untried)"))
+    expect(agent.assembly).to have_attributes(chosen_by: "evidence", reason: include("promoted by verdict"))
     expect(agent.llm_client.config).to have_attributes(model: "model-b", provider: nil, temperature: 0.2)
+  end
+
+  it "stays on the run's model when the default failed and nobody approved another" do
+    provider = described_class.new(llm_config, ledger: ledger, store: false, candidate_models: ["model-b"])
+    fold(provider.get_agent_for_task(task), :failure)
+
+    expect(provider.get_agent_for_task(task).llm_client.config.model).to eq("model-a")
   end
 
   it "reads candidate models from the configuration by default" do
     allow(Agentic.configuration).to receive(:candidate_models).and_return([{model: "model-z", provider: "anthropic"}])
     provider = described_class.new(llm_config, ledger: ledger, store: false)
-    fold(provider.get_agent_for_task(task), :failure)
+    approve_on("model-z", "anthropic", provider.get_agent_for_task(task).assembly)
 
     expect(provider.get_agent_for_task(task).llm_client.config).to have_attributes(model: "model-z", provider: :anthropic)
   end
@@ -120,14 +139,26 @@ RSpec.describe Agentic::AssemblingAgentProvider do
       expect(agent).to have_attributes(role: "Writer", instructions: "Be brief")
     end
 
-    it "lets evidence win over a store hit, without consulting the store" do
+    it "doesn't reuse a stored agent whose parts aren't what the strategy picks" do
+      provider = described_class.new(llm_config, ledger: ledger, store: true)
+      provider.get_agent_for_task(task) # stores an agent on summarize 1.0.0
+      newer = Agentic::CapabilitySpecification.new(name: "summarize", description: "Summarizes text", version: "1.1.0")
+      registry.register(newer, Agentic::CapabilityProvider.new(capability: newer, implementation: ->(_) { {} }))
+
+      agent = provider.get_agent_for_task(task)
+
+      expect(agent.assembly.chosen_by).to eq("default")
+      expect(agent.assembly.composition.capabilities).to include(a_hash_including(name: "summarize", version: "1.1.0"))
+    end
+
+    it "doesn't consult the store once the ledger has evidence" do
       provider = described_class.new(llm_config, ledger: ledger, store: true, candidate_models: ["model-b"])
       fold(provider.get_agent_for_task(task), :failure)
       allow(Agentic.agent_assembly_engine).to receive(:find_suitable_agent).and_call_original
 
       agent = provider.get_agent_for_task(task)
 
-      expect(agent.assembly.chosen_by).to eq("evidence")
+      expect(agent.assembly.chosen_by).to eq("default")
       expect(Agentic.agent_assembly_engine).not_to have_received(:find_suitable_agent)
     end
   end

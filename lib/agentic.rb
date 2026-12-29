@@ -50,17 +50,21 @@ module Agentic
     #   (default 50, AGENTIC_TOOL_CALLS); nil removes the limit
     attr_accessor :tool_calls
 
-    # @return [Array<Hash{Symbol=>String,nil}>] Models assembly may try
-    #   besides the run's own, as {model:, provider:} (provider nil lets
+    # @return [Array<Hash{Symbol=>String,nil}>] Models besides the run's own
+    #   that assembly shows evidence for and a person can approve, as {model:, provider:} (provider nil lets
     #   RubyLLM resolve it). Empty by default; AGENTIC_CANDIDATE_MODELS
     #   (comma-separated model names) sets it (ADR-025 point 5)
     attr_reader :candidate_models
 
-    # @return [Integer] consecutive errored attempts of one type that take a
-    #   composition out of selection until a success or a manual reset (the
-    #   health breaker, CompositionLedger::Entry#breaker). Default 3,
-    #   AGENTIC_BREAKER_THRESHOLD
+    # @return [Integer] consecutive errored attempts, of any type, that open
+    #   a composition's health breaker (CompositionLedger::Entry#breaker).
+    #   Default 3, AGENTIC_BREAKER_THRESHOLD
     attr_reader :breaker_threshold
+
+    # @return [Integer] seconds after its latest error that an open breaker
+    #   lets an approved composition be tried again. Default 900,
+    #   AGENTIC_BREAKER_COOLDOWN
+    attr_reader :breaker_cooldown
 
     # @return [Array<Hash{String=>Object}>] the judges whose verdicts count
     #   (ADR-027's first outside item). Each entry lists identity fields, as
@@ -100,6 +104,7 @@ module Agentic
       self.candidate_models = ENV["AGENTIC_CANDIDATE_MODELS"].to_s.split(",")
       self.judges = []
       self.breaker_threshold = ENV.fetch("AGENTIC_BREAKER_THRESHOLD", 3)
+      self.breaker_cooldown = ENV.fetch("AGENTIC_BREAKER_COOLDOWN", 900)
       @ruby_llm_settings = []
     end
 
@@ -107,10 +112,14 @@ module Agentic
     # @return [void]
     # @raise [Errors::ConfigurationError] for anything else
     def breaker_threshold=(count)
-      value = Integer(count.to_s, exception: false)
-      raise Errors::ConfigurationError, "breaker_threshold must be a positive integer, got #{count.inspect}" unless value&.positive?
+      @breaker_threshold = positive_integer("breaker_threshold", count)
+    end
 
-      @breaker_threshold = value
+    # @param seconds [Integer, String] at least 1
+    # @return [void]
+    # @raise [Errors::ConfigurationError] for anything else
+    def breaker_cooldown=(seconds)
+      @breaker_cooldown = positive_integer("breaker_cooldown", seconds)
     end
 
     # @param entries [Array<Hash>] judge identities (or parts of them) whose
@@ -230,6 +239,13 @@ module Agentic
     end
 
     private
+
+    def positive_integer(name, given)
+      value = Integer(given.to_s, exception: false)
+      return value if value&.positive?
+
+      raise Errors::ConfigurationError, "#{name} must be a positive integer, got #{given.inspect}"
+    end
 
     # @param name [String] environment variable holding the limit
     # @param default [Integer] limit when the variable is unset or blank

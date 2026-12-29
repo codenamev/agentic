@@ -1,37 +1,33 @@
 # frozen_string_literal: true
 
 module Agentic
-  # Picks a composition for a task from the ledger's evidence (ADR-025
-  # point 5). It wraps a default strategy and never draws at random, so the
-  # same ledger and registry always give the same pick.
+  # Picks a composition for a task (ADR-025 point 5, as amended by ADR-027).
+  # It wraps a default strategy and never draws at random, so the same
+  # ledger and registry always give the same pick.
   #
-  # Candidates, in default order:
+  # Until ADR-027's E7 passes, only a person changes what runs. The pick is
+  # one of two:
+  # * the composition a person approved, while the approval is in force
+  #   (CompositionLedger::Standing#promotion), it was proved on the model and
+  #   host it would run on now ({#proved_on?}), and its health breaker is
+  #   closed: chosen_by "evidence";
+  # * otherwise the default selection: chosen_by "default".
+  #
+  # Scores, verdicts nobody approved and open breakers change nothing. They
+  # are named in the choice's reason, as recommendations and alerts. An
+  # approved composition the breaker holds back gives way to the default,
+  # never to another candidate.
+  #
+  # Candidates, what evidence is shown for and what a person can approve:
   # 1. the default selection (the wrapped strategy's capabilities on the run's model)
   # 2. per chosen capability, each other same-major version in the registry
   #    (newest first), the rest of the default left as it is
   # 3. the default capabilities on each model in candidate_models (one
   #    naming the run's own model is the default already)
   #
-  # The pick:
-  # * no candidate has evidence for the signature: the default ("default")
-  # * a promoted candidate: a person approved the verdict that is its
-  #   latest valid, unexpired promote by a listed judge
-  #   (CompositionLedger::Standing#promotion), decided on the model and host
-  #   it runs on now: it ("evidence"). A verdict nobody approved only
-  #   recommends (ADR-027 Phase 2): it is named in the reason and changes
-  #   nothing
-  # * otherwise the highest score, untried candidates scoring 0.5, ties
-  #   going to default order ("evidence"). A candidate that has failed and
-  #   scores below retire_below is never picked while another candidate is
-  #   untried or better.
-  #
   # Every pick is an {AssemblyChoice} with a one-line reason, kept as
   # {#last_choice} for the provider to attach to the agent.
   class EvidenceCompositionStrategy < AgentCompositionStrategy
-    # Score below which a composition that has failed is retired: 0 of 1
-    # (score 1/3) is retired, 1 of 2 (score 1/2) is not
-    DEFAULT_RETIRE_BELOW = 0.34
-
     # @return [AssemblyChoice, nil] the pick made by the last
     #   {#select_capabilities} call; nil before one
     attr_reader :last_choice
@@ -43,14 +39,13 @@ module Agentic
     # @param candidate_models [Array<Hash, String>] other models to try
     #   ({model:, provider:} hashes or model names)
     # @param default [AgentCompositionStrategy] picks the default capabilities
-    # @param retire_below [Float] see {DEFAULT_RETIRE_BELOW}
     # @param instructions [String, nil] SHA-256 of the agent's instructions,
     #   part of every candidate's identity (ADR-027 point 2)
     # @param settings [Hash] the run's settings ({Composition.settings_of})
     # @param configuration [LegacyConfiguration] where each provider's host
     #   is read from ({Composition.host_for})
     def initialize(ledger:, role:, model: nil, provider: nil, candidate_models: [],
-      default: DefaultCompositionStrategy.new, retire_below: DEFAULT_RETIRE_BELOW, instructions: nil, settings: {},
+      default: DefaultCompositionStrategy.new, instructions: nil, settings: {},
       configuration: Agentic.configuration)
       @instructions = instructions
       @settings = settings
@@ -62,7 +57,6 @@ module Agentic
       @provider = provider
       @candidate_models = LegacyConfiguration.normalize_candidate_models(candidate_models)
       @default = default
-      @retire_below = retire_below
       @last_choice = nil
     end
 
@@ -103,8 +97,8 @@ module Agentic
       [default, *variants, *models].uniq(&:id)
     end
 
-    # Whether the ledger holds a record for any candidate. When it does,
-    # evidence decides and a stored agent is not reused.
+    # Whether the ledger holds a record for any candidate. When it does, a
+    # stored agent is not reused.
     # @param requirements [Hash] the capability requirements
     # @param registry [AgentCapabilityRegistry] the capability registry
     # @return [Boolean]
@@ -126,26 +120,20 @@ module Agentic
         return choice(candidates.first, signature, "default", "no evidence for #{signature}; default selection")
       end
 
-      held, open = candidates.partition { |candidate| standing[candidate.id]&.breaker }
-      held_back = held.map { |candidate| {"composition_id" => candidate.id}.merge(standing[candidate.id].breaker) }
-      if open.empty?
-        reason = "every candidate's health breaker is open (#{breaker_notes(held_back)}); default selection"
-        return choice(candidates.first, signature, "default", reason, held_back)
+      open_breakers = candidates.filter_map do |candidate|
+        breaker = standing[candidate.id]&.breaker
+        {"composition_id" => candidate.id}.merge(breaker) if breaker
       end
-
       verdict = standing.promotion
-      promoted = verdict && open.find { |candidate| candidate.id == verdict.candidate }
-      if promoted && proved_on?(verdict, promoted, standing[promoted.id])
-        return choice(promoted, signature, "evidence", promoted_reason(promoted, standing, verdict), held_back)
+      approved = verdict && candidates.find { |candidate| candidate.id == verdict.candidate }
+      proved = approved && proved_on?(verdict, approved, standing[approved.id])
+      if proved && open_breakers.none? { |b| b["composition_id"] == approved.id }
+        return choice(approved, signature, "evidence", promoted_reason(approved, standing, verdict), open_breakers)
       end
 
-      notes = [unapproved_note(standing), (breaker_notes(held_back) unless held_back.empty?)].compact
-      pick_by_score(open, standing, signature, notes.empty? ? nil : notes.join("; "), held_back)
-    end
-
-    # @return [String] e.g. "ab12 held back: 3 LlmServerError in a row"
-    def breaker_notes(held_back)
-      held_back.map { |h| "#{h["composition_id"]} held back: #{h["count"]} #{h["error_type"].to_s.split("::").last} in a row" }.join("; ")
+      notes = [approval_note(verdict, approved, proved, open_breakers), unapproved_note(standing),
+        *score_notes(candidates.drop(1), standing), default_note(candidates.first, standing, open_breakers)]
+      choice(candidates.first, signature, "default", notes.compact.join("; "), open_breakers)
     end
 
     # Whether a verdict was decided on what this candidate runs on now
@@ -194,8 +182,8 @@ module Agentic
 
     private
 
-    def choice(composition, signature, chosen_by, reason, held_back = [])
-      AssemblyChoice.new(composition: composition, signature: signature, chosen_by: chosen_by, reason: reason, held_back: held_back)
+    def choice(composition, signature, chosen_by, reason, breaker_open = [])
+      AssemblyChoice.new(composition: composition, signature: signature, chosen_by: chosen_by, reason: reason, breaker_open: breaker_open)
     end
 
     # A damaged ledger must not stop a run: warn, and choose without evidence
@@ -219,41 +207,40 @@ module Agentic
       @hosts[key]
     end
 
-    # Says when a verdict recommends a composition no one approved: it
-    # changes nothing until a person does (ADR-027 Phase 2)
+    # Why an approval in force isn't what runs
+    def approval_note(verdict, approved, proved, open_breakers)
+      return nil unless verdict
+      return "#{verdict.candidate} approved but not a candidate for this run" unless approved
+      return "#{approved.id} approved but proved on another model, host or version: it needs a new verdict" unless proved
+
+      "#{approved.id} approved but held back: #{breaker_note(open_breakers.find { |b| b["composition_id"] == approved.id })}"
+    end
+
+    # A verdict that recommends a composition no one approved: it changes
+    # nothing until a person does (ADR-027 Phase 2)
     def unapproved_note(standing)
       verdict = standing.recommendation
-      return nil if verdict.nil? || standing.approval_of(verdict)
+      return nil if verdict.nil? || standing.promotion&.candidate == verdict.candidate
 
       "#{verdict.candidate} recommended by verdict #{verdict.id}, not approved (agentic ledger approve)"
     end
 
-    def pick_by_score(candidates, standing, signature, note = nil, held_back = [])
-      scored = candidates.each_with_index.map do |candidate, index|
-        entry = standing[candidate.id]
-        {composition: candidate, entry: entry, score: entry ? entry.score : CompositionLedger::UNTRIED_SCORE, index: index}
-      end
-      retired, live = scored.partition { |c| c[:entry]&.failures&.positive? && c[:score] < @retire_below }
-      pool = live.empty? ? retired : live
-      best = pool.max_by { |c| [c[:score], -c[:index]] }
-
-      reason = [note, reason_for(best, scored, retired, live.empty?)].compact.join("; ")
-      choice(best[:composition], signature, "evidence", reason, held_back)
+    # The other candidates' scores: shown, never acted on
+    def score_notes(others, standing)
+      others.filter_map { |c| (entry = standing[c.id]) && "#{c.id} scores #{format("%.2f", entry.score)} (#{entry.record})" }
     end
 
-    def reason_for(best, scored, retired, all_retired)
-      notes = scored.filter_map do |c|
-        next if c.equal?(best) || c[:entry].nil?
+    def default_note(default, standing, open_breakers)
+      entry = standing[default.id]
+      note = "running the default #{default.id}"
+      note += " (#{entry.record}, scores #{format("%.2f", entry.score)})" if entry
+      breaker = open_breakers.find { |b| b["composition_id"] == default.id }
+      breaker ? "#{note}, which is failing: #{breaker_note(breaker)}" : note
+    end
 
-        retired.include?(c) ? "#{c[:composition].id} lost #{c[:entry].record}" : "#{c[:composition].id} scores #{format("%.2f", c[:score])} (#{c[:entry].record})"
-      end
-      notes.unshift("every candidate lost") if all_retired
-      pick = if best[:entry]
-        "picking #{best[:composition].id} (#{best[:entry].record}, scores #{format("%.2f", best[:score])})"
-      else
-        "trying #{best[:composition].id} (untried)"
-      end
-      [*notes, pick].join("; ")
+    # @return [String] e.g. "3 errors in a row (LlmServerError, LlmTimeoutError)"
+    def breaker_note(breaker)
+      "#{breaker["count"]} errors in a row (#{breaker["error_types"].map { |type| type.to_s.split("::").last }.join(", ")})"
     end
 
     # A candidate naming the run's own model (with no provider, or the

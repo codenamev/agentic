@@ -25,13 +25,12 @@ module Agentic
   # an unparseable reply), is a failure.
   # A person's no (a decline) is counted, but is not a run.
   #
-  # A verdict only recommends: a composition is promoted for its signature
-  # only when a person approved ({#approve}) the verdict that is its latest
-  # valid, unexpired promote ({#record_verdict}, {Standing#promotion}),
-  # since ADR-027 Phase 2 allows no automatic promotion until E8 and E7
-  # pass. A tally of runs never promotes or recommends anything. A verdict rests on judged
-  # trials the ledger holds and on a plan the ledger stored before them.
-  # Selection reads the computed scores (EvidenceCompositionStrategy).
+  # A verdict only recommends. A composition is promoted for its signature
+  # only while a person's approval ({#approve}) of such a verdict is in
+  # force ({#record_verdict}, {Standing#promotion}), since ADR-027 allows no
+  # automatic promotion until E8 and E7 pass. Scores and health breakers are
+  # shown, and never change what runs. A verdict rests on judged trials the
+  # ledger holds and on a plan the ledger stored before them.
   #
   # The ledger is one JSON file, by default next to the agent store. Every
   # change happens under an exclusive flock on `<path>.lock` and lands by
@@ -99,14 +98,16 @@ module Agentic
     #   @return [String, nil] the model its latest trial that named one
     #     reported (the model that answered)
     # @!attribute [r] breaker
-    #   @return [Hash, nil] when its latest attempts are a run of errored
-    #     ones of one type, at least LegacyConfiguration#breaker_threshold
-    #     long, with no other attempt and no manual reset since
-    #     ({CompositionLedger#reset_breaker}): "error_type", "count" and
-    #     "since". Selection holds such a composition back, promoted or not:
-    #     errors move no score, so this is how a composition that keeps
-    #     failing on "transient" errors (a 503 for a retired model) leaves
-    #     selection. nil when closed
+    #   @return [Hash, nil] when its latest attempts all errored, at least
+    #     LegacyConfiguration#breaker_threshold of them, the last within
+    #     LegacyConfiguration#breaker_cooldown seconds: "error_types", "count"
+    #     and "since". nil when closed: another outcome, a manual reset
+    #     ({CompositionLedger#reset_breaker}) or the cooldown closes it, and
+    #     one more error after the cooldown opens it again. A pause for a
+    #     person (ADR-023) is their turn, not a fault, and doesn't count.
+    #     Attempts are ordered by when they happened, not when they were
+    #     folded. An open breaker holds an approved composition back, in
+    #     favour of the default, and is an alert on any other
     Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated,
       :unjudged, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids, :last_model, :breaker) do
       # @return [Float] (successes + 1) / (runs + 2)
@@ -134,45 +135,61 @@ module Agentic
     #   @return [Array<String>] ids of the verdicts whose judge is listed in
     #     the configuration (LegacyConfiguration#judges); only these count
     Standing = Data.define(:signature, :entries, :verdicts, :approvals, :counted) do
-      # The verdict that recommends a composition. Only valid verdicts by a
-      # listed judge count (an outside item: LegacyConfiguration#judges); a
-      # verdict by any other judge neither recommends nor revokes, and one
-      # whose judge is taken off the list has to be proved again (ADR-027
-      # point 5). Per candidate, only its latest counted verdict decides,
-      # so a later reject or inconclusive revokes an earlier promote. Among
-      # candidates whose latest verdict is an unexpired promote, the most
-      # recently decided wins. A tally never recommends anything.
-      #
-      # A recommendation changes nothing by itself: until E8 and E7 pass,
-      # a person approves any change to the running composition (ADR-027
-      # Phase 2). See {#promotion}.
+      # The verdicts that recommend a composition, one per candidate, oldest
+      # first: its latest counted verdict, when that is an unexpired promote.
+      # Only valid verdicts by a listed judge count (an outside item:
+      # LegacyConfiguration#judges); a verdict by any other judge neither
+      # recommends nor revokes, and one whose judge is taken off the list has
+      # to be proved again (ADR-027 point 5). A tally recommends nothing.
+      # @param now [Time]
+      # @return [Array<Verdict>]
+      def recommendations(now = Time.now)
+        latest.values.select { |verdict| verdict.promotes?(now) }.sort_by(&:decided_at)
+      end
+
+      # The most recent of {#recommendations}. It changes nothing by itself:
+      # until E8 and E7 pass, a person approves any change to the running
+      # composition (ADR-027 Phase 2). See {#promotion}.
       # @param now [Time]
       # @return [Verdict, nil]
       def recommendation(now = Time.now)
-        latest = verdicts.select { |v| v.valid && counted.include?(v.id) }.group_by(&:candidate).map { |_, decided| decided.last }
-        latest.select { |verdict| verdict.promotes?(now) }.max_by(&:decided_at)
+        recommendations(now).last
       end
 
-      # @param verdict [Verdict]
-      # @return [Boolean] whether its judge is listed
-      def counted?(verdict)
-        counted.include?(verdict.id)
-      end
-
-      # The recommendation, when a person approved that very verdict
-      # ({CompositionLedger#approve}). A later verdict on the candidate
-      # replaces the recommendation, so it revokes the approval with it.
+      # The verdict the latest approval in force cites
+      # ({CompositionLedger#approve}). An approval stays in force until its
+      # verdict expires or stops counting, or a later counted verdict on the
+      # same candidate disagrees (a reject or an inconclusive). A later
+      # verdict that agrees, or one on another candidate, doesn't end it: a
+      # person changes what runs by approving something else.
       # @param now [Time]
       # @return [Verdict, nil]
       def promotion(now = Time.now)
-        verdict = recommendation(now)
-        verdict if verdict && approval_of(verdict)
+        approvals.reverse_each do |approval|
+          verdict = in_force(approval, now)
+          return verdict if verdict
+        end
+        nil
+      end
+
+      # @param approval [Hash]
+      # @param now [Time]
+      # @return [Verdict, nil] the verdict it cites, while it is in force
+      def in_force(approval, now = Time.now)
+        verdict = verdicts.find { |v| v.id == approval["verdict_id"] && v.candidate == approval["composition_id"] }
+        verdict if verdict && counts?(verdict) && verdict.promotes?(now) && latest[verdict.candidate].outcome == "promote"
       end
 
       # @param verdict [Verdict]
       # @return [Hash, nil] the approval that cites this verdict
       def approval_of(verdict)
         approvals.reverse.find { |a| a["verdict_id"] == verdict.id && a["composition_id"] == verdict.candidate }
+      end
+
+      # @param verdict [Verdict]
+      # @return [Boolean] whether it is valid and its judge is listed
+      def counts?(verdict)
+        verdict.valid && counted.include?(verdict.id)
       end
 
       # @return [String, nil] the promoted (approved) composition's id
@@ -194,6 +211,13 @@ module Agentic
       # @return [Entry, nil]
       def [](composition_id)
         entries[composition_id]
+      end
+
+      private
+
+      # candidate => its latest counted verdict
+      def latest
+        verdicts.select { |verdict| counts?(verdict) }.group_by(&:candidate).transform_values(&:last)
       end
     end
 
@@ -353,7 +377,9 @@ module Agentic
       update do |data|
         assigned = verdict.to_h.merge("id" => "v-#{SecureRandom.uuid}", "decided_at" => now)
         recorded = Verdict.from_h(assigned).invalidate(*verdict_problems(data, verdict))
+        before = standing_in(data, verdict.signature)
         data["verdicts"][recorded.id] = recorded.to_h
+        warn_ended_approvals(before, standing_in(data, verdict.signature), recorded)
         recorded
       end
     end
@@ -368,24 +394,30 @@ module Agentic
 
     # Records a person's approval of the composition a verdict recommends
     # for a signature (ADR-027 Phase 2: no automatic promotion until E8
-    # and E7 pass). The approval cites the recommending verdict by id;
-    # selection uses the composition only while that verdict is still the
-    # candidate's latest valid, unexpired promote. `agentic ledger approve`
-    # calls this.
+    # and E7 pass). The approval cites the verdict by id, and selection runs
+    # the composition while it is in force ({Standing#promotion}).
+    # `agentic ledger approve` calls this.
     # @param signature [String]
     # @param composition_id [String]
     # @param by [String] who approves
+    # @param verdict_id [String, nil] the verdict the approver read; refused
+    #   when another one recommends the composition by now
     # @return [Hash] the approval ("id", "signature", "composition_id",
     #   "verdict_id", "by", "approved_at")
     # @raise [ArgumentError] when no valid, unexpired promote recommends
-    #   that composition for that signature, or no approver is named
-    def approve(signature, composition_id, by:)
+    #   that composition for that signature (saying why), or no approver is
+    #   named
+    def approve(signature, composition_id, by:, verdict_id: nil)
       raise ArgumentError, "an approval names who approves (by:)" if by.to_s.strip.empty?
 
       update do |data|
-        verdict = standing_in(data, signature)&.recommendation
-        unless verdict&.candidate == composition_id
-          raise ArgumentError, "no valid, unexpired promote verdict recommends #{composition_id} for #{signature}"
+        standing = standing_in(data, signature)
+        verdict = standing&.recommendations&.find { |v| v.candidate == composition_id }
+        unless verdict
+          raise ArgumentError, "no valid, unexpired promote verdict recommends #{composition_id} for #{signature}#{why_not(standing, composition_id)}"
+        end
+        if verdict_id && verdict_id != verdict.id
+          raise ArgumentError, "verdict #{verdict_id} doesn't recommend #{composition_id} any more: #{verdict.id} does. Read it, then approve that one"
         end
 
         approval = {"id" => "a-#{SecureRandom.uuid}", "signature" => signature, "composition_id" => composition_id,
@@ -395,16 +427,22 @@ module Agentic
     end
 
     # Closes a composition's health breaker by hand: the errored attempts
-    # before now no longer count toward it (a success closes it too)
+    # before now no longer count toward it
     # @param signature [String]
     # @param composition_id [String]
     # @param by [String] who reset it
     # @return [Hash] the reset ("signature", "composition_id", "by", "at",
     #   and the "trials" it covers)
+    # @raise [ArgumentError] when the ledger has no trials of that
+    #   composition for that signature, or no one is named
     def reset_breaker(signature, composition_id, by:)
+      raise ArgumentError, "a reset names who made it (by:)" if by.to_s.strip.empty?
+
       update do |data|
         covered = data["trials"].select { |_, t| t["signature"] == signature && t["composition_id"] == composition_id }.keys
-        reset = {"signature" => signature, "composition_id" => composition_id, "by" => by.to_s, "at" => now, "trials" => covered}
+        raise ArgumentError, "the ledger has no trials of #{composition_id} for #{signature}" if covered.empty?
+
+        reset = {"signature" => signature, "composition_id" => composition_id, "by" => by.to_s.strip, "at" => now, "trials" => covered}
         data["breaker_resets"] << reset
         reset
       end
@@ -498,6 +536,29 @@ module Agentic
 
     def now
       Time.now.utc.iso8601(3)
+    end
+
+    # Why no verdict recommends a composition, for the person approving it
+    def why_not(standing, composition_id)
+      verdict = standing&.verdicts&.reverse&.find { |v| v.candidate == composition_id }
+      return ": it has no verdict" unless verdict
+      return ": verdict #{verdict.id} is invalid (#{verdict.invalid_reasons.join("; ")})" unless verdict.valid
+      return ": verdict #{verdict.id}'s judge isn't listed in the configuration (c.judges), so it doesn't count" unless standing.counts?(verdict)
+      return ": verdict #{verdict.id} has expired" if verdict.expired?
+
+      ": verdict #{verdict.id} says #{verdict.outcome}"
+    end
+
+    # A verdict that ends an approval says so: what runs changes with it
+    def warn_ended_approvals(before, after, verdict)
+      return unless before
+
+      before.approvals.each do |approval|
+        next unless before.in_force(approval) && !after.in_force(approval)
+
+        Agentic.logger.warn("Ledger: approval #{approval["id"]} by #{approval["by"]} of #{approval["composition_id"]} is no longer in force: " \
+          "verdict #{verdict.id} says #{verdict.outcome}")
+      end
     end
 
     def check_verdict_shape!(verdict)
@@ -703,7 +764,7 @@ module Agentic
     def entry(id, composition, pairs, resets = [])
       covered = resets.flat_map { |r| Array(r["trials"]) }.to_h { |trial_id| [trial_id, true] }
       trials = pairs.map(&:last)
-      ordered = trials.each_with_index.sort_by { |t, index| [t["recorded_at"] || t["at"] || "", t["at"] || "", index] }.map(&:first)
+      ordered = trials.each_with_index.sort_by { |t, index| [t["at"] || t["recorded_at"] || "", t["recorded_at"] || "", index] }.map(&:first)
       runs = trials.reject { |t| t["declined"] || t["passed"].nil? }
       tokens = trials.filter_map { |t| t["tokens"] }
       costs = trials.filter_map { |t| t["cost"] }
@@ -719,13 +780,16 @@ module Agentic
       )
     end
 
-    # The open health breaker of a composition's trials, oldest first, or nil
+    # The open health breaker of a composition's trials, oldest first, or
+    # nil ({Entry#breaker})
     def breaker(recent)
-      type = recent.last&.fetch("error_type", nil)
-      streak = recent.reverse.take_while { |t| t["errored"] && t["error_type"] == type }
+      streak = recent.reject { |t| Outcome.pause?(t["error_type"]) }.reverse.take_while { |t| t["errored"] }
       return nil if streak.size < configuration.breaker_threshold
 
-      {"error_type" => type, "count" => streak.size, "since" => streak.last["recorded_at"] || streak.last["at"]}
+      latest = time(streak.first["at"] || streak.first["recorded_at"])
+      return nil if latest && Time.now - latest > configuration.breaker_cooldown
+
+      {"error_types" => streak.map { |t| t["error_type"] }.uniq.sort, "count" => streak.size, "since" => streak.last["at"] || streak.last["recorded_at"]}
     end
 
     # task id => {passed:, source:} from the trial_record lines of a trial

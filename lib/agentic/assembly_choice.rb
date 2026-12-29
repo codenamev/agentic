@@ -13,22 +13,23 @@ module Agentic
   # @!attribute [r] chosen_by
   #   @return [String] "default", "evidence" or "store"
   # @!attribute [r] reason
-  #   @return [String] one line, e.g. "a1b2c3d4e5f6 lost 0/1; trying 0f9e8d7c6b5a (untried)"
+  #   @return [String] one line, e.g. "a1b2c3d4e5f6 scores 0.90 (8/8); running the default 0f9e8d7c6b5a"
   # @!attribute [r] requested
   #   @return [Composition, nil] what was chosen, when it differs from what
   #     was attached (a part failed to attach); nil when they agree
-  # @!attribute [r] held_back
-  #   @return [Array<Hash>] candidates the health breaker kept out of this
-  #     pick ("composition_id", "error_type", "count", "since")
-  AssemblyChoice = Data.define(:composition, :signature, :chosen_by, :reason, :requested, :held_back) do
+  # @!attribute [r] breaker_open
+  #   @return [Array<Hash>] candidates whose health breaker was open at this
+  #     pick ("composition_id", "error_types", "count", "since"). An approved
+  #     one is held back; for the default it is only an alert
+  AssemblyChoice = Data.define(:composition, :signature, :chosen_by, :reason, :requested, :breaker_open) do
     # @param composition [Composition] what the agent actually runs with
     # @param signature [String]
     # @param chosen_by [String, Symbol] one of {AssemblyChoice::CHOOSERS}
     # @param reason [String]
     # @param requested [Composition, nil] what was chosen, if different
-    # @param held_back [Array<Hash>] see {#held_back}
+    # @param breaker_open [Array<Hash>] see {#breaker_open}
     # @raise [ArgumentError] for an unknown chooser
-    def initialize(composition:, signature:, chosen_by:, reason:, requested: nil, held_back: [])
+    def initialize(composition:, signature:, chosen_by:, reason:, requested: nil, breaker_open: [])
       chosen_by = chosen_by.to_s
       choosers = self.class::CHOOSERS
       raise ArgumentError, "chosen_by must be one of #{choosers.join(", ")}, got #{chosen_by.inspect}" unless choosers.include?(chosen_by)
@@ -45,7 +46,7 @@ module Agentic
       return self if attached.id == composition.id
 
       self.class.new(composition: attached, signature: signature, chosen_by: chosen_by, reason: reason, requested: composition,
-        held_back: held_back)
+        breaker_open: breaker_open)
     end
 
     # @return [Boolean] whether a requested part failed to attach
@@ -58,7 +59,7 @@ module Agentic
     def to_journal
       fields = {composition_id: composition.id, signature: signature, composition: composition.to_h,
                 chosen_by: chosen_by, reason: reason}
-      fields[:breaker_open] = held_back unless held_back.empty?
+      fields[:breaker_open] = breaker_open unless breaker_open.empty?
       return fields unless mismatch?
 
       fields.merge(parts_mismatch: true, requested_composition_id: requested.id, requested: requested.to_h)

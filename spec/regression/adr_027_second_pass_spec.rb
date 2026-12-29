@@ -305,13 +305,12 @@ RSpec.describe "ADR-027 second pass" do
 
   # N1: a composition that always errors is never charged (semantics selection_spec, classes_spec, map.rb)
   describe "N1: only an allowlist of errors moves no score; everything else is the composition's failure" do
-    it "charges a 404 for a retired model to the composition, so the next run tries the candidate (selection_spec)" do
+    it "charges a 404 for a retired model to the composition (selection_spec)" do
       broken = ->(model) { (model == "test-model") ? 404 : 200 }
       first = run_task(1, broken)
-      second = run_task(2, broken)
 
       expect(first[:composition][:model]).to eq("test-model")
-      expect(second[:composition][:model]).to eq("test-model-b")
+      expect(ledger.lookup(first[:signature])[first[:composition_id]]).to have_attributes(runs: 1, failures: 1, errored: 0)
     end
 
     it "routes a RubyLLM::Error through its HTTP status (map.rb)" do
@@ -350,15 +349,13 @@ RSpec.describe "ADR-027 second pass" do
     end
   end
 
-  describe "N1: a health breaker takes a composition that keeps erroring out of selection" do
-    let(:registry) { Agentic::AgentCapabilityRegistry.instance }
-    let(:requirements) { {"summarize" => {importance: 1.0, version_constraint: nil}} }
-    let(:strategy) do
-      Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai,
-        candidate_models: [{model: "model-b", provider: "openai"}])
-    end
+  # N1's breaker first moved selection to another candidate. The third pass
+  # superseded that (option A in ADR-027): it holds back an approved
+  # composition and alerts on the default (adr_027_third_pass_spec.rb).
+  describe "N1: a health breaker opens on a composition that keeps erroring" do
+    let(:composition) { Agentic::Composition.new(model: "model-a") }
 
-    def errors(composition, count, type: "Agentic::Errors::LlmServerError")
+    def errors(count, type: "Agentic::Errors::LlmServerError")
       path = File.join(dir, "errors-#{SecureRandom.hex(3)}.jsonl")
       j = Agentic::ExecutionJournal.new(path: path)
       count.times do |i|
@@ -370,24 +367,18 @@ RSpec.describe "ADR-027 second pass" do
       ledger.fold(Agentic::ExecutionJournal.replay(path: path))
     end
 
-    it "holds back a composition after 3 errored attempts of one type in a row, and says so in the journal" do
-      default, candidate = strategy.candidates(requirements, registry)
-      errors(default, 3)
-      choice = strategy.choose(requirements, registry)
+    def breaker = ledger.lookup("writer:summarize")[composition.id].breaker
 
-      expect(choice.composition.id).to eq(candidate.id)
-      expect(choice.to_journal[:breaker_open]).to contain_exactly(include("composition_id" => default.id, "count" => 3))
-    end
+    it "opens after 3 errored attempts in a row, closes on a manual reset, and opens again after 3 more" do
+      errors(2)
+      expect(breaker).to be_nil
+      errors(1)
+      expect(breaker).to include("count" => 3)
 
-    it "closes it on a manual reset" do
-      default, _candidate = strategy.candidates(requirements, registry)
-      errors(default, 3)
-      sleep 0.002
-      ledger.reset_breaker("writer:summarize", default.id, by: "Ada") if ledger.respond_to?(:reset_breaker)
-
-      expect(strategy.choose(requirements, registry).composition.id).to eq(default.id)
-      errors(default, 3)
-      expect(strategy.choose(requirements, registry).composition.id).not_to eq(default.id)
+      ledger.reset_breaker("writer:summarize", composition.id, by: "Ada")
+      expect(breaker).to be_nil
+      errors(3)
+      expect(breaker).to include("count" => 3)
     end
   end
 

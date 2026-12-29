@@ -93,13 +93,13 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
       expect(strategy.evidence?(requirements, registry)).to be false
     end
 
-    it "tries an untried candidate before a retired one, in default order" do
+    it "keeps the default after it failed, and says what its record is" do
       evidence([a, :failure])
 
       choice = strategy.choose(requirements, registry)
 
-      expect(choice).to have_attributes(composition: b, chosen_by: "evidence",
-        reason: "#{a.id} lost 0/1; trying #{b.id} (untried)")
+      expect(choice).to have_attributes(composition: a, chosen_by: "default",
+        reason: "running the default #{a.id} (0/1, scores 0.33)")
       expect(strategy.evidence?(requirements, registry)).to be true
     end
 
@@ -113,15 +113,6 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
         reason: "#{b.id} promoted by verdict #{verdict.id}: won 8/8")
     end
 
-    it "breaks score ties by default order" do
-      evidence([a, :success], [a, :failure], [b, :success], [b, :failure])
-
-      choice = strategy.choose(requirements, registry)
-
-      expect(choice.composition).to eq(a)
-      expect(choice.reason).to eq("#{b.id} scores 0.50 (1/2); picking #{a.id} (1/2, scores 0.50)")
-    end
-
     it "never takes a tally for a promotion" do
       evidence([a, :failure], [b, :success], [b, :success])
 
@@ -129,22 +120,24 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
       expect(strategy.choose(requirements, registry).reason).not_to include("promoted")
     end
 
-    it "prefers a better record over an untried candidate" do
+    it "shows a better record without acting on it" do
       evidence([b, :success], [b, :success])
 
       choice = strategy.choose(requirements, registry)
 
-      expect(choice.composition).to eq(b)
-      expect(choice.reason).to eq("picking #{b.id} (2/2, scores 0.75)")
+      expect(choice.composition).to eq(a)
+      expect(choice.reason).to eq("#{b.id} scores 0.75 (2/2); running the default #{a.id}")
     end
 
-    it "falls back to the least bad when every candidate is retired" do
-      evidence([a, :failure], [b, :failure], [c, :failure], [c, :failure])
+    it "doesn't run an approved composition that isn't a candidate any more, or was proved elsewhere" do
+      plan, = trial_run!(ledger, dir: dir, signature: signature, results: {a => [false] * 8, b => [true] * 8})
+      elsewhere = model_identity(b).transform_values { |identity| identity.merge("host" => "https://other.test") }
+      promote!(ledger, signature: signature, candidate: b, current: a, plan: plan, model: elsewhere)
+      approve!(ledger, signature: signature, candidate: b)
+      narrowed = described_class.new(ledger: ledger, role: "Writer", model: "model-a", provider: :openai)
 
-      choice = strategy.choose(requirements, registry)
-
-      expect(choice.composition).to eq(a)
-      expect(choice.reason).to start_with("every candidate lost")
+      expect(strategy.choose(requirements, registry)).to have_attributes(composition: a, reason: include("proved on another model, host or version"))
+      expect(narrowed.choose(requirements, registry)).to have_attributes(composition: a, reason: include("not a candidate for this run"))
     end
 
     it "is deterministic" do
@@ -152,7 +145,7 @@ RSpec.describe Agentic::EvidenceCompositionStrategy do
 
       picks = Array.new(5) { strategy.choose(requirements, registry).composition.id }
 
-      expect(picks.uniq).to eq([b.id])
+      expect(picks.uniq).to eq([a.id])
     end
 
     it "chooses without evidence when the ledger is damaged" do

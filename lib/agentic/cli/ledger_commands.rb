@@ -69,16 +69,18 @@ module Agentic
       long_desc <<-LONGDESC
         A verdict only recommends a composition: until E8 and E7 pass
         (ADR-027 Phase 2), a person approves any change to the running
-        composition. The approval cites the recommending verdict; a later
-        reject or inconclusive on the candidate revokes it.
+        composition. The approval cites the recommending verdict (name the one
+        you read with --verdict); it holds until that verdict expires or a
+        later reject or inconclusive on the candidate revokes it.
       LONGDESC
       option :by, type: :string, desc: "Who approves (default: $USER)"
+      option :verdict, type: :string, desc: "The verdict you read; refused if another recommends it by now"
       # @param signature [String]
       # @param composition_id [String]
       # @return [void]
       def approve(signature, composition_id)
         by = options[:by] || ENV["USER"]
-        approval = ledger.approve(signature, composition_id, by: by.to_s)
+        approval = ledger.approve(signature, composition_id, by: by.to_s, verdict_id: options[:verdict])
         say "Approved #{composition_id} for #{signature} (verdict #{approval["verdict_id"]}, by #{approval["by"]})"
       rescue ArgumentError => e
         raise Thor::Error, e.message
@@ -93,16 +95,17 @@ module Agentic
 
         list.each do |a|
           standing = ledger.lookup(a["signature"])
-          state = (standing&.promoted_id == a["composition_id"] && standing.promotion.id == a["verdict_id"]) ? "in force" : "no longer in force"
+          state = approval_state(a, standing)
           say "#{a["approved_at"]}  #{a["signature"]}  #{a["composition_id"]}  verdict #{a["verdict_id"]}  by #{a["by"]}  (#{state})"
         end
       end
 
       desc "reset-breaker SIGNATURE COMPOSITION_ID", "Close a composition's health breaker by hand"
       long_desc <<-LONGDESC
-        A composition whose latest attempts are a run of errored ones of one
-        type (LegacyConfiguration#breaker_threshold, default 3) is held back
-        from selection until it succeeds again or a person resets it here.
+        When a composition's latest attempts all errored (breaker_threshold,
+        default 3), its breaker opens: an approved one gives way to the
+        default. It closes on another outcome, breaker_cooldown seconds
+        (default 900) after the last error, or when a person resets it here.
       LONGDESC
       option :by, type: :string, desc: "Who resets it (default: $USER)"
       # @param signature [String]
@@ -111,6 +114,8 @@ module Agentic
       def reset_breaker(signature, composition_id)
         ledger.reset_breaker(signature, composition_id, by: (options[:by] || ENV["USER"]).to_s)
         say "Reset the health breaker of #{composition_id} for #{signature}"
+      rescue ArgumentError => e
+        raise Thor::Error, e.message
       end
 
       desc "forget SIGNATURE", "Erase the evidence for one signature"
@@ -145,11 +150,18 @@ module Agentic
         @ledger ||= options[:path] ? CompositionLedger.new(path: options[:path]) : CompositionLedger.new
       end
 
+      def approval_state(approval, standing)
+        return "no longer in force" unless standing&.in_force(approval)
+        return "superseded by a later approval" unless standing.promotion.id == approval["verdict_id"]
+
+        standing[approval["composition_id"]]&.breaker ? "in force, held back by its health breaker: the default runs" : "in force"
+      end
+
       def format_entry(entry, standing)
-        recommended = standing.recommendation
+        recommended = standing.recommendations.find { |v| v.candidate == entry.composition_id }
         marker = if entry.composition_id == standing.promoted_id
           UI.colorize(" promoted #{standing.promoted_at} (approved by #{standing.approval_of(standing.promotion)["by"]})", :green)
-        elsif recommended&.candidate == entry.composition_id
+        elsif recommended
           UI.colorize(" recommended by verdict #{recommended.id}, not approved (agentic ledger approve)", :yellow)
         else
           ""
@@ -158,7 +170,7 @@ module Agentic
         usage << "#{entry.unjudged} unjudged" if entry.unjudged.positive?
         usage << "#{entry.truncated} truncated" if entry.truncated.positive?
         usage << "#{entry.errored} errored" if entry.errored.positive?
-        usage << "breaker open: #{entry.breaker["count"]} #{entry.breaker["error_type"]} in a row" if entry.breaker
+        usage << "breaker open: #{entry.breaker["count"]} errors in a row, #{entry.breaker["error_types"].join(", ")}" if entry.breaker
         usage << "#{entry.declines} declined" if entry.declines.positive?
         usage << "#{entry.tokens} tokens" if entry.tokens
         usage << format("$%.4f", entry.cost) if entry.cost

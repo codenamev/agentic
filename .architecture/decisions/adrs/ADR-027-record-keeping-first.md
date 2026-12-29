@@ -114,6 +114,14 @@ The third review pass found that recommend-only verdicts weren't enough. Scores 
 
 This removes runtime selection-by-score code rather than adding to it. ADR-025 is amended to match.
 
+### The health breaker (recorded 2026-12-29)
+
+Errors from outside the composition (an outage, a timeout) move no score, so something else has to notice a composition that only ever errors. The review passes added a breaker for that:
+
+* **It opens** when a composition's latest attempts all errored, 3 or more (`breaker_threshold`), of any type, ordered by when they happened. A pause for a person (ADR-023) is their turn, not a fault, and doesn't count.
+* **It holds back only an approved composition,** in favour of the default. On the default it is an alert.
+* **It closes** on any other outcome, on a person's reset, or 15 minutes after the last error (`breaker_cooldown`), so a short outage can't bench an approval for good. After the cooldown, one more error reopens it. The state is computed from the trials, not stored.
+
 ### Phase 1 threat model (decided 2026-12-29)
 
 Two adversarial review rounds on Phase 1 kept finding attacks by code running inside agentic's own process. Without a stated threat model, Phase 1 would never end. So:

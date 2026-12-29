@@ -784,22 +784,31 @@ survived (ADR-025).
    `Agentic::Verdict` that says `promote`, by a listed judge, that a person
    approved (see [verdicts](#verdicts-and-plans)). A tally of runs never
    does.
-5. **Second run.** The same seed now has evidence. The strategy picks the
-   promoted composition if there is one (a verdict a person approved). Otherwise it picks the highest
-   score, with untried compositions at 0.5 and ties going to default order.
-   A composition that failed and scores below 0.34 is not picked again while
-   an untried or better one exists. **A health breaker** holds back a
-   composition whose latest attempts are 3 errored ones of one type in a
-   row (`breaker_threshold`, `AGENTIC_BREAKER_THRESHOLD`), promoted or not,
-   until it succeeds again or a person runs `agentic ledger reset-breaker
-   SIGNATURE COMPOSITION_ID`; the `agent_built` line lists it under
-   `breaker_open`. Errors move no score, so this is what retires a
-   composition that keeps hitting a "transient" error, such as a 503 for a
-   retired model. The journal says so:
-   `"chosen_by":"evidence","reason":"5c0f3e8a91d2 lost 0/1; trying 9b7d2a6c4e10 (untried)"`.
-   There is no randomness, so the same ledger always gives the same pick.
-   A stored agent that matches the task is reused (`chosen_by: "store"`)
-   only while the ledger has no evidence for its signature; evidence wins.
+5. **Second run.** Until ADR-027's E7 passes, **only a person changes what
+   runs**. The strategy picks the composition a person approved, while the
+   approval is in force, the composition is still a candidate on the model
+   and host it was proved on, and its health breaker is closed. Otherwise it
+   picks the default. Scores, failures and unapproved verdicts change
+   nothing; the journal names them in the pick's reason:
+   `"chosen_by":"default","reason":"9b7d2a6c4e10 scores 0.90 (8/8); running the default 5c0f3e8a91d2 (0/1, scores 0.33)"`.
+   Candidate models and other capability versions are what evidence is shown
+   for and what you can approve; none runs by itself.
+
+   **A health breaker** opens on a composition whose latest attempts all
+   errored, 3 or more in a row of any type (`breaker_threshold`,
+   `AGENTIC_BREAKER_THRESHOLD`). An approved composition then gives way to
+   the default; on the default itself it is an alert. It closes on any other
+   outcome, 15 minutes after the last error (`breaker_cooldown`,
+   `AGENTIC_BREAKER_COOLDOWN`, in seconds), when the approved composition is
+   tried again and one more error reopens it, or when a person runs
+   `agentic ledger reset-breaker SIGNATURE COMPOSITION_ID`. A pause for a
+   person doesn't count. The `agent_built` line lists open breakers under
+   `breaker_open`.
+
+   There is no randomness, so the same ledger always gives the same pick. A
+   stored agent that matches the task is reused (`chosen_by: "store"`) only
+   when its parts are the ones the strategy would pick, and only while the
+   ledger has no evidence for its signature.
 
 A capability's name and version are never reused: registering different
 content under a name and version you already registered raises
