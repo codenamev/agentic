@@ -278,7 +278,12 @@ module Agentic
           signature: signature(Assembly.new(@matrix, conditions[1])), statistics: decided.merge("section" => name))
       end
 
+      # The slot a trial is evidence for. A verdict's candidate competes for
+      # the current version's slot, whatever parts it adds or drops, so both
+      # versions' trials carry the current version's; a slot is a label
+      # (ADR-027 point 3). In any other design each condition has its own
       def signature(assembly)
+        assembly = Assembly.new(@matrix, Design.conditions(@matrix).first) if @matrix.verdict?
         Composition.signature(assembly.capabilities.map { |c| c["name"] }, assembly.role)
       end
 

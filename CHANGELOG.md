@@ -43,6 +43,7 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - **Breaking: a scorer's stdout is never its verdict.** A scorer passes with exit status 0 and fails with 1, or writes `{"passed": true|false, "detail": ...}` to the file `AGENTIC_VERDICT_FILE` names; what it prints is only detail, since that is often the candidate's own text. A scorer that prints `{"passed": false}` and exits 0, as the old contract allowed, leaves the run unscored and says so. Long output no longer blocks a scorer until its timeout. `assertions_sha256` changes, so list the judge again
 - A journal line whose payload JSON can't carry keeps every field, with the bad bytes replaced, and is marked `payload_error`; it used to lose its outcome, error type and cost
 - `OutsideRecords` compares paths by their normalized Unicode form, and a journaled run (`ExecutionJournal#lifecycle_hooks`) refuses a task whose workspace holds the journal or the ledger, on the library path too
+- **A verdict's candidate may add, drop or rename capabilities.** Both versions' trials carry the current version's signature, so they share a slot, and an approved composition runs with the parts it was proved with, on the run's model or one in `candidate_models`
 - **Breaking: matrix settings are range-checked.** `alpha`, `min_gain`, `max_errors`, `max_truncation`, `ceiling`, `floor` and `validity.days` outside the ranges a comparison can mean are refused
 - `--workspace` is also refused when it holds trial output (`trials/*/manifest.json`)
 

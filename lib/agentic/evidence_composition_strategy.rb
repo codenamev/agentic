@@ -25,6 +25,9 @@ module Agentic
   # 3. the default capabilities on each model in candidate_models (one
   #    naming the run's own model is the default already)
   #
+  # A person can also approve a composition with other capabilities, on one
+  # of those models, that a trial proved in this slot.
+  #
   # Every pick is an {AssemblyChoice} with a one-line reason, kept as
   # {#last_choice} for the provider to attach to the agent.
   class EvidenceCompositionStrategy < AgentCompositionStrategy
@@ -116,16 +119,16 @@ module Agentic
       candidates = candidates(requirements, registry)
       standing = standing_for(signature)
 
-      if standing.nil? || candidates.none? { |candidate| standing[candidate.id] }
+      if standing.nil?
         return choice(candidates.first, signature, "default", "no evidence for #{signature}; default selection")
       end
 
-      open_breakers = candidates.filter_map do |candidate|
+      verdict = standing.promotion
+      approved = verdict && approved_candidate(verdict, standing, candidates, registry)
+      open_breakers = [*candidates, approved].compact.uniq(&:id).filter_map do |candidate|
         breaker = standing[candidate.id]&.breaker
         {"composition_id" => candidate.id}.merge(breaker) if breaker
       end
-      verdict = standing.promotion
-      approved = verdict && candidates.find { |candidate| candidate.id == verdict.candidate }
       proved = approved && proved_on?(verdict, approved, standing[approved.id])
       if proved && open_breakers.none? { |b| b["composition_id"] == approved.id }
         return choice(approved, signature, "evidence", promoted_reason(approved, standing, verdict), open_breakers)
@@ -205,6 +208,25 @@ module Agentic
       key = [provider.to_s, model.to_s]
       @hosts[key] = Composition.host_for(@configuration, provider, model) unless @hosts.key?(key)
       @hosts[key]
+    end
+
+    # The composition a person approved, as this run would assemble it. It
+    # may have other capabilities than any candidate (a trial can prove an
+    # added or dropped part): then it is built from the parts it was proved
+    # with, on a model this run may use. Its id says whether that is still
+    # what was proved: a part whose content changed, other instructions or
+    # settings, or a part assembly can't place give another id, and nil.
+    def approved_candidate(verdict, standing, candidates, registry)
+      listed = candidates.find { |candidate| candidate.id == verdict.candidate }
+      return listed if listed
+
+      proved = standing[verdict.candidate]&.composition
+      base = proved && candidates.find { |c| [c.model, c.provider, c.host] == [proved.model, proved.provider, proved.host] }
+      return nil unless base
+
+      parts = proved.capabilities.map { |c| Composition.capability_part(registry, c[:name], c[:version], mount: c[:mount]) }
+      rebuilt = base.with_capabilities(parts)
+      rebuilt if rebuilt.id == verdict.candidate
     end
 
     # Why an approval in force isn't what runs

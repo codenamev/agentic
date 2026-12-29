@@ -777,10 +777,14 @@ module Agentic
 
     # The registered run that scheduled this attempt, and what it scheduled
     # ({#register_run}); nil for any other attempt, or one that isn't what
-    # was scheduled under its id
+    # was scheduled under its id. A trial the ledger held before the run was
+    # registered can't be one the run started, so it isn't either
     # @return [Array(String, Hash), nil]
     def registration(data, attempt, composition_id)
       return nil unless attempt.build[:chosen_by] == "trial" && attempt.id == attempt.task_id && attempt.plan_id == attempt.task_id
+
+      held = data["trials"][attempt.id]
+      return nil if held && held["run_id"].nil? # it arrived before its run was registered: never the run's
 
       run_id, run = data["runs"].find { |_, r| r["trials"].key?(attempt.id) }
       scheduled = run && run["trials"][attempt.id]

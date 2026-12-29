@@ -161,7 +161,7 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
 
   # A verdict run through the real runner; only HTTP is stubbed. The current
   # version fails tasks 1 to 6 of 20; the candidate passes all but task 20,
-  # where it answers wrongly or times out
+  # where it answers wrongly, or times out, unless told to pass
   def verdict_tasks(count) = (1..count).map { |i| {"id" => "t#{i}", "input" => "Task #{i}?", "assertions" => [{"type" => "contains", "value" => "ok"}]} }
 
   def verdict_matrix(**extra)
@@ -181,7 +181,7 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
         candidate = body["model"] == "test-model-b"
         raise Faraday::TimeoutError, "Net::ReadTimeout" if candidate && task == 20 && on_task20 == :timeout
 
-        passes = candidate ? task != 20 : task > 6
+        passes = candidate ? (task != 20 || on_task20 == :pass) : task > 6
         {status: 200, headers: {"Content-Type" => "application/json"},
          body: {id: "r", object: "response", model: body["model"], status: "completed",
                 output: [{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: passes ? "ok" : "no"}]}],
@@ -574,6 +574,101 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       load source("zed.rb", "module TpZed; def self.call(x) = x * 2; end\n")
 
       expect(identity).to eq(before)
+    end
+  end
+
+  # Found by the rehearsal of E8 stage B (#170)
+  describe "a candidate with other capabilities than the current version" do
+    let(:registry) { Agentic::AgentCapabilityRegistry.instance }
+
+    before do
+      limits(min_tasks: 1, allow_underpowered: true)
+      %w[text_generation glossary].each do |name|
+        spec = Agentic::CapabilitySpecification.new(name: name, description: name, version: "1.0.0")
+        registry.register(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: ->(_) { {} }))
+      end
+    end
+
+    def capabilities(*names) = names.map { |name| {"name" => name, "version" => "1.0.0"} }
+
+    # The current version has summarize and text_generation; the candidate's
+    # level adds a glossary, on another model
+    def added_part
+      matrix(:design => {"type" => "verdict"}, "decision" => {"min_gain" => 0.1, "alpha" => 0.05},
+        "base" => {"role" => "tester", "purpose" => "Adds", "instructions" => "Answer.", "model" => "test-model", "provider" => "openai",
+                   "settings" => {"temperature" => 0}, "capabilities" => capabilities("summarize", "text_generation")},
+        "factors" => [{"name" => "part", "levels" => [{"name" => "without"},
+          {"name" => "with", "capabilities" => capabilities("glossary"), "model" => {"name" => "test-model-b", "provider" => "openai"}}]}])
+    end
+
+    def strategy(models = [{model: "test-model-b", provider: "openai"}])
+      configuration = offline_configuration
+      Agentic::EvidenceCompositionStrategy.new(ledger: ledger, role: "tester", model: "test-model", provider: :openai, candidate_models: models,
+        instructions: Agentic::Composition.instructions_digest(role: "tester", purpose: "Adds", instructions: "Answer."),
+        settings: Agentic::Composition.settings_of(Agentic::LlmConfig.new(model: "test-model", provider: :openai, temperature: 0), configuration),
+        configuration: configuration)
+    end
+
+    let(:requirements) { %w[summarize text_generation].to_h { |name| [name, {importance: 1.0, version_constraint: nil}] } }
+
+    it "can win a valid verdict, in the current version's slot" do
+      result = verdict_run(matrix: added_part, count: 40, on_task20: :pass)
+
+      expect(result.verdict).to have_attributes(valid: true, outcome: "promote", signature: "tester:summarize+text_generation")
+      expect(ledger.signatures).to eq(["tester:summarize+text_generation"])
+    end
+
+    it "is recommended to the person who approves, and runs once they do" do
+      result = verdict_run(matrix: added_part, count: 40, on_task20: :pass)
+      Agentic.configuration.judges = [result.verdict.judge]
+      expect(strategy.choose(requirements, registry)).to have_attributes(chosen_by: "default",
+        reason: include("#{result.verdict.candidate} recommended by verdict #{result.verdict.id}, not approved"))
+
+      ledger.approve(result.verdict.signature, result.verdict.candidate, by: "Ada")
+      choice = strategy.choose(requirements, registry)
+      expect(choice.composition.id).to eq(result.verdict.candidate)
+      expect(choice.composition.capabilities.map { |c| c[:name] }).to eq(%w[glossary summarize text_generation])
+    end
+
+    it "doesn't run on a model the operator no longer lists, or with a part whose content changed" do
+      result = verdict_run(matrix: added_part, count: 40, on_task20: :pass)
+      Agentic.configuration.judges = [result.verdict.judge]
+      ledger.approve(result.verdict.signature, result.verdict.candidate, by: "Ada")
+      expect(strategy([]).choose(requirements, registry).chosen_by).to eq("default")
+
+      allow(registry).to receive(:content_hash).and_call_original
+      allow(registry).to receive(:content_hash).with("glossary", "1.0.0").and_return("f" * 64)
+      expect(strategy.choose(requirements, registry).chosen_by).to eq("default")
+    end
+
+    it "still refuses trials of an unrelated job" do
+      a, b = %w[current candidate].map { |model| Agentic::Composition.new(model: model) }
+      plan, ids = trial_run!(ledger, dir: dir, signature: "writer:x", results: {a => [false] * 8, b => [true] * 8})
+      verdict = promote!(ledger, signature: "other:job", candidate: b, current: a, plan: plan, trials: ids)
+
+      expect(verdict.invalid_reasons.join).to include("from another slot")
+    end
+  end
+
+  describe "a trial folded before its run was registered" do
+    it "stays unjudged by the trial judge, is no conflict, and can still be scored by an evaluation" do
+      composition = Agentic::Composition.new(model: "m")
+      plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed")
+      ledger.record_plan(plan)
+      journal = Agentic::ExecutionJournal.new(path: File.join(dir, "r1-t1.jsonl"))
+      journal.record(:agent_built, task_id: "r1-t1", composition: composition.to_h, composition_id: composition.id, signature: "s:x", chosen_by: "trial", reason: "x")
+      journal.record(:task_succeeded, id: "r1-t1", task_id: "r1-t1", description: "t1", output: "x")
+      journal.record(:trial_record, record: {trial_id: "r1-t1", run_id: "r1", task_id: "t1", scored: true, passed: true})
+      journal.record(:plan_completed, plan_id: "r1-t1", status: "completed")
+      state = Agentic::ExecutionJournal.replay(path: journal.path)
+      ledger.fold(state)
+      schedule_trial!(ledger, "r1", plan, "r1-t1", composition, "s:x")
+
+      ledger.fold(state)
+      expect(ledger.trials.first["passed"]).to be_nil
+      expect(ledger.conflicts).to be_empty
+      ledger.fold(state, evaluation: evaluation("r1-t1" => true))
+      expect(ledger.trials.first).to include("passed" => true, "verdict_source" => "evaluation")
     end
   end
 end
