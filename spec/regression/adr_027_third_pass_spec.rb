@@ -151,6 +151,20 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(Agentic.logger).to have_received(:warn).with(/approval .* no longer in force/)
     end
 
+    it "needs a new approval once a verdict revoked one, even if a later verdict promotes again" do
+      approve_alt!
+      judged = ->(alt_passes, outcome) do
+        plan, ids = trial_run!(ledger, dir: dir, signature: signature, results: {default => [!alt_passes] * 8, alt => [alt_passes] * 8})
+        promote!(ledger, signature: signature, candidate: alt, current: default, plan: plan, trials: ids, outcome: outcome)
+      end
+      judged.call(false, "reject")
+      expect(judged.call(true, "promote").valid).to be(true)
+
+      expect(ledger.lookup(signature)).to have_attributes(promoted_id: nil, recommendation: have_attributes(candidate: alt.id))
+      approve!(ledger, signature: signature, candidate: alt)
+      expect(ledger.lookup(signature).promoted_id).to eq(alt.id)
+    end
+
     it "refuses to reset a breaker nothing has, or with no one named" do
       attempts(default, server_error)
 
@@ -278,6 +292,16 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       end
     end
 
+    it "counts the tasks both versions ran, not the tasks the plan claims" do
+      current_and_candidate = {current => [false] * 10, candidate => [true] * 10}
+      plan, ids = trial_run!(ledger, dir: dir, signature: sig, results: current_and_candidate, claimed_tasks: 40)
+      allow_judge!
+      limits
+      verdict = ledger.record_verdict(Agentic::Verdict.new(plan: plan.reference, outcome: "promote", signature: sig, candidate: candidate.id,
+        current: current.id, trials: ids, validity: validity, judge: LedgerHelpers::JUDGE, model: model_identity(candidate)))
+
+      expect(verdict.invalid_reasons.join).to include("both versions ran 10 tasks")
+    end
     it "says before the run that its verdict can't count, and records the plan's power" do
       limits
       io = StringIO.new
@@ -335,6 +359,19 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(plant(self_made, "#{result.run_id}-t90002", evil, result.run_id)["passed"]).to be_nil
     end
 
+    it "folds each trial as it finishes, and closes the run when the runner dies" do
+      count = 0
+      allow_any_instance_of(Agentic::Trials::Judge).to receive(:score).and_wrap_original do |original, *arguments|
+        raise Interrupt if (count += 1) > 3
+
+        original.call(*arguments)
+      end
+
+      expect { verdict_run }.to raise_error(Interrupt)
+      expect(ledger.trials.size).to eq(3)
+      expect(ledger.to_h["runs"].values.first["closed_at"]).not_to be_nil
+    end
+
     it "doesn't let a planted journal fill a trial the budget stopped" do
       result = verdict_run(budget: 0.05)
       expect(result.status).to eq(:budget_stopped)
@@ -376,6 +413,11 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(score.call(injected)).to include("passed" => nil, "error" => include("AGENTIC_VERDICT_FILE"))
     end
 
+    it "leaves a run unscored however an old scorer prints its fail" do
+      ["puts JSON.pretty_generate(\"passed\" => false)", "puts \"result: \#{JSON.generate(\"passed\" => false)}\""].each do |source|
+        expect(judge("#{source}\n").call("x")).to include("passed" => nil), source
+      end
+    end
     it "scores a long output instead of timing out on a full pipe" do
       score = judge("puts input[\"output\"]\n")
 
@@ -571,9 +613,11 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
     it "doesn't depend on what else the process has loaded" do
       load source("cap.rb", "TpCap = ->(x) { x }\n")
       before = identity
-      load source("zed.rb", "module TpZed; def self.call(x) = x * 2; end\n")
+      load source("zed.rb", "module TpZed; def self.call(x) = x * 2; end\ndef x = 1\n")
 
       expect(identity).to eq(before)
+    ensure
+      Object.send(:remove_method, :x) if Object.private_method_defined?(:x)
     end
   end
 

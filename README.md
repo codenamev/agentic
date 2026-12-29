@@ -584,7 +584,7 @@ the bytes of every file of yours that defines it (a lambda's file, or the
 files defining a class's methods, its mixins', superclasses' and singleton
 methods), where in them each definition sits, the value of each plain-data
 constant those files name (a prompt in a constant counts), the files of the
-top-level methods they name, and, followed with no depth limit, the files
+top-level methods they call with parentheses, and, followed with no depth limit, the files
 of your own modules and lambdas they name (a lambda that delegates to
 `Service.call` hashes `Service`'s file). Code in an installed gem is named
 by the gem's name and version, so an upgrade gives a new identity. A gem
@@ -599,8 +599,8 @@ design: any edit to such a file gives a new identity, a re-proof rather
 than inherited evidence. **What it can't see:** values a closure captured,
 instance variables and other runtime state, constants holding objects that
 aren't plain data, constants not yet loaded (named, never loaded to be
-hashed), names built at run time (`const_get("S" + x)`, `send`), methods of
-objects passed in, monkey patches to classes your files don't name, and
+hashed), names built at run time (`const_get("S" + x)`, `send`), top-level methods
+called without parentheses, methods of objects passed in, monkey patches to classes your files don't name, and
 code with no source file (eval'd code falls back to compiled instructions,
 which change with the Ruby version). It reads the files when the capability
 is registered, so a file rewritten in place before a lazy registration is

@@ -288,9 +288,13 @@ The maintainer chose option A. Each fix has a spec in `spec/regression/adr_027_t
 
 **Found by the rehearsal of E8 stage B (#170):** a candidate that added, dropped or renamed a capability could never win a valid verdict, because each version's trials landed in a different slot; and a trial folded before its run was registered became a false conflict (both d02a609).
 
+**Found by a last review of the pass itself, and fixed:** a revoked approval came back when a later verdict promoted again; an old-contract scorer that pretty-printed its fail and exited 0 scored a pass; following any name that matched a loaded top-level method made an identity depend on what was loaded; a run that died left its trial ids open; and `min_tasks` trusted the plan's own count.
+
 **Left open, none blocking:**
 * U8, a hard link to a record inside the workspace;
 * a captive portal's HTML page on a 200, and Gemini's 400 for an unsupported location, still count as the composition's failure;
 * a clock stepped back during a run voids its verdict (it fails safe);
 * a `Retry-After` above the cap is still waited for, at the cap;
 * N6 and N7: `back_up_legacy` re-reads the ledger on every write, and replay is quadratic.
+* a top-level helper called without parentheses is invisible to the identity (documented);
+* `.architecture/experiments/e2/score.rb` still speaks the old scorer contract. Its hash is part of experiments 001 and 002's records, so it is left as it was: port it before running that suite again.

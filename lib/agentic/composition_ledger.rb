@@ -159,9 +159,11 @@ module Agentic
       # The verdict the latest approval in force cites
       # ({CompositionLedger#approve}). An approval stays in force until its
       # verdict expires or stops counting, or a later counted verdict on the
-      # same candidate disagrees (a reject or an inconclusive). A later
-      # verdict that agrees, or one on another candidate, doesn't end it: a
-      # person changes what runs by approving something else.
+      # same candidate disagrees (a reject or an inconclusive). That ends it
+      # for good: if a still later one promotes again, a person approves
+      # again. A later verdict that agrees, or one on another candidate,
+      # doesn't end it: a person changes what runs by approving something
+      # else.
       # @param now [Time]
       # @return [Verdict, nil]
       def promotion(now = Time.now)
@@ -177,7 +179,10 @@ module Agentic
       # @return [Verdict, nil] the verdict it cites, while it is in force
       def in_force(approval, now = Time.now)
         verdict = verdicts.find { |v| v.id == approval["verdict_id"] && v.candidate == approval["composition_id"] }
-        verdict if verdict && counts?(verdict) && verdict.promotes?(now) && latest[verdict.candidate].outcome == "promote"
+        return nil unless verdict && counts?(verdict) && verdict.promotes?(now)
+
+        later = verdicts.drop(verdicts.index(verdict) + 1).select { |v| v.candidate == verdict.candidate && counts?(v) }
+        verdict if later.all? { |v| v.outcome == "promote" }
       end
 
       # @param verdict [Verdict]
@@ -654,7 +659,9 @@ module Agentic
       claimed = verdict.valid ? verdict.outcome : (verdict.statistics["test_outcome"] || verdict.outcome)
       return ["its outcome (#{claimed}) isn't what its plan's rule gives on its trials (#{derived["outcome"]})"] unless derived["outcome"] == claimed
 
-      [Trials::Statistics.missing_problem(derived)].compact - verdict.invalid_reasons
+      fewest = configuration.proof_limits.min_tasks
+      few = "both versions ran #{derived["tasks"]} tasks, below the limit of #{fewest}" if derived["tasks"] + derived["missing"].to_i < fewest
+      [Trials::Statistics.missing_problem(derived), few].compact - verdict.invalid_reasons
     end
 
     # The decision rule's verdict on the cited trials, the way the trial

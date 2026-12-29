@@ -190,6 +190,7 @@ module Agentic
           record = trial(run, judge, dir)
           records << record
           spent += record["budget_cost"]
+          fold_trial(dir, record) if @fold
         end
 
         status = (records.size < schedule.size) ? :budget_stopped : :completed
@@ -202,6 +203,8 @@ module Agentic
         print_summary(summary, dir)
         Result.new(status: status, dir: dir, power: power, requests: requests, records: records, summary: summary,
           verdict: verdict, run_id: @run_id)
+      ensure
+        close_run # a run that died leaves none of its trial ids open
       end
 
       # Before anything is spent: who judges, and whether a verdict of this
@@ -233,6 +236,8 @@ module Agentic
         end
         fold_ledger.register_run(@run_id, plan: plan,
           trials: schedule.to_h { |run| [trial_id(run), slots.fetch(run.condition.id).merge("case" => run.task.id)] })
+        @registered = true
+        @folded = []
       end
 
       def trial_id(run)
@@ -521,11 +526,9 @@ module Agentic
       # @return [Verdict, nil] the verdict as the ledger recorded it
       def fold!(dir, records, verdict)
         ledger = fold_ledger
-        records.each do |record|
-          ledger.fold(ExecutionJournal.replay(path: File.join(dir, "trials", "#{record["trial_id"]}.jsonl")))
-        end
-        # A trial the budget stopped can't be filled in later
-        ledger.close_run(@run_id)
+        # Any trial that couldn't be folded as it finished: this time it raises
+        records.each { |record| ledger.fold(trial_state(dir, record)) unless @folded.include?(record["trial_id"]) }
+        close_run
         say "Folded #{records.size} trial(s) into #{ledger.path}"
         return nil unless verdict
 
@@ -533,6 +536,28 @@ module Agentic
         say "Verdict #{recorded.id}: #{recorded.outcome}#{" (invalid: #{recorded.invalid_reasons.join("; ")})" unless recorded.valid}"
         say "Its judge isn't listed, so it recommends nothing yet" unless @configuration.judge_listed?(recorded.judge)
         recorded
+      end
+
+      # Folds a trial as soon as it finishes, so little time is left to plant
+      # another under its id. A ledger that fails now is tried again at the
+      # end (#fold!), after the paid results are written
+      def fold_trial(dir, record)
+        fold_ledger.fold(trial_state(dir, record))
+        @folded << record["trial_id"]
+      rescue SystemCallError, Errors::LedgerDamagedError => e
+        say "Couldn't fold #{record["trial_id"]} yet: #{e.message}"
+      end
+
+      def trial_state(dir, record)
+        ExecutionJournal.replay(path: File.join(dir, "trials", "#{record["trial_id"]}.jsonl"))
+      end
+
+      # From here on a trial of this run the ledger doesn't hold stays unjudged
+      def close_run
+        return unless @registered
+
+        @registered = false
+        fold_ledger.close_run(@run_id)
       end
 
       # @return [CompositionLedger] the ledger fold: true writes to

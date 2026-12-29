@@ -146,13 +146,13 @@ module Agentic
         return unscored("judge timed out after #{@timeout}s") unless finished
         return written_verdict(finished) if finished.written
         return unscored("judge exited #{finished.status}: #{finished.stderr}") unless [0, 1].include?(finished.status)
-        return unscored(OLD_CONTRACT) if finished.status.zero? && prints_a_fail?(finished.stdout)
+        return unscored(OLD_CONTRACT) if finished.status.zero? && prints_no_pass?(finished.stdout)
 
         {"passed" => finished.status.zero?, "detail" => finished.stdout[0, 500], "error" => nil}
       end
 
       # Why a scorer written for the old contract is left unscored
-      OLD_CONTRACT = "the scorer printed {\"passed\": false} and exited 0. Stdout is no longer read as a verdict: " \
+      OLD_CONTRACT = "the scorer printed \"passed\": false (or null) and exited 0. Stdout is no longer read as a verdict: " \
         "write it to the file AGENTIC_VERDICT_FILE names, or exit 1"
       private_constant :OLD_CONTRACT
 
@@ -168,12 +168,10 @@ module Agentic
         {"passed" => parsed["passed"], "detail" => parsed["detail"], "error" => nil}
       end
 
-      def prints_a_fail?(stdout)
-        stdout.scrub.each_line.any? do |line|
-          line.include?("\"passed\"") && (parsed = JSON.parse(line)).is_a?(Hash) && parsed["passed"] == false
-        rescue JSON::ParserError
-          false
-        end
+      # Looked for anywhere, however it was printed. The candidate's own text
+      # can match it too, which can only cost it a pass
+      def prints_no_pass?(stdout)
+        stdout.scrub.match?(/"passed"\s*:\s*(false|null)/)
       end
 
       def unscored(reason)

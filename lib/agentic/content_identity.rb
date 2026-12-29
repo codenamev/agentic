@@ -20,7 +20,8 @@ module Agentic
   #   those), and for a module or Proc of yours, its files in turn, with no
   #   depth limit (a lambda that delegates to `Service.call` hashes
   #   `Service`'s file). A name that several places define is read in each;
-  # * the file of each top-level method of yours those files name;
+  # * the file of each top-level method of yours those files call with
+  #   parentheses (`helper(x)`);
   # * for code in an installed gem, the gem's name and version. A gem loaded
   #   with `path:` or `git:`, and your own project's `gemspec`, is your code:
   #   its version stays the same while you edit it, so its files are read;
@@ -46,6 +47,7 @@ module Agentic
   # only), a constant not yet loaded (it never triggers autoload or
   # const_missing, so such a constant is named, not read), a constant or
   # method reached by a name built at run time (`const_get("S" + x)`, `send`),
+  # a top-level method called without parentheses (it reads like a variable),
   # methods of objects passed in, monkey patches to classes the files don't
   # name, or anything read from files, the
   # environment or the network. Code with no source file (eval'd strings)
@@ -62,6 +64,11 @@ module Agentic
 
     # agentic's own code, identified by agentic's version
     AGENTIC_LIB = File.expand_path("..", __dir__)
+
+    # A call with parentheses and no receiver in source text: a bare name
+    # could be a variable, and following those would make an identity depend
+    # on which methods happen to be loaded
+    CALL = /(?<![\w.@$:])(?<!def )[a-z_]\w*[?!]?(?=\()/
 
     # A constant reference in source text
     CONSTANT = /(?<![\w:@$])(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*/
@@ -326,7 +333,7 @@ module Agentic
           .select { |_, method| (path = method.source_location&.first) && readable?(path) }
         return if @top_level.empty?
 
-        (text.scan(/[a-z_]\w*[?!]?/).uniq & @top_level.keys).sort.each do |name|
+        (text.scan(ContentIdentity::CALL).uniq & @top_level.keys).sort.each do |name|
           path = @top_level[name].source_location.first
           next unless owner_of(path).first == :user
 

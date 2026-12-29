@@ -37,11 +37,11 @@ module LedgerHelpers
   # ("t1", "t2", ...); every composition runs every task once.
   # @return [Array(Agentic::AnalysisPlan, Array<String>)] the plan and the trial ids
   def trial_run!(ledger, dir:, signature:, results:, min_gain: 0.1, max_errors: 0.0,
-    alpha: 0.05, underpowered: false, run_id: "run-#{SecureRandom.hex(3)}")
+    alpha: 0.05, underpowered: false, claimed_tasks: nil, run_id: "run-#{SecureRandom.hex(3)}")
     tasks = results.values.first.size
     plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: min_gain,
       decision_rule: {"min_gain" => min_gain, "alpha" => alpha, "max_errors" => max_errors, "max_truncation" => 0.0}, stopping_rule: "fixed",
-      sample_size: {"tasks" => tasks, "repetitions" => 1, "seed" => 7, "verdict_trials" => results.size * tasks, "underpowered" => underpowered})
+      sample_size: {"tasks" => claimed_tasks || tasks, "repetitions" => 1, "seed" => 7, "verdict_trials" => results.size * tasks, "underpowered" => underpowered})
     ledger.record_plan(plan)
     sleep 0.002 # the ledger's clock must move on before the trials arrive
     run = File.join(dir, run_id)
