@@ -108,15 +108,18 @@ module Agentic
       def run(task)
         recorder = RequestRecorder.new
         opened = Hash.new(0)
-        agent = build_agent(recorder, tools(opened))
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        agent = nil
+        # A part that fails to load is this version's failure, like any other
+        # error of its own: it must not take the rest of a paid run with it
         output, error = begin
+          agent = build_agent(recorder, tools(opened))
           [agent.execute(@assembly.prompt(task)).to_s, nil]
         rescue => e
           [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500], "environment" => EnvironmentalCause.of(e)}.compact]
         end
         Attempt.new(output: output, error: error, requests: recorder.requests,
-          parts: exposure(recorder.requests, opened), stats: agent.last_stats,
+          parts: exposure(recorder.requests, opened), stats: agent&.last_stats,
           duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
       end
 

@@ -715,4 +715,133 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(ledger.trials.first).to include("passed" => true, "verdict_source" => "evaluation")
     end
   end
+
+  # Found by E8 stage B's first acceptance run (#170)
+  describe "a scored trial the ledger doesn't count" do
+    let(:sig) { "s:x" }
+    let(:composition) { Agentic::Composition.new(model: "m") }
+    let(:plan) do
+      Agentic::AnalysisPlan.new(comparison: {}, min_gain: 0.1, decision_rule: {}, sample_size: {}, stopping_rule: "fixed").tap { |plan| ledger.record_plan(plan) }
+    end
+
+    def fold_scored(passed: true, evaluation: nil)
+      path = File.join(dir, "r1-t1.jsonl")
+      unless File.exist?(path)
+        journal = Agentic::ExecutionJournal.new(path: path)
+        journal.record(:agent_built, task_id: "r1-t1", composition: composition.to_h, composition_id: composition.id, signature: sig, chosen_by: "trial", reason: "x")
+        journal.record(:task_succeeded, id: "r1-t1", task_id: "r1-t1", description: "t1", output: "x")
+        journal.record(:trial_record, record: {trial_id: "r1-t1", run_id: "r1", task_id: "t1", scored: true, passed: passed})
+        journal.record(:plan_completed, plan_id: "r1-t1", status: "completed")
+      end
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path), evaluation: evaluation)
+    end
+
+    def trial = ledger.trials.first
+
+    def entry = ledger.lookup(sig)[composition.id]
+
+    it "is set aside, with the reason and the judge's result, when it ran something else than was registered" do
+      other = Agentic::Composition.new(model: "other")
+      schedule_trial!(ledger, "r1", plan, "r1-t1", other, sig)
+      fold_scored
+
+      expect(trial).to include("passed" => nil, "set_aside" => include("passed" => true, "reason" => include(composition.id, other.id)))
+      expect(entry).to have_attributes(set_aside: 1, unjudged: 0, runs: 0, score: 0.5)
+    end
+
+    it "is set aside when it was folded before its run was registered, and stays so" do
+      fold_scored(passed: false)
+      schedule_trial!(ledger, "r1", plan, "r1-t1", composition, sig)
+      fold_scored(passed: false)
+
+      expect(trial["set_aside"]).to include("passed" => false, "reason" => include("no run had registered it"))
+      expect(ledger.conflicts).to be_empty
+    end
+
+    it "is set aside when its run had closed" do
+      schedule_trial!(ledger, "r1", plan, "r1-t1", composition, sig)
+      ledger.close_run("r1")
+      fold_scored
+
+      expect(trial["set_aside"]).to include("reason" => include("closed"))
+    end
+
+    it "isn't set aside once an evaluation scores it, and a trial nobody judged never is" do
+      fold_scored
+      fold_scored(evaluation: evaluation("r1-t1" => true))
+      expect(entry).to have_attributes(set_aside: 0, unjudged: 0, runs: 1)
+
+      path = File.join(dir, "plain.jsonl")
+      journal = Agentic::ExecutionJournal.new(path: path)
+      journal.record(:agent_built, task_id: "p", composition: composition.to_h, composition_id: composition.id, signature: sig, chosen_by: "default", reason: "x")
+      journal.record(:task_succeeded, task_id: "p", description: "p", output: "x")
+      journal.record(:plan_completed, plan_id: "p", status: "completed")
+      ledger.fold(Agentic::ExecutionJournal.replay(path: path))
+      expect(entry).to have_attributes(set_aside: 0, unjudged: 1)
+    end
+
+    it "is named as set aside, not unjudged, by a verdict that cites it" do
+      fold_scored
+      verdict = promote!(ledger, signature: sig, candidate: composition, plan: plan, trials: ["r1-t1"])
+
+      expect(verdict.invalid_reasons.join("; ")).to match(/1 of its trials were set aside/)
+      expect(verdict.invalid_reasons.join("; ")).not_to include("not judged")
+    end
+  end
+
+  describe "the run's summary and the ledger's verdict" do
+    def summary_of(result) = JSON.parse(File.read(File.join(result.dir, "summary.json")))
+
+    it "agree, in the file, the result and what is printed, when the ledger refuses what the test promotes" do
+      limits # the default 30 tasks: 20 aren't enough
+      io = StringIO.new
+      result = verdict_run(on_task20: :pass, io: io)
+      written = summary_of(result).dig("sections", "all", "verdict")
+
+      expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive")
+      expect(written).to include("valid" => false, "outcome" => "inconclusive", "test_outcome" => "promote", "checked_by" => "ledger",
+        "verdict_id" => result.verdict.id, "invalid_reason" => include("below the limit of 30"))
+      expect(result.summary.dig("sections", "all", "verdict")).to include("valid" => false)
+      expect(io.string).to include("verdict: inconclusive (INVALID")
+      expect(io.string).not_to match(/verdict: promote/)
+    end
+
+    it "label a result the ledger never checked" do
+      io = StringIO.new
+      result = verdict_run(on_task20: :pass, io: io, fold: false)
+
+      expect(summary_of(result).dig("sections", "all", "verdict")).to include("outcome" => "promote", "checked_by" => "runner only")
+      expect(result.verdict.statistics).to include("checked_by" => "runner only")
+      expect(io.string).to include("verdict: promote (the test alone: not checked by a ledger, so it approves nothing)")
+    end
+  end
+
+  describe "a part that fails to load inside a trial" do
+    before { limits(min_tasks: 1, allow_underpowered: true) }
+
+    it "refuses the run before anything is sent when a part isn't registered" do
+      broken = verdict_matrix("factors" => [{"name" => "part", "levels" => [{"name" => "without"}, {"name" => "with", "capabilities" => [{"name" => "nope", "version" => "1.0.0"}]}]}])
+
+      expect { verdict_run(matrix: broken) }.to raise_error(Agentic::Errors::TrialRefusedError, /nope/)
+    end
+
+    it "records the trial as that version's failure when it breaks mid-run, and goes on" do
+      loaded = 0
+      allow_any_instance_of(Agentic::Agent).to receive(:add_capability).and_wrap_original do |original, *arguments|
+        loaded += 1
+        raise "part went away" if loaded == 50 # after the 40 dry renders
+
+        original.call(*arguments)
+      end
+      parts = [{"name" => "summarize", "version" => "1.0.0"}]
+      with_part = verdict_matrix("base" => {"role" => "tester", "instructions" => "Answer.", "model" => "test-model", "provider" => "openai",
+                                            "settings" => {"temperature" => 0}, "capabilities" => parts})
+      result = verdict_run(matrix: with_part)
+
+      broken = result.records.select { |r| r["error"] }
+      expect(result.records.size).to eq(40)
+      expect(broken.map { |r| r["error"]["message"] }).to eq(["part went away"])
+      expect(broken.first).to include("failed" => true, "errored" => false, "passed" => false)
+    end
+  end
 end

@@ -48,6 +48,11 @@ module Agentic
             judged ||= entry.evaluated.positive?
             say format_entry(entry, standing)
           end
+          ledger.trials(signature: signature).each do |t|
+            next unless t["set_aside"] && t["passed"].nil?
+
+            say "  set aside #{t["id"]}: #{t["set_aside"]["reason"]} (its judge said #{t["set_aside"]["passed"] ? "passed" : "failed"})"
+          end
           standing.verdicts.each { |verdict| say format_verdict(verdict, standing) }
         end
         conflicts = ledger.conflicts.size
@@ -173,6 +178,7 @@ module Agentic
         end
         usage = []
         usage << "#{entry.unjudged} unjudged" if entry.unjudged.positive?
+        usage << "#{entry.set_aside} set aside" if entry.set_aside.positive?
         usage << "#{entry.truncated} truncated" if entry.truncated.positive?
         usage << "#{entry.errored} errored" if entry.errored.positive?
         usage << "breaker open: #{entry.breaker["count"]} errors in a row, #{entry.breaker["error_types"].join(", ")}" if entry.breaker

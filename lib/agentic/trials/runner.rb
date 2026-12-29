@@ -135,6 +135,8 @@ module Agentic
         requests = conditions.to_h do |condition|
           subject = Subject.new(Assembly.new(@matrix, condition), configuration: @configuration)
           [condition.id, @suite.tasks.to_h { |task| [task.id, subject.render(task)["hash"]] }]
+        rescue Errors::AgentError => e
+          raise Errors::TrialRefusedError, "#{condition.id} (#{condition.label}) can't be assembled: #{e.message}"
         end
         duplicates = identical_pairs(conditions, requests)
         raise Errors::TrialRefusedError, duplicates unless duplicates.empty?
@@ -197,7 +199,11 @@ module Agentic
         summary = summarize(records, conditions, schedule.size, spent)
         write_json(File.join(dir, "summary.json"), summary)
         verdict = verdict_record(summary, records, conditions, plan, judge, status)
-        verdict = fold!(dir, records, verdict) if @fold
+        if @fold
+          verdict = fold!(dir, records, verdict)
+          # The summary written above is the test's; from here it carries the ledger's verdict
+          write_json(File.join(dir, "summary.json"), carry_verdict!(summary, verdict)) if verdict
+        end
         # The verdict as the ledger recorded it, when folded: its id, date and validity
         write_json(File.join(dir, "verdict.json"), verdict.to_h) if verdict
         print_summary(summary, dir)
@@ -266,7 +272,7 @@ module Agentic
       def verdict_record(summary, records, conditions, plan, judge, status)
         return nil unless @matrix.verdict?
 
-        name = summary["sections"].key?("held_out") ? "held_out" : "all"
+        name = deciding_section(summary)
         decided = summary["sections"][name]["verdict"]
         held = name == "held_out"
         # Errored trials too: the verdict has to survive them (Statistics#verdict)
@@ -280,7 +286,27 @@ module Agentic
           valid: decided["valid"] != false, invalid_reasons: reasons, trials: trials.map { |r| r["trial_id"] },
           model: answered.group_by { |r| roles[r["condition_id"]] }.transform_values { |rs| rs.first["model"] },
           validity: trials.first&.fetch("validity", nil) || validity, current: current.id, candidate: candidate.id,
-          signature: signature(Assembly.new(@matrix, conditions[1])), statistics: decided.merge("section" => name))
+          signature: signature(Assembly.new(@matrix, conditions[1])), statistics: test_figures(decided).merge("section" => name))
+      end
+
+      def deciding_section(summary)
+        summary["sections"].key?("held_out") ? "held_out" : "all"
+      end
+
+      # The test's figures without its own word on validity: the verdict they
+      # belong to says that, once. test_outcome stays
+      def test_figures(decided)
+        decided.except("valid", "outcome", "invalid_reason", *(@fold ? ["checked_by"] : []))
+      end
+
+      # Puts the verdict the ledger recorded in the summary's deciding
+      # section, over what the test alone said, so the two can't disagree
+      def carry_verdict!(summary, verdict)
+        section = summary["sections"][deciding_section(summary)]
+        section["verdict"] = section["verdict"].except("invalid_reason").merge("valid" => verdict.valid, "outcome" => verdict.outcome,
+          "checked_by" => "ledger", "verdict_id" => verdict.id, "judge_listed" => @configuration.judge_listed?(verdict.judge),
+          **(verdict.valid ? {} : {"invalid_reason" => verdict.invalid_reasons.join("; ")}))
+        summary
       end
 
       # The slot a trial is evidence for. A verdict's candidate competes for
@@ -425,6 +451,7 @@ module Agentic
           flag_bounds!(result["verdict"], result["per_condition"], conditions[0].id, conditions[1].id)
           invalidate!(result["verdict"], Statistics.missing_problem(result["verdict"]))
           decide_validity!(result["verdict"])
+          result["verdict"]["checked_by"] = "runner only"
         else
           result["effects"] = stats.effects
           result["model_comparison"] = stats.model_comparison
@@ -582,7 +609,8 @@ module Agentic
           end
           if (verdict = section["verdict"])
             invalid = " (INVALID: #{verdict["invalid_reason"]}; the test alone said #{verdict["test_outcome"]})" if verdict["valid"] == false
-            say "  [#{name}] verdict: #{verdict["outcome"]}#{invalid}"
+            alone = " (the test alone: not checked by a ledger, so it approves nothing)" if verdict["checked_by"] == "runner only"
+            say "  [#{name}] verdict: #{verdict["outcome"]}#{invalid}#{alone}"
           end
         end
         say format("Cost: $%.4f known, %d run(s) unpriced; budget used $%.4f", summary.dig("usage", "cost_known"),

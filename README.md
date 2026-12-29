@@ -894,7 +894,9 @@ validity limit with an expiry, and a `valid` flag.
 * **Only scheduled trials are judged.** `trial --fold` registers its run in
   the ledger before it starts: the plan, and each trial's composition and
   task. The judge's verdict counts only for those, and only until the run
-  closes, whatever files turn up beside the journals later.
+  closes, whatever files turn up beside the journals later. A scored trial
+  that isn't one of them is **set aside**: `ledger show` lists it with the
+  reason and the judge's result, and it moves no score.
 * **A verdict is derived, not asserted.** `record_verdict` recomputes the
   outcome from the trials it cites under its plan's decision rule (with
   the plan's seed) and records the verdict invalid when the two differ,
@@ -1072,7 +1074,9 @@ The trial stops starting runs once the journaled cost reaches `--budget`.
   significant harm; the current condition at the floor invalidates a
   reject for harm, but not a promote. The candidate's bound alone blocks
   nothing;
-* for a verdict, the per-task difference with its SE, a sign-flip
+* for a verdict, whether the ledger checked it (`checked_by`: with
+  `--fold`, the ledger's own verdict; without, only the test's result,
+  which approves nothing), the per-task difference with its SE, a sign-flip
   permutation test (exact McNemar at one run per task), the task-difficulty
   correlation, and the outcome: `promote`, `reject` or `inconclusive`. An
   invalid verdict is always `inconclusive`, and an interval of zero width

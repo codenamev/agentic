@@ -61,8 +61,9 @@ module Agentic
     # Trial fields a later fold may change
     VERDICT_FIELDS = %w[passed failed verdict_source].freeze
 
-    # Trial fields that say where a record came from, not what happened
-    PROVENANCE_FIELDS = %w[journal recorded_at].freeze
+    # Trial fields that say where a record came from, or why its judge's
+    # result doesn't count, not what happened
+    PROVENANCE_FIELDS = %w[journal recorded_at set_aside].freeze
 
     # One composition's totals within a signature, computed from its trials
     # @!attribute [r] composition_id
@@ -81,6 +82,11 @@ module Agentic
     #   @return [Integer] completed runs a verdict source decided
     # @!attribute [r] unjudged
     #   @return [Integer] completed runs nothing judged; they move no score
+    # @!attribute [r] set_aside
+    #   @return [Integer] runs a trial judge scored whose result isn't
+    #     counted, because the trial isn't one its run registered (each
+    #     trial's "set_aside" gives the "reason" and the result, "passed");
+    #     they move no score, and aren't among the unjudged
     # @!attribute [r] truncated
     #   @return [Integer] runs cut off by the output limit
     # @!attribute [r] errored
@@ -109,7 +115,7 @@ module Agentic
     #     folded. An open breaker holds an approved composition back, in
     #     favour of the default, and is an alert on any other
     Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated,
-      :unjudged, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids, :last_model, :breaker) do
+      :unjudged, :set_aside, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids, :last_model, :breaker) do
       # @return [Float] (successes + 1) / (runs + 2)
       def score
         CompositionLedger.score(successes, runs)
@@ -619,7 +625,8 @@ module Agentic
       problems << "#{cited.size - held.size} of its trials are not in the ledger" if held.size < cited.size
       {"ran another composition" => ->(t) { !ran.include?(t["composition_id"]) },
        "are from another slot" => ->(t) { t["signature"] != verdict.signature },
-       "were not judged" => ->(t) { t["passed"].nil? && !t["errored"] }}.each do |reason, bad|
+       "were set aside (see each trial's set_aside)" => ->(t) { t["passed"].nil? && t["set_aside"] },
+       "were not judged" => ->(t) { t["passed"].nil? && !t["errored"] && !t["set_aside"] }}.each do |reason, bad|
         n = held.count(&bad)
         problems << "#{n} of its trials #{reason}" if n.positive?
       end
@@ -768,11 +775,13 @@ module Agentic
       data["compositions"][id] ||= JSON.parse(JSON.generate(composition.to_h))
       line = attempt.outcome
       run_id, scheduled = registration(data, attempt, id)
-      verdict = judge_verdict(data, attempt, judged[:judge], run_id) || judged[:evaluation][attempt.task_id]
+      scored = judge_verdict(data, attempt, judged[:judge], run_id)
+      verdict = scored || judged[:evaluation][attempt.task_id]
       Outcome.classify(line, verdict).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
         "signature" => build[:signature], "composition_id" => id,
         "run_id" => run_id, "case" => scheduled&.fetch("case", nil),
+        "set_aside" => (set_aside(data, attempt, id, judged[:judge], run_id) unless scored),
         "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),
         "chosen_by" => build[:chosen_by],
         "parts_mismatch" => build[:parts_mismatch] == true, "requested_composition_id" => build[:requested_composition_id],
@@ -782,13 +791,19 @@ module Agentic
       ).reject { |key, value| value.nil? && !KEPT_NIL.include?(key) }
     end
 
+    # An attempt in the shape the trial runner writes: its line, task and
+    # plan all carry the trial's id
+    def trial_built?(attempt)
+      attempt.build[:chosen_by] == "trial" && attempt.id == attempt.task_id && attempt.plan_id == attempt.task_id
+    end
+
     # The registered run that scheduled this attempt, and what it scheduled
     # ({#register_run}); nil for any other attempt, or one that isn't what
     # was scheduled under its id. A trial the ledger held before the run was
     # registered can't be one the run started, so it isn't either
     # @return [Array(String, Hash), nil]
     def registration(data, attempt, composition_id)
-      return nil unless attempt.build[:chosen_by] == "trial" && attempt.id == attempt.task_id && attempt.plan_id == attempt.task_id
+      return nil unless trial_built?(attempt)
 
       held = data["trials"][attempt.id]
       return nil if held && held["run_id"].nil? # it arrived before its run was registered: never the run's
@@ -811,6 +826,29 @@ module Agentic
       verdict if verdict && verdict[:run_id] == run_id
     end
 
+    # Why a result its journal says a trial judge gave isn't counted, and
+    # what it was; nil when the journal claims none, or isn't a trial's (a
+    # trial_record line in a runtime journal is no judge's)
+    # @return [Hash{String=>Object}, nil] "reason" and "passed"
+    def set_aside(data, attempt, composition_id, verdicts, run_id)
+      claimed = verdicts[attempt.task_id] if trial_built?(attempt)
+      claimed && {"reason" => set_aside_reason(data, attempt, composition_id, run_id), "passed" => claimed[:passed]}
+    end
+
+    def set_aside_reason(data, attempt, composition_id, run_id)
+      return data["runs"][run_id]["closed_at"] ? "its run had closed when it arrived" : "its result names another run" if run_id
+
+      run = data["runs"].each_value.find { |r| r["trials"].key?(attempt.id) }
+      held = data["trials"][attempt.id]
+      return "no run had registered it when it arrived" if run.nil? || (held && held["run_id"].nil?)
+
+      scheduled = run["trials"][attempt.id]
+      return "it ran #{composition_id}, and its run registered #{scheduled["composition_id"]}" if scheduled["composition_id"] != composition_id
+
+      "it ran for #{attempt.build[:signature]}, and its run registered #{scheduled["signature"]}"
+    end
+
+    # The record to keep for a trial that may already be held: only its
     # The record to keep for a trial that may already be held: only its
     # verdict fields may change, and a fold without a verdict never
     # un-judges it. nil (and a conflict kept) when anything else differs.
@@ -853,7 +891,8 @@ module Agentic
         composition_id: id, composition: Composition.from_h(composition || {}),
         runs: runs.size, successes: runs.count { |t| t["passed"] == true }, failures: runs.count { |t| t["passed"] == false },
         declines: trials.count { |t| t["declined"] },
-        evaluated: runs.count { |t| t["completed"] }, unjudged: trials.count { |t| t["completed"] && t["passed"].nil? },
+        evaluated: runs.count { |t| t["completed"] }, unjudged: trials.count { |t| t["completed"] && t["passed"].nil? && !t["set_aside"] },
+        set_aside: trials.count { |t| t["passed"].nil? && t["set_aside"] },
         truncated: trials.count { |t| t["truncated"] }, errored: trials.count { |t| t["errored"] },
         tokens: tokens.empty? ? nil : tokens.sum, cost: costs.empty? ? nil : costs.sum,
         last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first),
