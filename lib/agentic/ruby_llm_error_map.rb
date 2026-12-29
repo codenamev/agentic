@@ -49,7 +49,11 @@ module Agentic
       429 => :rate_limit,
       401 => :authentication,
       402 => :authentication,
-      403 => :authentication
+      403 => :authentication,
+      # The request never got an answer: not the composition's doing
+      408 => :timeout,
+      425 => :timeout,
+      499 => :cancelled
     }.freeze
 
     module_function
@@ -101,6 +105,9 @@ module Agentic
 
     def build(kind, error)
       kind = http_kind(error) if kind == :http
+      # A "server error" on a 2xx is the provider's answer to this prompt
+      # (Cohere's finish reason ERROR), not an outage
+      kind = :unknown if kind == :server && (200..299).cover?(status_of(error))
       kind = (error.respond_to?(:timeout?) && error.timeout?) ? :timeout : :network if kind == :connection
       message = error.message.to_s
       context = {source: error.class.name}

@@ -13,19 +13,19 @@ module Agentic
   #   dependents never consume half an answer.
   # * **Refused:** the provider's content filter stopped the reply (finish
   #   reason "content_filter"). The composition's failure.
-  # * **Errored:** only causes outside the composition, by allowlist
-  #   ({ERRORED}): a rate limit (429), a server error (5xx, 529), a
+  # * **Errored:** only causes outside the composition: an error type on the
+  #   allowlist ({ERRORED}: a rate limit (429), a server error (5xx, 529), a
   #   connection failure or timeout, an authentication, payment or
   #   permission error (401, 402, 403) or another pause for a person
-  #   (ADR-023), a tool waiting for input, and cancellation. They move no
-  #   score, like an unjudged answer, and are counted apart. A run of them
-  #   trips the health breaker instead (CompositionLedger::Entry#breaker).
+  #   (ADR-023), a tool waiting for input, and cancellation), or an error of
+  #   the machine or network raised anywhere else, which the journal line
+  #   says ("environment", {EnvironmentalCause}). They move no score, like
+  #   an unjudged answer, and are counted apart. A run of them opens the
+  #   health breaker instead (CompositionLedger::Entry#breaker).
   # * **Failed:** every other error, unknown causes included (fail closed):
   #   a 404 for a retired model, a 409, 413 or 422, a refusal, an
   #   unparseable reply, a used-up tool-round limit, an exception from the
-  #   composition's own code, an error with no type. An environmental error
-  #   misfiled this way charges every candidate alike; a real fault becomes
-  #   retirable.
+  #   composition's own code, an error with no type.
   # * **Declined:** a person said no to a tool call. Counted, not a run.
   # * **Completed:** a whole answer. It passes or fails only when a verdict
   #   source says so; otherwise it is unjudged.
@@ -36,33 +36,31 @@ module Agentic
     # RubyLLM's normalized finish reason for a reply a content filter stopped
     CONTENT_FILTER = "content_filter"
 
-    # Error types that mean the task is waiting for a person (ADR-023),
-    # compared by their last segment
-    PAUSES = %w[AuthenticationError LlmAuthenticationError PermissionDeniedError ConfigurationError ToolInputRequiredError].freeze
+    # Error types that mean the task is waiting for a person (ADR-023). Full
+    # class names, as for every list here: a class of yours that shares its
+    # last name with one of these is not one. The bare names are the
+    # ones ADR-023 gives custom agents to pause with.
+    PAUSES = %w[Agentic::Errors::LlmAuthenticationError Agentic::Errors::ConfigurationError Agentic::Errors::ToolInputRequiredError
+      RubyLLM::ConfigurationError RubyLLM::UnauthorizedError RubyLLM::ForbiddenError RubyLLM::PaymentRequiredError
+      AuthenticationError PermissionDeniedError ConfigurationError ToolInputRequiredError].freeze
 
-    # Error types that are truncation, compared by their last segment
-    TRUNCATION_ERRORS = %w[LlmTruncatedError ToolCallTruncatedError].freeze
+    # Error types that are truncation
+    TRUNCATION_ERRORS = %w[Agentic::Errors::LlmTruncatedError RubyLLM::ToolCallTruncatedError].freeze
 
-    # The only error types that are not the composition's doing, compared by
-    # their last segment: the provider's availability, the account, a
-    # person, or the run being stopped
-    ERRORED = (%w[LlmRateLimitError LlmServerError LlmTimeoutError LlmNetworkError LlmCancelledError
-      CancelledError Stop Interrupt] + PAUSES).freeze
+    # The only error types that are not the composition's doing: the
+    # provider's availability, the account, a person, or the run being
+    # stopped
+    ERRORED = (%w[Agentic::Errors::LlmRateLimitError Agentic::Errors::LlmServerError Agentic::Errors::LlmTimeoutError
+      Agentic::Errors::LlmNetworkError Agentic::Errors::LlmCancelledError RubyLLM::CancelledError Async::Stop Async::Cancel Interrupt] + PAUSES).freeze
 
     module_function
 
     # @param error_type [String, nil] an error's class name
-    # @return [Boolean] whether the error is one of {ERRORED}: not a
-    #   judgement of the composition, so it moves no score
-    def errored?(error_type)
-      ERRORED.include?(last(error_type))
-    end
-
-    # @param error_type [String, nil] an error's class name
-    # @return [Boolean] whether the error counts against the composition:
-    #   anything not {ERRORED} and not truncation, unknown included
-    def composition_error?(error_type)
-      !errored?(error_type) && !TRUNCATION_ERRORS.include?(last(error_type))
+    # @param environment [String, nil] what {EnvironmentalCause} said of it
+    # @return [Boolean] whether the error is not a judgement of the
+    #   composition, so it moves no score
+    def errored?(error_type, environment = nil)
+      !environment.nil? || ERRORED.include?(error_type.to_s)
     end
 
     # @param finish_reason [String, Symbol, nil] why the reply ended
@@ -70,7 +68,7 @@ module Agentic
     # @param error_type [String, nil] the attempt's error, when it had one
     # @return [Boolean] whether the reply stopped at the output limit
     def truncated?(finish_reason, flag = nil, error_type = nil)
-      flag == true || finish_reason.to_s == TRUNCATION || TRUNCATION_ERRORS.include?(last(error_type))
+      flag == true || finish_reason.to_s == TRUNCATION || TRUNCATION_ERRORS.include?(error_type.to_s)
     end
 
     # @param finish_reason [String, Symbol, nil]
@@ -83,7 +81,7 @@ module Agentic
     # @param error_type [String, nil] an error's class name
     # @return [Boolean] whether the error pauses the task for a person
     def pause?(error_type)
-      PAUSES.include?(last(error_type))
+      PAUSES.include?(error_type.to_s)
     end
 
     # The fields that say how an attempt ended
@@ -107,16 +105,11 @@ module Agentic
       elsif line[:event] == "task_succeeded"
         judged = verdict ? {"passed" => verdict[:passed] == true, "failed" => verdict[:passed] != true, "verdict_source" => verdict[:source]} : {}
         base.merge("completed" => true).merge(judged)
-      elsif errored?(line[:error_type])
+      elsif errored?(line[:error_type], line[:environment])
         base.merge("errored" => true)
       else
         base.merge("passed" => false, "failed" => true, "verdict_source" => "the composition's error")
       end
-    end
-
-    # @return [String] a class name's last segment
-    def last(error_type)
-      error_type.to_s.split("::").last.to_s
     end
   end
 end

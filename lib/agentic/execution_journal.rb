@@ -201,6 +201,7 @@ module Agentic
           record(:agent_built, task_id: task_id, description: task.description, **choice.to_journal) if choice
         end,
         before_task_execution: chain(hooks[:before_task_execution]) do |task_id:, task:|
+          refuse_records_in_workspace!(task, ledger)
           record(:task_started, task_id: task_id, description: task.description)
         end,
         after_task_success: chain(hooks[:after_task_success]) do |task_id:, task:, result:, duration:|
@@ -212,7 +213,7 @@ module Agentic
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
             completed: false, error: failure.message, error_type: failure.type,
             **(Outcome.truncated?(nil, nil, failure.type) ? {truncated: true} : {}),
-            retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil,
+            retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil, **environment_fields(failure),
             **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil),
             **attempt_fields(task_id))
         end,
@@ -257,14 +258,11 @@ module Agentic
         JSON.generate({event: event, at: at}.merge(payload))
       rescue JSON::GeneratorError => e
         # A journal write is a side effect of a task that already
-        # finished; it must never be the thing that fails it. Keep the
-        # fields replay keys on (task_id, description) so the task still
-        # counts, and record what could not be serialized.
-        JSON.generate(
-          {event: event, at: at}
-            .merge(payload.slice(:id, :task_id, :description).select { |_, v| v.is_a?(String) })
-            .merge(payload_error: e.class.name, payload_inspect: payload.inspect[0, 500].scrub("?"))
-        )
+        # finished; it must never be the thing that fails it. Bytes JSON
+        # can't carry are replaced, so every field (the outcome, its error
+        # type, the cost) is still there, and the line says so.
+        note = {"payload_error" => e.class.name, "payload_inspect" => payload.inspect.scrub("?")[0, 500]}
+        JSON.generate({"event" => event, "at" => at}.merge(encodable(payload), note))
       end
 
       @mutex.synchronize do
@@ -517,6 +515,30 @@ module Agentic
 
     private
 
+    # A payload JSON can carry: String keys (a Symbol and a String spelling
+    # of one key become one, the last), invalid bytes replaced, and a number
+    # or object it has no form for written as text
+    def encodable(value)
+      case value
+      when Hash then value.to_h { |k, v| [encodable(k.to_s), encodable(v)] }
+      when Array then value.map { |v| encodable(v) }
+      when String then value.dup.force_encoding(Encoding::UTF_8).scrub("?")
+      when Float then value.finite? ? value : value.to_s
+      when Integer, Symbol, true, false, nil then value
+      else encodable(value.to_s)
+      end
+    end
+
+    # The library path's form of the CLI's check (#175): an agent that can
+    # write to the journal or the ledger could forge its own record
+    # @raise [Errors::RecordInWorkspaceError]
+    def refuse_records_in_workspace!(task, ledger)
+      workspace = task.workspace if task.respond_to?(:workspace)
+      return unless workspace.respond_to?(:path)
+
+      OutsideRecords.check!(workspace.path, "journal" => @path, "ledger" => (ledger.path if ledger.respond_to?(:path)))
+    end
+
     # What a task_succeeded line says about the answer (ADR-027 point 1): a
     # reply cut off by the output limit is not a completed answer. Whether
     # it passed is for a verdict source to say, so no line written here
@@ -560,6 +582,15 @@ module Agentic
     def model_fields(result)
       model = result.stats&.model
       model ? {model: model} : {}
+    end
+
+    # Where a failure came from, when that wasn't the composition
+    # ({EnvironmentalCause}). Absent otherwise.
+    # @param failure [TaskFailure]
+    # @return [Hash] environment:, or empty
+    def environment_fields(failure)
+      environment = failure.environment if failure.respond_to?(:environment)
+      environment ? {environment: environment} : {}
     end
 
     # The model a failed attempt ran on, for a task_failed line. Absent when

@@ -387,9 +387,7 @@ module Agentic
     # @return [Boolean] True if human intervention is required
     def requires_intervention?(failure:)
       # For now, we only identify a few error types that need human help.
-      # TaskFailure#type is the full class name, so compare the last segment:
-      # Agentic::Errors::LlmAuthenticationError has to pause, not just a bare
-      # AuthenticationError.
+      # Outcome::PAUSES names them in full, as TaskFailure#type does.
       # ToolInputRequiredError is a tool inside the agent's chat asking a
       # person something (ADR-023 point 7).
       Outcome.pause?(failure.type)

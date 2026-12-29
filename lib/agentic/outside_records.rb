@@ -55,16 +55,23 @@ module Agentic
       File.join(File.realpath(path), *missing)
     end
 
-    # Compared without regard to case: on a case-insensitive filesystem
+    # Compared without regard to case or to how Unicode composes an accent
+    # (macOS takes both forms for one name): on a case-insensitive filesystem
     # (macOS's default) a part that doesn't exist yet, such as out/Run
     # beside out/run, is the same directory once created. On a
     # case-sensitive one this refuses a few setups it needn't, never one it
     # should
     # @return [Boolean] whether path is root or under it
     def within?(path, root)
-      path = path.downcase
-      root = root.downcase
+      path = comparable(path)
+      root = comparable(root)
       path == root || path.start_with?(root.end_with?(File::SEPARATOR) ? root : root + File::SEPARATOR)
+    end
+
+    def comparable(path)
+      path.unicode_normalize(:nfc).downcase
+    rescue ArgumentError, EncodingError # bytes that aren't valid Unicode
+      path.b.downcase
     end
   end
 end

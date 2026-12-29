@@ -16,7 +16,8 @@ module Agentic
       # @!attribute [r] output
       #   @return [String, nil] the candidate's reply; nil when it didn't complete
       # @!attribute [r] error
-      #   @return [Hash, nil] "type" and "message" when the run failed
+      #   @return [Hash, nil] "type", "message" and, for a fault of the
+      #     machine or network, "environment" when the run failed
       # @!attribute [r] requests
       #   @return [Array<Hash>] every request sent: "hash", "provider", "host", "protocol", "payload"
       # @!attribute [r] parts
@@ -42,10 +43,10 @@ module Agentic
         # The journal line's outcome fields for this run, which
         # {Outcome.classify} reads: the runner records a trial by the same
         # rule the ledger folds it with
-        # @return [Hash{Symbol=>Object}] :event, :error_type, :finish_reason, :truncated
+        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :finish_reason, :truncated
         def outcome_line
           {event: completed? ? "task_succeeded" : "task_failed", error_type: error&.fetch("type", nil),
-           finish_reason: finish_reason, truncated: truncated?}
+           environment: error&.fetch("environment", nil), finish_reason: finish_reason, truncated: truncated?}
         end
 
         # @return [String, nil] why the reply ended, nil when unknown
@@ -112,7 +113,7 @@ module Agentic
         output, error = begin
           [agent.execute(@assembly.prompt(task)).to_s, nil]
         rescue => e
-          [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500]}]
+          [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500], "environment" => EnvironmentalCause.of(e)}.compact]
         end
         Attempt.new(output: output, error: error, requests: recorder.requests,
           parts: exposure(recorder.requests, opened), stats: agent.last_stats,

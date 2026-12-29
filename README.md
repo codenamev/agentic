@@ -766,7 +766,9 @@ survived (ADR-025).
    short allowlist** of causes outside it: a rate limit (429), a server
    error (5xx, 529), a connection failure or timeout, an authentication,
    payment or permission error (401, 402, 403) or another pause for a
-   person, a tool waiting for input, and cancellation. Those are
+   person, a tool waiting for input, cancellation, and a fault of the
+   machine or network wherever it is raised (a full disk, a reset
+   connection). Those are
    **errored**: counted apart, and they move no score. Everything else
    fails the composition, unknown causes included: a 404 for a retired
    model, a 409, 413 or 422, a refusal or content-filter stop, an
@@ -971,9 +973,12 @@ tasks:
   - {id: hard, input: "…", scorer: score.rb, held_out: true}
 ```
 
-A scorer reads `{"task_id", "input", "output"}` as JSON on stdin and prints
-`{"passed": true|false}`. It runs in an empty scratch directory with only
-`PATH` set, so it has no keys and no git history, and its SHA-256 is
+A scorer reads `{"task_id", "input", "output"}` as JSON on stdin. It
+passes with exit status 0 and fails with 1, or writes
+`{"passed": true|false, "detail": …}` to the file `AGENTIC_VERDICT_FILE`
+names. What it prints is never a verdict, since that is often the
+candidate's own text. It runs in an empty scratch directory with a bare
+environment, so it has no keys and no git history, and its SHA-256 is
 taken at the start: a scorer edited mid-trial scores nothing.
 
 A **matrix** names factors and their levels. The first level is the
