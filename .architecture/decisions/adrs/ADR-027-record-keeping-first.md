@@ -122,6 +122,13 @@ Errors from outside the composition (an outage, a timeout) move no score, so som
 * **It holds back only an approved composition,** in favour of the default. On the default it is an alert.
 * **It closes** on any other outcome, on a person's reset, or 15 minutes after the last error (`breaker_cooldown`), so a short outage can't bench an approval for good. After the cooldown, one more error reopens it. The state is computed from the trials, not stored.
 
+### What a counted verdict rests on (recorded 2026-12-29)
+
+* **Scheduled trials.** The runner registers its run in the ledger before it starts: the plan, and each trial's composition, slot and task. The judge's verdict counts only for those trials, and only until the run closes.
+* **A plan within limits.** `proof_limits`, set in configuration (an outside item), is the loosest plan that proves anything: by default alpha 0.05, a minimum gain of 5 points, 30 tasks, 5% errors, no truncation, 180 days, and no underpowered design. E7's rule (a gain significantly above zero, the minimum gain reported separately) needs `min_gain: 0`.
+* **Its missing trials.** An errored trial gives no answer. The outcome must hold with every missing trial against it.
+* **One slot.** Both versions' trials carry the current version's signature, so a candidate may add or drop capabilities.
+
 ### Phase 1 threat model (decided 2026-12-29)
 
 Two adversarial review rounds on Phase 1 kept finding attacks by code running inside agentic's own process. Without a stated threat model, Phase 1 would never end. So:

@@ -266,3 +266,31 @@ Recommended: **A**, plus T2–T4 and the majors. In particular:
 * errors classified by ancestry, plus environmental mappings;
 * a breaker with a cooldown and a probe, counting any errored type and ordered by attempt time;
 * operator messaging.
+
+### Third fix pass (2026-12-29)
+
+The maintainer chose option A. Each fix has a spec in `spec/regression/adr_027_third_pass_spec.rb` that failed before it by assertion, except where noted. The reviewers' reproductions are kept in `adr-027-phase-1/third-pass/repro/`.
+
+| Finding | Fix | Commit |
+|---|---|---|
+| T1, U2, U5, M2, M3, M6 | Selection runs the approved composition or the default; score picks and retirement are removed, and a stored agent can't get around it. The breaker counts any error type but no pauses, orders by attempt time and closes after a cooldown. An approval ends only when its verdict expires or a later verdict on the same candidate disagrees | 1d9115a |
+| T2 | A verdict cites its errored trials, and must hold with each of them against its outcome. The runner and the ledger use one function | 1dd3a14 |
+| T3, M4, M5, U9 | `proof_limits` in configuration, checked when a verdict is recorded. Judge entries must pin the judge. The ledger commands say why a verdict doesn't count, and `approve --verdict` names the one read | 1d9115a, 1dd3a14 |
+| U3 | The runner registers its schedule in the ledger before it starts and closes it after. Only those trials can be judged | 1dd3a14 |
+| U4 | A scorer's verdict is its exit status or a file, never stdout | 37fc3ef |
+| M1, m2, m4 (errors) | Full class names; machine and network faults are recognized by ancestry where they are caught; 408, 425 and 499 are mapped | 37fc3ef |
+| U6, U7, U10 | Journal lines keep their fields through bad bytes; paths compare by normalized Unicode; journaled runs check the workspace on the library path | 37fc3ef |
+| T4, R3-M1, R3-M2, m1, m9 | Only installed gems are named by version; names are looked up per file; top-level methods are followed | 4ad0646 |
+
+**Not taken: hashing every loaded user file** (the alternative for R3-M1 and R3-M2). An identity would then depend on what else the process had loaded, so a trial and the runtime would give one composition two ids, and an approval would never apply. Names built at run time stay invisible, and are documented.
+
+**Found while fixing:** a constant holding a table of lambdas made the identity recurse without end, and two lambdas in one file read through such a constant shared an identity (both 4ad0646).
+
+**Found by the rehearsal of E8 stage B (#170):** a candidate that added, dropped or renamed a capability could never win a valid verdict, because each version's trials landed in a different slot; and a trial folded before its run was registered became a false conflict (both d02a609).
+
+**Left open, none blocking:**
+* U8, a hard link to a record inside the workspace;
+* a captive portal's HTML page on a 200, and Gemini's 400 for an unsupported location, still count as the composition's failure;
+* a clock stepped back during a run voids its verdict (it fails safe);
+* a `Retry-After` above the cap is still waited for, at the cap;
+* N6 and N7: `back_up_legacy` re-reads the ledger on every write, and replay is quadratic.
