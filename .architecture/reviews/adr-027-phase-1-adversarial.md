@@ -188,3 +188,81 @@ The maintainability pass noticed that **runtime selection acts on a promote verd
 5. **X6:** an evaluation never overrides a judge's verdict, and manifest and plan files count only when the ledger already holds the plan.
 
 **Process note:** two rounds in, each fix round closed what was named and left or created something adjacent. The evidence system's attack surface is wide. Recommend-only selection (1) shrinks it more than any single fix, which is why it comes first.
+
+---
+
+## Third pass (2026-12-29, against 80c2e5c..dc52785, under ADR-027's Phase 1 threat model)
+
+**Method:** three reviewers (untrusted input; semantics and operator mistakes; identity, maintainability and scope), with findings classified against the threat model now in ADR-027. Hostile in-process code is recorded as Phase 2. The notes are in `adr-027-phase-1/third-pass/`. The second fix pass's 31 regression specs were verified by the lead to fail on b5473aa by assertion, and `bin/ci-local` passes on four Rubies (1,848 examples).
+
+**Verdict: still not mergeable, but the shape of the problem is now clear.** Two reviewers independently found the same blocker.
+
+### Blockers (Phase 1 classes)
+
+| # | Class | Finding |
+|---|---|---|
+| T1 = U1 = R3-B1 (semantics) | untrusted and operator | **Scores and the breaker still change the running composition with no approval.** Recommend-only closed the verdict path, but `pick_by_score` and the breaker still switch. One untrusted-triggered 400 retires the default for good, and an untried, unjudged candidate runs from then on. With no judges and no approval, `trial --fold` switches production. Three pauses or timeouts bench an approved composition, and an unapproved one runs. This conflicts with ADR-027 ("a person approves any change to the default composition"); ADR-025's integration test asserts the opposite |
+| T2 = R3-B2 | untrusted | **An errored trial drops its task from the verdict.** A candidate that times out on the task it would lose turns an inconclusive into a valid promote (p 0.125 → 0.031) |
+| T3 = R3-B3 = R3-M3 | operator mistake | **No floors on the rules of proof.** `alpha: 1, min_gain: 0` with identical versions gives a valid, approvable promote; so do 1 task, an underpowered run, and `max_errors: 0.9`. A one-field judge entry admits many judges. ADR-027 says Phase 1 refuses these |
+| T4 = R3-B1 (maintainability) | operator change | **`path:` gems, `git:` gems and `gemspec` projects are identified by gem name and version only.** Edited code keeps its id, evidence and approval |
+
+### Major
+* **U3, planted trial journals:** an agent can write forged trial journals into its workspace, under any extension, that `ledger fold` accepts as judged.
+* **U4, model output as the verdict:** a scorer that echoes model output lets that output become the verdict, because the last stdout line is parsed before the exit status.
+* **U2 and semantics M2/M3, the breaker:**
+  * pauses count toward it;
+  * it never closes on its own (no cooldown or probe);
+  * it's ordered by fold time, not by when the attempts happened;
+  * strict alternation of error types never trips it.
+* **Semantics M1, environmental errors charged to the composition:** when raised outside Faraday, `ENOSPC`, `EMFILE`, `Timeout::Error` from user code, `ECONNRESET`, `SocketError`, SSL errors, 408, 425 and 499, and a captive-portal HTML page are all charged.
+* **m4 and semantics, matching by name:** errors are matched by the last segment of the class name, so user and library classes are misfiled.
+* **Semantics M4–M6 and U5/U9, operator messaging:**
+  * nothing explains why verdicts don't count when no judges are configured;
+  * an approval is silently dropped by a newer verdict;
+  * `approve` takes no verdict id.
+* **R3-M1 and R3-M2, identity:** constant scope bleeds across files, and `const_get` and top-level helpers are invisible.
+* **U6:** a journal line that can't be encoded loses its outcome fields.
+* **U7 and U10:** a macOS Unicode-normalization workspace bypass, and no workspace check on the library path.
+
+**Minor:**
+* array constants are dropped;
+* `reset-breaker` accepts an unknown composition;
+* dead code;
+* the breaker isn't recorded in ADR-027;
+* wording fixes;
+* `Retry-After` caps and 503s;
+* the clock stepping back voids a verdict;
+* N5–N7 unchanged.
+
+**Phase 2 (recorded, not blocking):**
+* in-process `approve(by:)` and `reset_breaker(by:)` use a self-asserted identity;
+* the `judges` and `breaker_threshold` settings can be rewritten in-process;
+* the runtime journal is written in-process.
+
+### Held
+* **Injected output stays inert:** newlines, fake `trial_record` lines and JSON-looking text stay inside one escaped line, and `finish_reason` can't be spoofed.
+* **Foreign and conflicting records:** foreign trial ids and plans the ledger doesn't hold are ignored, and conflicting refolds are recorded.
+* **Run artifacts:** an agent can't write `.jsonl`, and the symlink and `..` checks hold.
+* **Hosts and verdicts:** an unknown host is its own value, and verdicts come only from the operator.
+* **Errors:** Faraday-wrapped network errors are errored, and 4xx are failures. `max_errors` 0.05 works.
+* **Plan timing:** an honest fast run can't hit the same-millisecond refusal.
+* **Migration:** it holds both ways against real 0.5.0.
+* **Identity:** stable on Ruby 3.3–4.1 and across paths, with no autoload side effects, and Prism is gone.
+* **Code:** one outcome rule, one verdict rule, one identity module, and a correct registry lock.
+* **Speed:** identity hashing is 2–10× cheaper without Prism.
+
+### The decision this pass forces
+
+The remaining blockers trace to one question: **may anything change the running composition without a person, before E7 passes?** ADR-027 says no, and ADR-025's loop says yes. Options:
+* **A. Default-or-approved only until E7 passes.** Selection runs the approved promotion, if one is valid, unexpired, matches the current identity and is healthy; otherwise it runs the default. Scores and the breaker produce *recommendations and alerts*, never switches. If the breaker holds back an approved composition, selection falls back to the default, never to an unapproved candidate. ADR-025's auto-switching becomes something E7 must earn. This closes T1 and the runtime impact of U2, U3 and the breaker findings.
+* **B. Automatic switching on judged evidence only,** with a minimum count of judged runs, amending ADR-027. Untrusted input still influences which runs fail, so this is weaker.
+
+Recommended: **A**, plus T2–T4 and the majors. In particular:
+* derived verdicts treat missing trials as worst-case for the candidate;
+* floors from configuration, and power recorded in the plan;
+* the runner registers run and trial ids in the ledger before running;
+* the judge's verdict on a separate channel;
+* identity hashes every loaded user file, treating only gems installed under `Gem.path` as libraries;
+* errors classified by ancestry, plus environmental mappings;
+* a breaker with a cooldown and a probe, counting any errored type and ordered by attempt time;
+* operator messaging.
