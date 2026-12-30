@@ -25,14 +25,15 @@ RSpec.describe Agentic::ContentIdentity do
   # pinned: from a checkout it carries a digest of lib/, which every edit changes
   it "gives the same content hash on every supported Ruby" do
     allow(described_class).to receive(:agentic_version).and_return("0.0.0")
-    expect(hash_of(sample::Tool)).to eq("c779b9b633c1aa815458535ecfe06bdbce26df57c2684a1cca0ebf4dd11d2266")
+    expect(hash_of(sample::Tool)).to eq("7bdacaee4acf2f5cc8e15a6e2e5db1fd4a9bddda03f512a8bc3c5cfb5fcbfb90")
   end
 
   it "reads the file of your code, the plain values of the constants it names, and agentic's version" do
     code = described_class.of(sample::Tool)["implementation"]
 
     expect(code["files"]).to eq([Digest::SHA256.file(File.expand_path("../fixtures/content_identity/sample.rb", __dir__)).hexdigest])
-    expect(code["constants"]).to include("ContentIdentitySample::PROMPT" => "Answer in one line.", "ContentIdentitySample::LIMITS" => {"max" => 3, "units" => [":words", "lines"]})
+    # LIMITS holds an Array that could still change, so only its file stands for it
+    expect(code["constants"]).to eq("ContentIdentitySample::PROMPT" => "Answer in one line.")
     expect(code["libraries"]).to eq("agentic" => described_class.agentic_version)
   end
 

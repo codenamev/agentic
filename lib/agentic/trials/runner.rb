@@ -525,7 +525,7 @@ module Agentic
 
       # A verdict whose conditions were cut off by the output limit (#166),
       # or ended in errors, more often than the matrix allows
-      # (max_truncation, max_errors; default 0) compares those, not the
+      # (max_truncation, default 0; max_errors, default 0.05) compares those, not the
       # change, so it is marked invalid whatever its outcome
       def flag_share!(verdict, shares, limit, what)
         over = shares.select { |_, t| t["rate"] > limit }

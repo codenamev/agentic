@@ -15,11 +15,15 @@ module Agentic
   #   Proc's file, or every file defining a method of a class, its mixins,
   #   superclasses up to Object, and its singleton methods;
   # * for each constant those files name (a scan of their text, looked up
-  #   from where the file defines things), its value when it is plain data
-  #   (a String, Symbol, number, true, false, nil, or an Array or Hash of
-  #   those), and for a module or Proc of yours, its files in turn, with no
-  #   depth limit (a lambda that delegates to `Service.call` hashes
-  #   `Service`'s file). A name that several places define is read in each;
+  #   from where the file defines things), the file of yours that defines it,
+  #   in turn, with no depth limit: a lambda that delegates to
+  #   `Service.call`, or looks a handler up in a table of classes, hashes
+  #   their files. A name that several places define is read in each;
+  # * the values of plain-data constants the implementation's own file
+  #   defines (a String, Symbol, number, true, false or nil, or a frozen
+  #   Array or Hash of those), since a file can compute one from another
+  #   (`PROMPT = File.read("prompt.txt")`). Only its own file is sure to be
+  #   loaded, and only a frozen container is sure not to change as it runs;
   # * the file of each top-level method of yours those files call with
   #   parentheses (`helper(x)`);
   # * for code in an installed gem, the gem's name and version. A gem loaded
@@ -42,22 +46,23 @@ module Agentic
   # is registered, not the code already loaded: a file rewritten in place
   # before a lazy registration is read as rewritten. It can't see values a
   # closure captured (two lambdas built by the same code over different
-  # locals hash alike), instance variables or other runtime state, a
-  # constant holding an object that isn't plain data (named by its class
-  # only), a constant not yet loaded (it never triggers autoload or
-  # const_missing, so such a constant is named, not read), a constant or
-  # method reached by a name built at run time (`const_get("S" + x)`, `send`),
-  # a top-level method called without parentheses (it reads like a variable),
-  # methods of objects passed in, monkey patches to classes the files don't
-  # name, or anything read from files, the
-  # environment or the network. Code with no source file (eval'd strings)
+  # locals hash alike), instance variables or other runtime state, a value
+  # computed when another file loaded (from a file, the environment or the
+  # network), what a constant not yet loaded names in its turn beyond its
+  # own file (it never triggers autoload or const_missing: load your code
+  # before registering, in a trial as in production, or the two may
+  # differ; the log says so at info), a constant or method reached by a name
+  # built at run time (`const_get("S" + x)`, `send`), a top-level method
+  # called without parentheses (it reads like a variable), methods of
+  # objects passed in, monkey patches to classes the files don't name, or
+  # anything read from files, the environment or the network as it runs. Code with no source file (eval'd strings)
   # falls back to its compiled instructions, which change with the Ruby
   # version; the identity says so ("unreadable"). Give such parts a
   # distinct name or version when their behaviour changes.
   module ContentIdentity
     # Version of this scheme, part of every hash: a change to it re-keys
     # every capability once, visibly
-    SCHEME = "agentic-files-2"
+    SCHEME = "agentic-files-3"
 
     # Core and standard library directories: not hashed
     STDLIB_DIRS = [RbConfig::CONFIG["rubylibdir"], RbConfig::CONFIG["rubyarchdir"]].compact.map { |dir| File.expand_path(dir) }.freeze
@@ -80,6 +85,9 @@ module Agentic
         return {"scheme" => SCHEME, "implementation" => nil} if implementation.nil?
 
         walk = Walk.new(implementation)
+        unless walk.pending.empty?
+          Agentic.logger.info("Content identity: #{walk.pending.join(", ")} not loaded yet; what they name in turn may be missed. Load your code before registering")
+        end
         {"scheme" => SCHEME, "implementation" => walk.to_h}
       end
 
@@ -96,10 +104,20 @@ module Agentic
         when Proc then of_callable(value)
         when Hash then value.map { |k, v| [k.to_s, plain(v)] }.sort_by(&:first).to_h
         when Array then value.map { |v| plain(v) }
-        when Symbol then ":#{value}"
-        when String, Numeric, true, false, nil then value
+        when Symbol then {"symbol" => value.to_s}
+        when Float then value.finite? ? value : {"float" => value.to_s}
+        when String then value.dup.force_encoding(Encoding::UTF_8).valid_encoding? ? value.dup.force_encoding(Encoding::UTF_8) : {"bytes" => Digest::SHA256.hexdigest(value)}
+        when Integer, true, false, nil then value
         else {"object" => value.class.name}
         end
+      end
+
+      # @param callable [Proc]
+      # @return [Boolean] whether anything says what it does. A composed
+      #   (`f >> g`), curried or `&:name` Proc has neither a source file nor
+      #   instructions of its own, so any two would look the same
+      def identifiable?(callable)
+        !callable.source_location.nil? || (defined?(RubyVM::InstructionSequence) && !RubyVM::InstructionSequence.of(callable).nil?)
       end
 
       # @param file [String]
@@ -169,8 +187,16 @@ module Agentic
         @unreadable = []
         @modules = {}
         @exist = {}
+        @pending = []
+        @own = entry.is_a?(Module) ? entry.ancestors - Object.ancestors + [entry.singleton_class] : []
+        @home = home_of(entry)
         entry.is_a?(Module) ? module_files(entry) : follow(entry)
         @entry = entry_of(entry)
+      end
+
+      # @return [Array<String>] constants named that aren't loaded yet
+      def pending
+        @pending.uniq.sort
       end
 
       # @param callable [Proc, Method, UnboundMethod]
@@ -228,11 +254,28 @@ module Agentic
         [@files[File.expand_path(path)], line] if path
       end
 
+      # The files that define the entry itself: loaded, whatever else is
+      def home_of(entry)
+        return [entry.source_location&.first].compact.map { |path| File.expand_path(path) } unless entry.is_a?(Module)
+
+        methods = @own.flat_map { |owner| (owner.instance_methods(false) + owner.private_instance_methods(false)).map { |name| owner.instance_method(name) } }
+        (methods.map { |method| method.source_location&.first } + [located(entry.name)]).compact.uniq.map { |path| File.expand_path(path) }
+      end
+
+      def located(name)
+        name && Object.const_source_location(name)&.first
+      rescue NameError
+        nil
+      end
+
       # Where in your files a callable or method is defined: its file's
       # digest and its line, so two definitions in one file are told apart
       # (two on one line are not). No paths: the same files give the same
       # identity wherever they live
+      # Only the entry's own: another module's could be loaded or not yet
       def define(owner, name, callable)
+        return unless owner.nil? || @own.include?(owner)
+
         digest = @files[File.expand_path(callable.source_location.first)]
         return unless digest
 
@@ -271,26 +314,35 @@ module Agentic
       def constant(reference, scopes)
         (reference.start_with?("::") ? [Object] : scopes).filter_map { |scope| lookup(scope, reference) }.uniq(&:first).each do |name, value, pending|
           if pending
+            @pending << name
             file(pending, [Object]) if readable?(pending) # not loaded yet: its autoload file
           elsif value.is_a?(Module)
             module_files(value)
-          elsif value.is_a?(Proc)
-            follow(value)
           else
-            @constants[name] = data(value)
+            follow(value) if value.is_a?(Proc)
+            defining_file(name, value)
           end
         end
       end
 
-      # A constant's value as JSON-ready data. Lambdas inside it (a table of
-      # handlers) are read in this walk: one of their own would come back to
-      # the same constant without end
-      def data(value)
+      # The file that defines a constant stands for what it holds: a table of
+      # handlers, an instance, anything that isn't plain data. Its value is
+      # recorded too when the entry's own file defines it
+      def defining_file(name, value)
+        path = located(name)
+        return unless path && readable?(path)
+
+        file(path, name.include?("::") ? scopes_of(Object.const_get(name[/\A.*(?=::)/])) : [Object])
+        @constants[name] = ContentIdentity.plain(value) if @home.include?(File.expand_path(path)) && steady?(value)
+      end
+
+      # Plain data that can't change as the program runs
+      def steady?(value, depth = 0)
         case value
-        when Hash then value.map { |k, v| [k.to_s, data(v)] }.sort_by(&:first).to_h
-        when Array then value.map { |v| data(v) }
-        when Proc then follow(value) || {"proc" => value.source_location&.last}
-        else ContentIdentity.plain(value)
+        when Hash then value.frozen? && depth < 20 && value.all? { |k, v| steady?(k, depth + 1) && steady?(v, depth + 1) }
+        when Array then value.frozen? && depth < 20 && value.all? { |v| steady?(v, depth + 1) }
+        when String, Symbol, Numeric, true, false, nil then true
+        else false
         end
       end
 
@@ -342,12 +394,11 @@ module Agentic
         end
       end
 
-      # A module and the modules it is nested in, innermost first
+      # Where a name used in a module's code is looked up. The modules around
+      # it need no mention: its file names them to open them, so it is read
+      # from each of those too
       def scopes_of(object)
-        mod = object.is_a?(Module) ? object : object.class
-        parts = mod.name.to_s.split("::")
-        nesting = parts.size.downto(1).filter_map { |n| lookup(Object, parts.first(n).join("::"))&.at(1) }.grep(Module)
-        ([mod] + nesting + [Object]).uniq
+        [object.is_a?(Module) ? object : object.class, Object].uniq
       end
 
       def receiver_of(callable)

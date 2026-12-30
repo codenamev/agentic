@@ -591,7 +591,7 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
     end
 
     it "reads an Array constant as data, never as a file to hash (m1)" do
-      load source("cap.rb", "TP_LIST = [\"x\", \"/etc/hosts\"]\nTpCap = ->(x) { TP_LIST.include?(x) }\n")
+      load source("cap.rb", "TP_LIST = [\"x\", \"/etc/hosts\"].freeze\nTpCap = ->(x) { TP_LIST.include?(x) }\n")
 
       expect(identity["implementation"]).to include("constants" => {"TP_LIST" => ["x", "/etc/hosts"]})
       expect(identity.dig("implementation", "files").size).to eq(1)

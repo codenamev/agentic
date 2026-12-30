@@ -61,8 +61,12 @@ module LedgerHelpers
         journal = Agentic::ExecutionJournal.new(path: File.join(run, "trials", "#{trial_id}.jsonl"))
         journal.record(:agent_built, task_id: trial_id, signature: signature, composition_id: composition.id,
           composition: composition.to_h, chosen_by: "trial", reason: "trial")
-        journal.record(:task_succeeded, id: trial_id, task_id: trial_id, description: "t#{index + 1}", output: "x")
-        journal.record(:trial_record, record: {trial_id: trial_id, run_id: run_id, task_id: "t#{index + 1}", scored: true, passed: passed})
+        if passed.nil? # the model gave no answer
+          journal.record(:task_failed, id: trial_id, task_id: trial_id, description: "t#{index + 1}", error: "503", error_type: "Agentic::Errors::LlmServerError")
+        else
+          journal.record(:task_succeeded, id: trial_id, task_id: trial_id, description: "t#{index + 1}", output: "x")
+          journal.record(:trial_record, record: {trial_id: trial_id, run_id: run_id, task_id: "t#{index + 1}", scored: true, passed: passed})
+        end
         journal.record(:plan_completed, plan_id: trial_id, status: "completed")
         ledger.fold(Agentic::ExecutionJournal.replay(path: journal.path))
         ids << trial_id

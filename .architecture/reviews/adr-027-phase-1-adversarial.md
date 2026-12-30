@@ -311,3 +311,35 @@ Run by a separate session with cases this branch's authors haven't seen (#170). 
 **Third run, at ed66fd2:** all 60 cases passed again, and one wrong promotion was left: an untyped error object on a 200, which RubyLLM turns into a 400 of its own making, was charged as a loss. Closing faults one at a time had failed twice, so the maintainer decided the general rule (2026-12-30): **only a trial where the model gave a usable reply can be won or lost.** It is an allowlist of what the model itself can do wrong, so a cause nobody thought of is missing, not lost.
 
 **Fourth run, at 036a1cd: passed.** All five rules hold on the 60 cases, and no extra check gave a wrong recommendation. One item, not blocking: a refusal reached the trial record as a plain error, so it was missing instead of lost. Fixed after the run, with each of the model's own failures now tested from the provider's reply to the trial record.
+
+## Fourth pass (2026-12-30, against dc52785..4534093)
+
+**Method:** three reviewers on isolated copies (untrusted input; evidence and operator mistakes; identity, maintainability and scope), after E8 stage B passed. Notes and reproductions: `adr-027-phase-1/fourth-pass/`. **Verdict of all three: not mergeable yet.** None found a way for planted evidence to win a verdict.
+
+Every fix has a spec in `spec/regression/adr_027_fourth_pass_spec.rb` that failed on 4534093. The reviewers also showed that twelve third-pass fixes could be reverted with the suite green. Each of 53 fixes from both passes was then reverted on its own: a spec catches 52, and the last turned out to be code nothing needed, now deleted.
+
+| Finding | Severity | Fix |
+|---|---|---|
+| A reply the provider aborted on a 200 (finish reason `error`, `abort`, a cancelled Response, a blocked Gemini prompt) was a loss, enough for a valid wrong promote | blocker | A trial's finish reason goes through an allowlist too |
+| An edit to a class in a table of handlers, or behind an instance constant, kept its identity and approval | blocker | A constant stands for the file that defines it. Its value counts too, for plain data in the implementation's own file |
+| One failed call ended an approval for good (found twice): it named the model asked for, not the one that answers | blocker | The last model is read from answers only |
+| The live prompt repeated the instructions under "Background", and no tool was in the identity (found twice) | major | Instructions are sent once, the identity is digested from the agent itself, and tools are part of it |
+| A stored agent ran another task's instructions (`store: true`) | major | It is reused only when what it is told matches; its store may not be in a workspace |
+| A scorer's leftover child could hold it past its timeout or rewrite its verdict | major | The scorer's process group ends with it |
+| One unscored answer voided a reject; without a ledger it was a loss | major | It is missing, like an errored trial |
+| The identity depended on whether an autoloaded constant had loaded, or on a cache | major | Definitions and values only from what is sure to be loaded and frozen |
+| Procs with no source shared one identity; ordinary constants crashed registration | major | The first are refused; the second no longer recorded by value |
+| A reject recorded after the clock stepped back didn't end the approval | major | The ledger's own order decides |
+| "In force" for approvals that can't run | major | `approve` refuses parts assembly has no place for; the runner prints the slot, and a matrix may name it |
+| Copies of a prompt counted as tasks; a trial's rate limits held back production; two Gemini models couldn't be compared | major | Refused; left out of the breaker; the model is part of a request's hash |
+| Minor: replaced approvals returned, a reject's worst case, a model that changed mid-run, percent values, dates in the future, deep nesting, docs | minor | Fixed |
+
+**Simplified:** the constant-value walk, the lookup through enclosing modules, and the backtrace check for unreadable replies are gone.
+
+**Left open, none blocking:**
+* a live task wraps its input in `Task#build_prompt`, which a trial doesn't send and the identity doesn't cover (documented);
+* a scorer that runs a candidate's code as this user can be attacked by code that leaves its process group: contain it;
+* a run killed with SIGKILL stays open, so trials planted under its ids would count as judged if someone folds them; no verdict follows;
+* taking a judge off the list and putting it back changes which verdicts count;
+* running a proof again until it promotes finds chance winners (26% in 20 runs of two equal versions at 40 tasks). `ledger approve` says how many verdicts there were;
+* `answered` repeats `!errored` on a trial record.

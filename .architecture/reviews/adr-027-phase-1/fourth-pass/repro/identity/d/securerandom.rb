@@ -1,0 +1,1 @@
+X = ->(i) { SecureRandom.hex }

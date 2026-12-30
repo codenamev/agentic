@@ -4,7 +4,7 @@ A Ruby gem, library and CLI, for agents that assemble themselves from small, reu
 
 ## What's New in v0.5.0
 
-- **Agents learn from their runs.** Every task's agent is assembled from the capability registry, and the journal records what it ran with and why (`agent_built`). A ledger folds journals into a score per composition, and the next run picks from that evidence: a composition that failed gives way to an untried one, and winners are promoted. See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
+- **Agents learn from their runs.** Every task's agent is assembled from the capability registry, and the journal records what it ran with and why (`agent_built`). A ledger folds journals into a score per composition, and the next run picked from that evidence. (Since then, only a person changes what runs: the evidence recommends, and you approve.) See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
 - **Cost on the record.** Journal lines carry the model and the USD cost when RubyLLM can price them, on failures as well as successes.
 - **`agentic ledger`** shows scores and promotions, folds journals by hand, and forgets or resets evidence.
 - **Breaking:** assembly is on by default (opt out with `assembly: false` / `--no-assembly`), and the parallel `Learning` stack is gone. The journal and the ledger replace it. Details are in the [CHANGELOG](CHANGELOG.md#050---2026-12-21).
@@ -582,24 +582,26 @@ so changed code never inherits old evidence. It covers the specification,
 its rules' code, and what the implementation is (`Agentic::ContentIdentity`):
 the bytes of every file of yours that defines it (a lambda's file, or the
 files defining a class's methods, its mixins', superclasses' and singleton
-methods), where in them each definition sits, the value of each plain-data
-constant those files name (a prompt in a constant counts), the files of the
-top-level methods they call with parentheses, and, followed with no depth limit, the files
-of your own modules and lambdas they name (a lambda that delegates to
-`Service.call` hashes `Service`'s file). Code in an installed gem is named
+methods), where in them each definition sits, and, followed with no
+depth limit, the files that define the constants they name (a lambda that
+calls `Service.call`, or looks a handler up in a table of classes, hashes
+those files) and the top-level methods they call with parentheses. The
+plain-data constants in the implementation's own file count by value too
+(`PROMPT = File.read("prompt.txt")`), an Array or Hash only when frozen.
+A composed, curried or `&:name` Proc is refused: nothing says what it does. Code in an installed gem is named
 by the gem's name and version, so an upgrade gives a new identity. A gem
 loaded with `path:` or `git:`, and your own project's `gemspec`, count as
 your code: their files are read. agentic's own code is named by its
 version, plus a digest of its files when it runs from a checkout. Core and
 the standard library are left out. A composed capability's hash covers its
 `compose_fn` and its parts' hashes. File bytes, not compiled code, so the
-hash is the same on Ruby 3.3 to 4.1, unless your code names a library that
-is a gem on one of them and not on another (`csv`). It is over-sensitive by
+hash is the same on Ruby 3.3 to 4.1, unless your code names a library whose
+gem version differs between them (`csv`, `json`). It is over-sensitive by
 design: any edit to such a file gives a new identity, a re-proof rather
 than inherited evidence. **What it can't see:** values a closure captured,
-instance variables and other runtime state, constants holding objects that
-aren't plain data, constants not yet loaded (named, never loaded to be
-hashed), names built at run time (`const_get("S" + x)`, `send`), top-level methods
+instance variables and other runtime state, a value computed when another file
+loaded, what a constant not yet loaded names in its turn (load your code
+before registering, in a trial as in production), names built at run time (`const_get("S" + x)`, `send`), top-level methods
 called without parentheses, methods of objects passed in, monkey patches to classes your files don't name, and
 code with no source file (eval'd code falls back to compiled instructions,
 which change with the Ruby version). It reads the files when the capability
@@ -692,7 +694,7 @@ result = provider.execute(data: { sales: [120, 90, 143] })
 ## How agentic learns from its runs
 
 Every run is a hypothesis about which parts do the job. Agentic records
-what each task ran with, scores it, and starts the next run from what
+what each task ran with, scores it, and shows you what
 survived (ADR-025).
 
 1. **Seed.** Give a goal, and optionally the models you are willing to try:
@@ -1063,9 +1065,9 @@ can share a ledger), holding:
   measure the limit rather than the change. Output limits and reasoning
   settings are part of what a verdict is valid for. A truncated reply is a
   failure, as the ledger counts it;
-* `errored` when the run ended in an error that isn't the composition's
-  (an outage, a timeout). An errored run is left out of the pass rates and
-  the verdict's trials, and if a condition's error rate exceeds the
+* `errored` when the model gave no usable reply, whatever the cause. Such a
+  run, like one the judge couldn't score, is `missing`: left out of the pass
+  rates, cited by the verdict and tested against its outcome, and if a condition's error rate exceeds the
   matrix's `max_errors` (default 0.05, written into the plan) its
   verdict is marked invalid, for the same reason as truncation;
 * a validity limit (`validity.days`; a verdict holds until it expires);

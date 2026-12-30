@@ -308,6 +308,10 @@ module Agentic
 
     def validate_implementation!(capability, provider)
       implementation = provider.implementation if provider.respond_to?(:implementation)
+      if implementation.is_a?(Proc) && !ContentIdentity.identifiable?(implementation)
+        raise ArgumentError, "#{capability.name}'s implementation has no source of its own (a composed, curried or method Proc), " \
+          "so a change to it couldn't be seen: wrap it in a lambda"
+      end
       return if implementation.nil? || implementation.is_a?(Proc) || implementation.is_a?(Class)
 
       raise ArgumentError, "#{capability.name}'s implementation must be a Proc or a Class, got #{implementation.class}"

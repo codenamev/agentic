@@ -190,11 +190,11 @@ module Agentic
       # verdict (with 0, P(valid) over 200 requests is 37% at a 0.5% error rate)
       DEFAULT_MAX_ERRORS = 0.05
 
-      # @return [Float] the share of a condition's runs that may end in an
-      #   error (an outage, a timeout: no answer) before its verdict is
+      # @return [Float] the share of a condition's runs that may end without
+      #   an answer from the model, or without a score, before its verdict is
       #   marked invalid; {DEFAULT_MAX_ERRORS} unless declared. It is
-      #   declared in the analysis plan. Errored runs are left out of the
-      #   pass rates and of the verdict's trials either way (Outcome)
+      #   declared in the analysis plan. Such runs are left out of the
+      #   pass rates, and the verdict cites them as missing
       def max_errors
         (@data["max_errors"] || DEFAULT_MAX_ERRORS).to_f
       end
