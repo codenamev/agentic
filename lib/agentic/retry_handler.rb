@@ -1,7 +1,18 @@
 # frozen_string_literal: true
 
 module Agentic
-  # Handles retrying operations with configurable backoff strategies
+  # Handles retrying operations with configurable backoff strategies.
+  #
+  # RetryHandler is agentic's one retry layer for LLM calls (ADR-027 point
+  # 6): RubyLLM's own retries are off, and an error it gives up on is
+  # marked {Errors::LlmError#retries_exhausted!}, so the task failure it
+  # becomes is not retryable and PlanOrchestrator doesn't retry it again.
+  # By default a persistent 429 or 5xx costs at most 4 HTTP attempts per
+  # task, with about 7 s of backoff (1, 2 and 4 s, with 25% jitter), or
+  # longer when a rate limit's Retry-After asks for it (capped at 60 s per
+  # wait).
+  # Authentication, invalid-request, refusal, parse, tool-input and
+  # tool-round errors are never retried (ADR-009).
   class RetryHandler
     # @return [Integer] The maximum number of retry attempts
     attr_reader :max_retries
@@ -27,6 +38,8 @@ module Agentic
     # @param after_retry [Proc, nil] Optional block to run after each retry
     # @option backoff_options [Float] :base_delay The base delay in seconds
     # @option backoff_options [Float] :jitter_factor The jitter factor (0.0-1.0)
+    # @option backoff_options [Float] :max_retry_after Longest Retry-After
+    #   honoured, in seconds (default 60)
     def initialize(
       max_retries: 3,
       retryable_errors: [Errors::LlmTimeoutError, Errors::LlmRateLimitError, Errors::LlmServerError, Errors::LlmNetworkError],
@@ -40,7 +53,8 @@ module Agentic
       @backoff_strategy = backoff_strategy
       @backoff_options = {
         base_delay: 1.0,
-        jitter_factor: 0.25
+        jitter_factor: 0.25,
+        max_retry_after: 60.0
       }.merge(backoff_options)
       @before_retry = before_retry
       @after_retry = after_retry
@@ -60,11 +74,11 @@ module Agentic
         # Waiting on a person, not a failure: never retry or rewrap it
         raise
       rescue => e
-        error = e.is_a?(Errors::LlmError) ? e : Errors::LlmError.new(e.message, context: {original_error: e.class.name})
+        error = e.is_a?(Errors::LlmError) ? e : Errors::LlmError.new(e.message, context: {original_error: e.class.name, environment: EnvironmentalCause.of(e)})
 
         if retryable?(error) && attempt <= max_retries
-          delay = calculate_backoff_delay(attempt)
-          Agentic.logger.info("Retry #{attempt}/#{max_retries} for error: #{error.message}. Waiting #{delay.round(2)}s before retrying.")
+          delay = wait_for(error, calculate_backoff_delay(attempt))
+          Agentic.logger.info("Retry #{attempt}/#{max_retries} for error: #{safe(error)}. Waiting #{delay.round(2)}s before retrying.")
 
           @before_retry&.call(attempt: attempt, error: error, delay: delay)
           sleep(delay)
@@ -72,10 +86,12 @@ module Agentic
 
           retry
         else
-          if attempt > max_retries
-            Agentic.logger.error("Max retries (#{max_retries}) exceeded for error: #{error.message}")
+          if retryable?(error)
+            Agentic.logger.error("Max retries (#{max_retries}) exceeded for error: #{safe(error)}")
+            # This is the one retry layer: nothing above retries it again
+            error.retries_exhausted!
           else
-            Agentic.logger.error("Non-retryable error: #{error.message}")
+            Agentic.logger.error("Non-retryable error: #{safe(error)}")
           end
 
           raise error
@@ -84,6 +100,12 @@ module Agentic
     end
 
     private
+
+    # @param error [Errors::LlmError]
+    # @return [String] the error's message with secrets removed
+    def safe(error)
+      error.respond_to?(:safe_message) ? error.safe_message : Security::Config.sanitizer.sanitize_error(error.message)
+    end
 
     # Determines if an error is retryable
     # @param error [StandardError] The error to check
@@ -98,6 +120,20 @@ module Agentic
           error.instance_of?(retryable).to_s
         end
       end
+    end
+
+    # The wait before a retry: the backoff, or the Retry-After a rate limit
+    # asked for when that is longer, capped at backoff_options[:max_retry_after]
+    # (60 s by default) so a provider can't park a task indefinitely
+    # @param error [Errors::LlmError]
+    # @param backoff [Float]
+    # @return [Float] seconds
+    def wait_for(error, backoff)
+      asked = error.respond_to?(:retry_after) ? error.retry_after : nil
+      return backoff unless asked.is_a?(Numeric) && asked.positive?
+
+      capped = [asked.to_f, @backoff_options[:max_retry_after].to_f].min
+      (capped > backoff) ? capped : backoff
     end
 
     # Calculates the backoff delay for a given attempt

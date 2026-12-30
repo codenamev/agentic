@@ -303,7 +303,7 @@ RSpec.describe Agentic::AgentAssemblyEngine do
       expect(agent).to be_a(Agentic::Agent)
       expect(agent.role).to eq(task.agent_spec.name)
       expect(agent.purpose).to eq(task.agent_spec.description)
-      expect(agent.backstory).to eq(task.agent_spec.instructions)
+      expect(agent).to have_attributes(instructions: task.agent_spec.instructions, backstory: nil)
       expect(agent.capabilities.keys).to include("text_generation", "web_search")
     end
 

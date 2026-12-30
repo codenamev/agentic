@@ -395,6 +395,25 @@ RSpec.describe Agentic::LlmClient do
           expect(result.success?).to be true
           expect(calls).to eq(2)
         end
+
+        # ADR-027 point 6: with RubyLLM's retries off, RetryHandler retries
+        # the default path too, and every attempt is kept for the journal
+        it "is retried on the default path, keeping every attempt with its outcome" do
+          calls = 0
+          allow(openai_client).to receive(:run) do
+            calls += 1
+            raise faraday_429 if calls == 1
+            success_response
+          end
+
+          result = subject.complete(messages)
+
+          expect(result.success?).to be true
+          expect(subject.last_attempts.map { |a| a.slice("attempt", "outcome", "error_type") }).to eq([
+            {"attempt" => 1, "outcome" => "error", "error_type" => "Agentic::Errors::LlmRateLimitError"},
+            {"attempt" => 2, "outcome" => "ok", "error_type" => nil}
+          ])
+        end
       end
 
       context "when rate limit error occurs" do
@@ -437,7 +456,7 @@ RSpec.describe Agentic::LlmClient do
       it "logs the sanitized message, not the raw one" do
         subject.complete(messages)
 
-        expect(Agentic.logger).to have_received(:error).with(a_string_including("[REDACTED_API_KEY]"))
+        expect(Agentic.logger).to have_received(:error).with(a_string_including("[REDACTED_API_KEY]")).at_least(:once)
         expect(Agentic.logger).not_to have_received(:error).with(a_string_including("sk-abcdefghijklmnop1234"))
       end
 

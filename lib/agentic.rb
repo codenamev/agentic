@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "zeitwerk"
 
 # Zeitwerk is the single code loader for this gem: every constant under
@@ -49,11 +50,38 @@ module Agentic
     #   (default 50, AGENTIC_TOOL_CALLS); nil removes the limit
     attr_accessor :tool_calls
 
-    # @return [Array<Hash{Symbol=>String,nil}>] Models assembly may try
-    #   besides the run's own, as {model:, provider:} (provider nil lets
+    # @return [Array<Hash{Symbol=>String,nil}>] Models besides the run's own
+    #   that assembly shows evidence for and a person can approve, as {model:, provider:} (provider nil lets
     #   RubyLLM resolve it). Empty by default; AGENTIC_CANDIDATE_MODELS
     #   (comma-separated model names) sets it (ADR-025 point 5)
     attr_reader :candidate_models
+
+    # @return [Integer] consecutive errored attempts, of any type, that open
+    #   a composition's health breaker (CompositionLedger::Entry#breaker).
+    #   Default 3, AGENTIC_BREAKER_THRESHOLD
+    attr_reader :breaker_threshold
+
+    # @return [Integer] seconds after its latest error that an open breaker
+    #   lets an approved composition be tried again. Default 900,
+    #   AGENTIC_BREAKER_COOLDOWN
+    attr_reader :breaker_cooldown
+
+    # @return [Array<Hash{String=>Object}>] the judges whose verdicts count
+    #   (ADR-027's first outside item). Each entry pins one judge by at
+    #   least the {JUDGE_FIELDS} of its identity; the trial runner prints
+    #   the entry to paste. A verdict's judge matches an entry when it has
+    #   every field the entry lists, with the same value. A verdict by any
+    #   other judge is recorded but never counted: it neither recommends nor
+    #   revokes. Empty by default, so nothing counts until a person lists a
+    #   judge
+    attr_reader :judges
+
+    # @return [ProofLimits] the loosest plan a counted verdict may rest on
+    attr_reader :proof_limits
+
+    # Identity fields every entry in {#judges} must have. "model" may be nil
+    # (a judge that uses none), and so may no other
+    JUDGE_FIELDS = %w[version assertions_sha256 scorers model].freeze
 
     # Turns model names and {model:, provider:} hashes (String or Symbol
     # keys) into {model:, provider:} hashes, dropping blanks
@@ -81,7 +109,58 @@ module Agentic
       @tool_rounds = tool_limit_from_env("AGENTIC_TOOL_ROUNDS", RubyLlmChat::DEFAULT_TOOL_ROUNDS)
       @tool_calls = tool_limit_from_env("AGENTIC_TOOL_CALLS", RubyLlmChat::DEFAULT_TOOL_CALLS)
       self.candidate_models = ENV["AGENTIC_CANDIDATE_MODELS"].to_s.split(",")
+      self.judges = []
+      self.proof_limits = {}
+      self.breaker_threshold = ENV.fetch("AGENTIC_BREAKER_THRESHOLD", 3)
+      self.breaker_cooldown = ENV.fetch("AGENTIC_BREAKER_COOLDOWN", 900)
       @ruby_llm_settings = []
+    end
+
+    # @param count [Integer, String] at least 1
+    # @return [void]
+    # @raise [Errors::ConfigurationError] for anything else
+    def breaker_threshold=(count)
+      @breaker_threshold = positive_integer("breaker_threshold", count)
+    end
+
+    # @param seconds [Integer, String] at least 1
+    # @return [void]
+    # @raise [Errors::ConfigurationError] for anything else
+    def breaker_cooldown=(seconds)
+      @breaker_cooldown = positive_integer("breaker_cooldown", seconds)
+    end
+
+    # @param entries [Array<Hash>] judge identities whose verdicts count; see
+    #   {#judges}
+    # @return [void]
+    # @raise [ArgumentError] for an entry that isn't a Hash with every one of
+    #   {JUDGE_FIELDS}: a looser one could list judges nobody looked at
+    def judges=(entries)
+      @judges = Array(entries).map do |entry|
+        entry = entry.is_a?(Hash) ? JSON.parse(JSON.generate(entry)) : {}
+        missing = JUDGE_FIELDS.reject { |field| entry.key?(field) && (field == "model" || !entry[field].nil?) }
+        unless missing.empty?
+          raise ArgumentError, "a judge entry pins its #{JUDGE_FIELDS.join(", ")} (model may be nil); this one lacks #{missing.join(", ")}. " \
+            "`agentic trial` prints the entry for a suite's judge"
+        end
+
+        entry.freeze
+      end.freeze
+    end
+
+    # @param limits [ProofLimits, Hash{Symbol=>Object}] a Hash changes only
+    #   the limits it names from ProofLimits' defaults
+    # @return [void]
+    # @raise [ArgumentError] for an unknown limit or a value that isn't one
+    def proof_limits=(limits)
+      @proof_limits = limits.is_a?(ProofLimits) ? limits : ProofLimits.new(**limits.to_h.transform_keys(&:to_sym))
+    end
+
+    # @param identity [Hash, nil] a verdict's judge
+    # @return [Boolean] whether it matches an entry in {#judges}
+    def judge_listed?(identity)
+      identity = identity.to_h
+      judges.any? { |entry| entry.all? { |key, value| identity.key?(key) && identity[key] == value } }
     end
 
     # @param models [Array<String, Hash>] model names, or {model:, provider:} hashes
@@ -114,6 +193,10 @@ module Agentic
     # global configuration with agentic's OpenAI credentials laid over it,
     # then every {#ruby_llm} block. The global configuration is untouched.
     #
+    # RubyLLM's own retries are off (max_retries 0, after the blocks):
+    # agentic's RetryHandler is the one retry layer, and every attempt it
+    # makes is journaled (ADR-027 point 6, #164).
+    #
     # A custom base URL always gets its own OpenAI key (the agentic token, or
     # a placeholder local endpoints ignore), so a key from RubyLLM's global
     # configuration is never sent to another host.
@@ -129,6 +212,7 @@ module Agentic
           config.openai_api_key = access_token || "local"
         end
         @ruby_llm_settings.each { |settings| settings.call(config) }
+        config.max_retries = 0
       end
     end
 
@@ -177,6 +261,13 @@ module Agentic
     end
 
     private
+
+    def positive_integer(name, given)
+      value = Integer(given.to_s, exception: false)
+      return value if value&.positive?
+
+      raise Errors::ConfigurationError, "#{name} must be a positive integer, got #{given.inspect}"
+    end
 
     # @param name [String] environment variable holding the limit
     # @param default [Integer] limit when the variable is unset or blank
@@ -318,8 +409,16 @@ module Agentic
       @agent_store = PersistentAgentStore.new(configuration.agent_store_path, registry)
       @agent_assembly_engine = AgentAssemblyEngine.new(registry, @agent_store)
 
-      # Register standard capabilities
-      Capabilities.register_standard_capabilities
+      # The standard capabilities are defaults: they never replace one
+      # already registered, so they can't conflict with yours. An error in
+      # one still mustn't leave assembly half-built for the process: it is
+      # raised once, after the system is up.
+      failed = begin
+        Capabilities.register_standard_capabilities
+        nil
+      rescue => e
+        e
+      end
 
       initialize_security
 
@@ -328,6 +427,28 @@ module Agentic
       @agent_capability_registry = registry
 
       logger.info("Initialized agent assembly system")
+      if failed
+        logger.error("Registering the standard capabilities failed: #{failed.message}")
+        raise failed
+      end
+    end
+  end
+
+  # Returns agent assembly to its state before {.initialize_agent_assembly}:
+  # an empty capability registry, and no agent store or assembly engine.
+  # The next call that needs assembly starts it again, standard capabilities
+  # included. For test suites, and for processes that register their
+  # capabilities from scratch; agents already built keep theirs.
+  #
+  # @example Start every spec from a fresh registry (spec_helper.rb)
+  #   RSpec.configure { |c| c.before { Agentic.reset_assembly! } }
+  # @return [void]
+  def self.reset_assembly!
+    ASSEMBLY_LOCK.synchronize do
+      AgentCapabilityRegistry.instance.clear
+      @agent_capability_registry = nil
+      @agent_store = nil
+      @agent_assembly_engine = nil
     end
   end
 

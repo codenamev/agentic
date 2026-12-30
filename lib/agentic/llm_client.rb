@@ -5,7 +5,11 @@ require "json"
 
 module Agentic
   # Sends chat turns to an LLM through RubyLLM, with retries, a shared rate
-  # limiter, and typed errors, and returns LlmResponse objects
+  # limiter, and typed errors, and returns LlmResponse objects.
+  #
+  # RetryHandler is the only retry layer (ADR-027 point 6, #164): RubyLLM's
+  # own retries are off in agentic's context. Every attempt of the last call
+  # is kept in {#last_attempts}, which the journal records.
   class LlmClient
     # @return [RubyLlmChat] Builds and runs each turn's RubyLLM::Chat
     attr_reader :transport
@@ -15,6 +19,11 @@ module Agentic
 
     # @return [LlmConfig] Model, provider and sampling settings for every turn
     attr_reader :config
+
+    # @return [Array<Hash>] every HTTP attempt of the last {#complete}:
+    #   "attempt", "outcome" ("ok" or "error"), "error_type", "model" and
+    #   "cost" (nil when unknown)
+    attr_reader :last_attempts
 
     # Initializes a new LlmClient
     # @param config [LlmConfig] The configuration for the LLM
@@ -33,6 +42,7 @@ module Agentic
       @transport = transport || RubyLlmChat.from_configuration(configuration)
       @config = config
       @last_turn = nil
+      @last_attempts = []
 
       # Convert retry_config to RetryHandler
       @retry_handler = if retry_config.respond_to?(:to_handler)
@@ -71,7 +81,8 @@ module Agentic
       request[:tools] = false unless tools
       stream = (stream_callback && output_schema) ? stream_callback : nil
 
-      execution_method = use_retries ? method(:with_retry) : method(:without_retry)
+      @last_attempts = []
+      execution_method = use_retries ? method(:with_retry) : method(:attempt)
 
       if @limiter
         @limiter.acquire { execution_method.call(request, fail_on_error, stream) }
@@ -89,17 +100,43 @@ module Agentic
     # @return [LlmResponse] The structured response from the LLM
     def with_retry(request, fail_on_error, stream_callback)
       retry_handler.with_retry do
-        without_retry(request, fail_on_error, stream_callback)
+        # Raise every failure, so RetryHandler sees it and can retry it
+        attempt(request, true, stream_callback)
       end
+    rescue Errors::LlmRefusalError => e
+      raise if fail_on_error
+
+      LlmResponse.refusal(e.refusal_message, e, turn: @last_turn)
     rescue Errors::LlmError => e
-      # If we get here, we've exhausted retries or hit a non-retryable error
-      if e.respond_to?(:log_securely)
-        e.log_securely(Agentic.logger)
-      else
-        safe_message = Security::Config.sanitizer.sanitize_error("Failed after retries: #{e.message}")
-        Agentic.logger.error(safe_message)
-      end
+      # Retries are exhausted or the error isn't retryable; each attempt
+      # already logged its error, sanitized
       handle_error(e, fail_on_error)
+    end
+
+    # One attempt, recorded in {#last_attempts}
+    # @param request [Hash] RubyLlmChat#run arguments
+    # @param fail_on_error [Boolean]
+    # @param stream_callback [Proc, nil]
+    # @return [LlmResponse]
+    def attempt(request, fail_on_error, stream_callback)
+      response = without_retry(request, fail_on_error, stream_callback)
+      note_attempt(response.respond_to?(:error) ? response.error : nil)
+      response
+    rescue Errors::ToolInputRequiredError
+      raise
+    rescue => e
+      note_attempt(e)
+      raise
+    end
+
+    # @param error [Exception, nil]
+    # @return [void]
+    def note_attempt(error)
+      turn = @last_turn
+      cost = turn.cost if turn.respond_to?(:cost)
+      @last_attempts << {"attempt" => @last_attempts.size + 1, "outcome" => error ? "error" : "ok",
+                         "error_type" => error&.class&.name, "model" => turn.respond_to?(:model) ? turn.model : nil,
+                         "cost" => cost.is_a?(Numeric) ? cost : nil}
     end
 
     # Executes the API call without retries
@@ -137,7 +174,7 @@ module Agentic
         return handle_error(typed, fail_on_error)
       end
 
-      error = Errors::LlmError.new("Unexpected error in LLM request: #{e.message}", context: {error_class: e.class.name})
+      error = Errors::LlmError.new("Unexpected error in LLM request: #{e.message}", context: {error_class: e.class.name, environment: EnvironmentalCause.of(e)})
       Agentic.logger.error("#{error.safe_message}\n#{Array(e.backtrace).join("\n")}")
       handle_error(error, fail_on_error)
     end

@@ -65,7 +65,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a web search capability
@@ -108,7 +108,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a data analysis capability
@@ -173,7 +173,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a code generation capability
@@ -244,7 +244,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a summarization capability
@@ -312,7 +312,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a brainstorming capability
@@ -385,7 +385,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a structured extraction capability
@@ -469,7 +469,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         private

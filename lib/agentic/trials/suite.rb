@@ -116,6 +116,10 @@ module Agentic
         ids = @tasks.map(&:id)
         errors << "every task needs an id" if ids.any?(&:empty?)
         errors << "task ids repeat: #{ids.tally.select { |_, n| n > 1 }.keys.join(", ")}" if ids.uniq.size != ids.size
+        copies = @tasks.group_by { |task| task.input.to_s.strip }.values.select { |same| same.size > 1 }
+        copies.each do |same|
+          errors << "tasks #{same.map(&:id).join(", ")} have the same input: a copy is no more evidence (use --repetitions to run a task again)"
+        end
         @tasks.each do |task|
           errors << "task #{task.id} has neither assertions nor a scorer" if task.assertions.empty? && task.scorer.nil?
           bad = task.assertions.reject { |a| a.is_a?(Hash) && ASSERTION_TYPES.include?(a["type"].to_s) }

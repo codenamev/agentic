@@ -38,7 +38,7 @@ RSpec.describe Agentic::Trials::Judge do
     path = scorer(<<~RUBY)
       $stdin.read
       git = system("git", "log", "-1", out: File::NULL, err: File::NULL)
-      puts JSON.generate("passed" => true, "detail" => {"env" => ENV.keys.sort, "pwd" => Dir.pwd, "git" => git})
+      File.write ENV.fetch("AGENTIC_VERDICT_FILE"), JSON.generate("passed" => true, "detail" => {"env" => ENV.keys.sort, "pwd" => Dir.pwd, "git" => git})
     RUBY
     judge, task = judge_for([{"id" => "t", "input" => "x", "scorer" => path}])
     ENV["TRIAL_SPEC_SECRET"] = "must-not-leak"

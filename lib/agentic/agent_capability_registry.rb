@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+require "json"
 require "singleton"
 
 module Agentic
@@ -19,33 +21,82 @@ module Agentic
 
     attr_reader :capabilities, :providers
 
+    # The content hash of a capability (ADR-027 point 2): its
+    # specification, its rules' code, and what its implementation is
+    # ({ContentIdentity}: the bytes of your source files that define it and
+    # its ancestors, the values of the plain-data constants they name, and
+    # the name and version of any installed gem, agentic included, its code
+    # lives in). The same on every Ruby from 3.3 to 4.1. For what it can't see
+    # (values a closure captured, runtime state), see ContentIdentity.
+    # @param capability [CapabilitySpecification]
+    # @param provider [CapabilityProvider, nil]
+    # @param composition [Hash, nil] for a composed capability: its
+    #   compose_fn's identity and its dependencies' content hashes
+    # @return [String] SHA-256 hex digest
+    def self.content_hash(capability, provider, composition: nil)
+      spec = JSON.parse(JSON.generate(capability.to_h))
+      identity = {"spec" => spec, "rules" => ContentIdentity.plain(capability.rules),
+                  "implementation" => composition || ContentIdentity.of(provider&.implementation)}
+      Digest::SHA256.hexdigest(JSON.generate(identity))
+    end
+
     def initialize
       @capabilities = {}
       @providers = {}
+      @hashes = {}
+      @standard = {}
+      # The conflict check and the write it guards happen as one step
+      @lock = Mutex.new
     end
 
-    # Register a capability with the registry
+    # @param name [String]
+    # @param version [String]
+    # @return [Boolean] whether the name and version hold a standard
+    #   capability (a default your registration would replace)
+    def standard?(name, version)
+      @standard.dig(name, version) == true
+    end
+
+    # Register a capability with the registry. Registering the same content
+    # again is a no-op; different content under a name and version already
+    # registered is refused (ADR-027 point 7).
+    #
+    # The gem's standard capabilities (Capabilities.register_standard_capabilities)
+    # are defaults, registered with standard: true. A default fills a free
+    # name and version and never replaces anything. Your registration of a
+    # name and version a default holds replaces the default, so the
+    # README's examples (their own text_generation 1.0.0) work whether
+    # they run before or after assembly starts. The replacement has its own
+    # content hash, so it is a new composition identity and inherits none
+    # of the default's evidence. Content you registered is never replaced.
+    #
     # @param capability [CapabilitySpecification] The capability to register
     # @param provider [CapabilityProvider] The provider of the capability
-    # @return [CapabilitySpecification] The registered capability
-    def register(capability, provider)
+    # @param standard [Boolean] true only for the gem's standard capabilities
+    # @return [CapabilitySpecification] The registered capability (for a
+    #   default that found the name and version taken, the one that holds it)
+    # @raise [Errors::CapabilityConflictError] for different content under
+    #   a name and version you already registered
+    # @raise [ArgumentError] for an implementation that isn't a Proc or a
+    #   Class: none other can run, or be told apart by its code
+    def register(capability, provider, standard: false)
       validate_capability!(capability)
+      validate_implementation!(capability, provider)
+      hash = self.class.content_hash(capability, provider)
+      captured = ContentIdentity.captured(provider&.implementation) unless standard
+      if captured&.any?
+        Agentic.logger.warn("#{capability.name} v#{capability.version} uses #{captured.join(", ")} from the code around its lambda. " \
+          "The value isn't part of the capability's identity: when it changes, register a new version, or old evidence and approvals carry over")
+      end
+      @lock.synchronize { store(capability, provider, hash, standard: standard) }
+    end
 
-      # Store by name and version
-      # Delete before storing so a re-registered version moves to the end of
-      # insertion order, which is how get_latest_version breaks ties.
-      @capabilities[capability.name] ||= {}
-      @capabilities[capability.name].delete(capability.version)
-      @capabilities[capability.name][capability.version] = capability
-
-      # Track the provider
-      @providers[capability.name] ||= {}
-      @providers[capability.name][capability.version] = provider
-
-      # Log the registration
-      Agentic.logger.info("Registered capability: #{capability.name} v#{capability.version}")
-
-      capability
+    # @param name [String]
+    # @param version [String, nil] nil for the latest
+    # @return [String, nil] the registered capability's content hash
+    def content_hash(name, version = nil)
+      version ||= get_latest_version(name)
+      @hashes.dig(name, version)
     end
 
     # Get a capability by name and version
@@ -198,24 +249,77 @@ module Agentic
         end
       )
 
-      # Register the composed capability
-      register(composed_capability, composed_provider)
+      # Register the composed capability. Its identity is its compose_fn
+      # and its parts' content hashes: the provider above is the same
+      # wrapper for every composition
+      validate_capability!(composed_capability)
+      identity = {"scheme" => ContentIdentity::SCHEME, "compose_fn" => ContentIdentity.of_callable(compose_fn),
+                  "dependencies" => dependencies.map { |dep| [dep[:name], dep[:version], content_hash(dep[:name], dep[:version])] }}
+      hash = self.class.content_hash(composed_capability, nil, composition: identity)
+      @lock.synchronize { store(composed_capability, composed_provider, hash, standard: false) }
     end
 
     # Clear all registered capabilities
     # @return [void]
     def clear
-      @capabilities = {}
-      @providers = {}
+      @lock.synchronize do
+        @capabilities = {}
+        @providers = {}
+        @hashes = {}
+        @standard = {}
+      end
     end
 
     private
+
+    # Stores a capability under its content hash, by the rules in {#register}
+    def store(capability, provider, hash, standard:)
+      name = capability.name
+      version = capability.version
+      existing = @hashes.dig(name, version)
+      if existing && existing != hash
+        return @capabilities[name][version] if standard && !standard?(name, version)
+        raise Errors::CapabilityConflictError.new(name, version) unless standard?(name, version) && !standard
+
+        Agentic.logger.info("#{name} v#{version} replaces the standard capability of that name and version")
+      end
+
+      (@hashes[name] ||= {})[version] = hash
+      (@standard[name] ||= {})[version] = standard && (existing.nil? || standard?(name, version))
+
+      # Store by name and version
+      # Delete before storing so a re-registered version moves to the end of
+      # insertion order, which is how get_latest_version breaks ties.
+      @capabilities[name] ||= {}
+      @capabilities[name].delete(version)
+      @capabilities[name][version] = capability
+
+      # Track the provider
+      @providers[name] ||= {}
+      @providers[name][version] = provider
+
+      # Log the registration
+      Agentic.logger.info("Registered capability: #{name} v#{version}")
+
+      capability
+    end
 
     def validate_capability!(capability)
       # Validate the capability specification
       raise "Capability must be a CapabilitySpecification" unless capability.is_a?(CapabilitySpecification)
       raise "Capability name cannot be empty" if capability.name.nil? || capability.name.empty?
       raise "Capability version cannot be empty" if capability.version.nil? || capability.version.empty?
+    end
+
+    def validate_implementation!(capability, provider)
+      implementation = provider.implementation if provider.respond_to?(:implementation)
+      if implementation.is_a?(Proc) && !ContentIdentity.identifiable?(implementation)
+        raise ArgumentError, "#{capability.name}'s implementation has no source of its own (a composed, curried or method Proc), " \
+          "so a change to it couldn't be seen: wrap it in a lambda"
+      end
+      return if implementation.nil? || implementation.is_a?(Proc) || implementation.is_a?(Class)
+
+      raise ArgumentError, "#{capability.name}'s implementation must be a Proc or a Class, got #{implementation.class}"
     end
 
     def get_latest_version(name)

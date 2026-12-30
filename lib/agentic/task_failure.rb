@@ -30,6 +30,10 @@ module Agentic
     #   price it; nil when unknown (never a false zero)
     attr_reader :cost
 
+    # @return [String, nil] "timeout", "network" or "machine" when the error
+    #   came from there ({EnvironmentalCause}), not from the composition
+    attr_reader :environment
+
     # Initializes a new task failure
     # @param message [String] The failure message
     # @param type [String] The type of failure
@@ -38,8 +42,9 @@ module Agentic
     # @param pause [Hash, nil] {questions:, chat_state:} of a tool-level pause
     # @param model [String, nil] The model the agent ran on, when known
     # @param cost [Float, nil] USD the attempt spent, when known
+    # @param environment [String, nil] see {#environment}
     # @return [TaskFailure] A new task failure instance
-    def initialize(message:, type:, context: {}, retryable: nil, pause: nil, model: nil, cost: nil)
+    def initialize(message:, type:, context: {}, retryable: nil, pause: nil, model: nil, cost: nil, environment: nil)
       @message = sanitize_message(message)
       @type = type
       @timestamp = Time.now
@@ -48,6 +53,7 @@ module Agentic
       @pause = pause
       @model = model
       @cost = cost
+      @environment = environment
     end
 
     # Whether the originating error declared itself retryable
@@ -106,15 +112,26 @@ module Agentic
       new(
         message: exception.message,
         type: exception.class.name,
-        retryable: exception.respond_to?(:retryable?) ? exception.retryable? : nil,
+        retryable: retryable_from(exception),
         pause: pause_from(exception),
         model: model,
         cost: cost,
+        environment: EnvironmentalCause.of(exception),
         context: context.merge(
           backtrace: safe_backtrace
         )
       )
     end
+
+    # @param exception [Exception]
+    # @return [Boolean, nil] the exception's own verdict; false once
+    #   RetryHandler, the one retry layer, already retried it (ADR-027 point 6)
+    def self.retryable_from(exception)
+      return false if exception.respond_to?(:retries_exhausted?) && exception.retries_exhausted?
+
+      exception.respond_to?(:retryable?) ? exception.retryable? : nil
+    end
+    private_class_method :retryable_from
 
     # @param exception [Exception]
     # @return [Hash, nil] The tool-level pause the exception carries
