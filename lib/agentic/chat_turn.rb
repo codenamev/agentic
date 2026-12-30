@@ -59,8 +59,12 @@ module Agentic
 
     # @return [String, nil] why the reply ended, as RubyLLM normalized it
     #   ("stop", "max_tokens", "tool_calls", ...); nil when unknown.
-    #   "max_tokens" means the reply was cut off by the output limit
+    #   "max_tokens" means the reply was cut off by the output limit, and
+    #   "prompt_blocked" that Gemini rejected the prompt, so nothing answered
     def finish_reason
+      body = provider_body
+      return "prompt_blocked" if body&.dig("promptFeedback", "blockReason") && Array(body["candidates"]).empty?
+
       reason = message.respond_to?(:finish_reason) ? message.finish_reason : nil
       reason&.to_s
     end

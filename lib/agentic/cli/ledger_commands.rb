@@ -92,6 +92,12 @@ module Agentic
         by = options[:by] || ENV["USER"]
         approval = ledger.approve(signature, composition_id, by: by.to_s, verdict_id: options[:verdict])
         say "Approved #{composition_id} for #{signature} (verdict #{approval["verdict_id"]}, by #{approval["by"]})"
+        say "It runs for tasks in that slot, on a model the run uses or lists in candidate_models, while its parts, instructions, settings and tools are what was proved"
+        earlier = ledger.lookup(signature).verdicts.select { |v| v.candidate == composition_id }.map(&:outcome).tally
+        return if earlier.values.sum < 2
+
+        say "Note: #{earlier.values.sum} verdicts were decided on it (#{earlier.map { |outcome, n| "#{n} #{outcome}" }.join(", ")}). " \
+          "Proving again until one promotes finds chance winners"
       rescue ArgumentError => e
         raise Thor::Error, e.message
       end
@@ -164,7 +170,7 @@ module Agentic
         return "no longer in force" unless standing&.in_force(approval)
         return "superseded by a later approval" unless standing.promotion.id == approval["verdict_id"]
 
-        standing[approval["composition_id"]]&.breaker ? "in force, held back by its health breaker: the default runs" : "in force"
+        standing[approval["composition_id"]]&.breaker ? "in force, held back by its health breaker: the default runs" : "in force, where the task's slot and what was proved match"
       end
 
       def format_entry(entry, standing)

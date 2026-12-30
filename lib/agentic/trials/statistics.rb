@@ -38,7 +38,7 @@ module Agentic
         # (Runner, max_errors), and a verdict has to survive them (#verdict).
         @missing = Hash.new { |h, task| h[task] = Hash.new(0) }
         records.each do |r|
-          next @missing[r["task_id"]][r["condition_id"]] += 1 if r["errored"]
+          next @missing[r["task_id"]][r["condition_id"]] += 1 if r["missing"] || r["errored"]
 
           cell = @counts[r["task_id"]][r["condition_id"]]
           cell[0] += 1 if r["passed"] == true
@@ -99,11 +99,12 @@ module Agentic
       # reject when p <= alpha and the change hurts, or when the interval's
       # upper end falls short of min_gain; otherwise inconclusive.
       #
-      # An errored trial is missing, not lost, so a version that times out on
-      # the task it would lose must not gain by it. When trials are missing,
-      # the test runs again with each of them against the outcome: for a
-      # promote, the candidate's as fails and the current version's as
-      # passes; for a reject, the reverse. "worst_case_outcome" is what that
+      # A trial the model didn't answer, or the judge couldn't score, is
+      # missing, not lost, and a version that times out on the task it would
+      # lose must not gain by it. When trials are missing, the test runs again
+      # with each of them against the outcome: for a promote, the candidate's
+      # as fails and the current version's as passes; for a reject, each
+      # version's as passes and as fails (its interval can widen either way). "worst_case_outcome" is what that
       # says; a verdict that differs from it rests on its missing trials
       # ({missing_problem}).
       #
@@ -128,7 +129,7 @@ module Agentic
         return nil unless verdict["missing"] && verdict["worst_case_outcome"] != verdict["outcome"]
 
         "its outcome (#{verdict["outcome"]}) doesn't survive its #{verdict["missing"]} missing trial#{"s" if verdict["missing"] > 1} " \
-          "(errors, no answer): at worst it is #{verdict["worst_case_outcome"]}"
+          "(no answer, or no score): at worst it is #{verdict["worst_case_outcome"]}"
       end
 
       # An interval of zero width (every task gave the same difference, as
@@ -234,7 +235,9 @@ module Agentic
       def worst_case(outcome, current, candidate, min_gain, alpha)
         case outcome
         when "promote" then compare(current, candidate, min_gain, alpha, {current => 1, candidate => 0})["outcome"]
-        when "reject" then compare(current, candidate, min_gain, alpha, {current => 0, candidate => 1})["outcome"]
+        when "reject"
+          [0, 1].product([0, 1]).map { |a, b| compare(current, candidate, min_gain, alpha, {current => a, candidate => b})["outcome"] }
+            .find { |other| other != outcome } || outcome
         else outcome
         end
       end

@@ -101,8 +101,8 @@ module Agentic
     # @!attribute [r] trial_ids
     #   @return [Array<String>] the trials the totals were computed from
     # @!attribute [r] last_model
-    #   @return [String, nil] the model its latest trial that named one
-    #     reported (the model that answered)
+    #   @return [String, nil] the model that answered its latest trial that
+    #     got an answer. A failed call only names the model it asked for
     # @!attribute [r] breaker
     #   @return [Hash, nil] when its latest attempts all errored, at least
     #     LegacyConfiguration#breaker_threshold of them, the last within
@@ -112,7 +112,8 @@ module Agentic
     #     one more error after the cooldown opens it again. A pause for a
     #     person (ADR-023) is their turn, not a fault, and doesn't count.
     #     Attempts are ordered by when they happened, not when they were
-    #     folded. An open breaker holds an approved composition back, in
+    #     folded, and a trial run's don't count: they say nothing about
+    #     production. An open breaker holds an approved composition back, in
     #     favour of the default, and is an alert on any other
     Entry = Data.define(:composition_id, :composition, :runs, :successes, :failures, :declines, :evaluated,
       :unjudged, :set_aside, :truncated, :errored, :tokens, :cost, :last_seen, :trial_ids, :last_model, :breaker) do
@@ -150,7 +151,7 @@ module Agentic
       # @param now [Time]
       # @return [Array<Verdict>]
       def recommendations(now = Time.now)
-        latest.values.select { |verdict| verdict.promotes?(now) }.sort_by(&:decided_at)
+        latest.values.select { |verdict| verdict.promotes?(now) }.sort_by { |verdict| verdicts.index(verdict) }
       end
 
       # The most recent of {#recommendations}. It changes nothing by itself:
@@ -162,22 +163,18 @@ module Agentic
         recommendations(now).last
       end
 
-      # The verdict the latest approval in force cites
-      # ({CompositionLedger#approve}). An approval stays in force until its
-      # verdict expires or stops counting, or a later counted verdict on the
-      # same candidate disagrees (a reject or an inconclusive). That ends it
-      # for good: if a still later one promotes again, a person approves
-      # again. A later verdict that agrees, or one on another candidate,
-      # doesn't end it: a person changes what runs by approving something
-      # else.
+      # The verdict the latest approval cites ({CompositionLedger#approve}),
+      # while that approval is in force. It stays in force until its verdict
+      # expires or stops counting, or a later counted verdict on the same
+      # candidate disagrees (a reject or an inconclusive). That ends it for
+      # good: if a still later one promotes again, a person approves again.
+      # A later verdict that agrees, or one on another candidate, doesn't end
+      # it: a person changes what runs by approving something else. Doing so
+      # replaces the approval before it, which never comes back by itself.
       # @param now [Time]
       # @return [Verdict, nil]
       def promotion(now = Time.now)
-        approvals.reverse_each do |approval|
-          verdict = in_force(approval, now)
-          return verdict if verdict
-        end
-        nil
+        approvals.last && in_force(approvals.last, now)
       end
 
       # @param approval [Hash]
@@ -393,8 +390,8 @@ module Agentic
     # It is recorded invalid, so it decides nothing, when:
     # * it cites no trials, or trials the ledger doesn't hold;
     # * a cited trial ran neither its current nor its candidate
-    #   composition, or comes from another slot, or wasn't judged (one that
-    #   errored is missing, and allowed);
+    #   composition, or comes from another slot, or wasn't judged (one the
+    #   model didn't answer or the judge couldn't score is missing, and allowed);
     # * none of its trials ran the candidate;
     # * it doesn't name its judge, or the model identity the candidate ran
     #   on (model["candidate"]: requested, provider, host, ...);
@@ -465,6 +462,12 @@ module Agentic
           raise ArgumentError, "verdict #{verdict_id} doesn't recommend #{composition_id} any more: #{verdict.id} does. Read it, then approve that one"
         end
 
+        placed = data["compositions"].dig(composition_id, "parts") || []
+        unless placed.empty?
+          raise ArgumentError, "#{composition_id} can't run outside a trial: assembly has no place for its #{placed.map { |p| "#{p["kind"]} #{p["id"]}" }.join(", ")}. " \
+            "Put that text in the agent's instructions or a capability, and prove that"
+        end
+
         approval = {"id" => "a-#{SecureRandom.uuid}", "signature" => signature, "composition_id" => composition_id,
                     "verdict_id" => verdict.id, "by" => by.to_s.strip, "approved_at" => now}
         data["approvals"][approval["id"]] = approval
@@ -496,7 +499,7 @@ module Agentic
     # @param signature [String, nil] only this signature's
     # @return [Array<Hash>] approvals, oldest first
     def approvals(signature: nil)
-      read["approvals"].values.select { |a| signature.nil? || a["signature"] == signature }.sort_by { |a| a["approved_at"] }
+      read["approvals"].values.select { |a| signature.nil? || a["signature"] == signature }
     end
 
     # @param signature [String, nil] only this signature's
@@ -573,9 +576,10 @@ module Agentic
       entries = trials.group_by { |_, t| t["composition_id"] }.to_h do |id, pairs|
         [id, entry(id, data["compositions"][id], pairs, resets.select { |r| r["composition_id"] == id })]
       end
-      verdicts = verdicts.map { |v| Verdict.from_h(v) }.sort_by(&:decided_at)
+      # In the order the ledger recorded them: a clock may step back
+      verdicts = verdicts.map { |v| Verdict.from_h(v) }
       Standing.new(signature: signature, entries: entries, verdicts: verdicts,
-        approvals: data["approvals"].values.select { |a| a["signature"] == signature }.sort_by { |a| a["approved_at"] },
+        approvals: data["approvals"].values.select { |a| a["signature"] == signature },
         counted: verdicts.select { |v| configuration.judge_listed?(v.judge) }.map(&:id))
     end
 
@@ -598,7 +602,7 @@ module Agentic
     def warn_ended_approvals(before, after, verdict)
       return unless before
 
-      before.approvals.each do |approval|
+      before.approvals.last(1).each do |approval|
         next unless before.in_force(approval) && !after.in_force(approval)
 
         Agentic.logger.warn("Ledger: approval #{approval["id"]} by #{approval["by"]} of #{approval["composition_id"]} is no longer in force: " \
@@ -626,7 +630,7 @@ module Agentic
       {"ran another composition" => ->(t) { !ran.include?(t["composition_id"]) },
        "are from another slot" => ->(t) { t["signature"] != verdict.signature },
        "were set aside (see each trial's set_aside)" => ->(t) { t["passed"].nil? && t["set_aside"] },
-       "were not judged" => ->(t) { t["passed"].nil? && !t["errored"] && !t["set_aside"] }}.each do |reason, bad|
+       "were not judged" => ->(t) { t["passed"].nil? && !missing?(t) && !t["set_aside"] }}.each do |reason, bad|
         n = held.count(&bad)
         problems << "#{n} of its trials #{reason}" if n.positive?
       end
@@ -656,9 +660,15 @@ module Agentic
 
     def error_problems(held, limit)
       held.group_by { |t| t["composition_id"] }.filter_map do |id, trials|
-        errored = trials.count { |t| t["errored"] }
-        "#{errored} of #{trials.size} trials of #{id} errored, above its plan's #{(limit * 100).round(1)}%" if errored.fdiv(trials.size) > limit
+        lost = trials.count { |t| missing?(t) }
+        "#{lost} of #{trials.size} trials of #{id} got no answer or no score, above its plan's #{(limit * 100).round(1)}%" if lost.fdiv(trials.size) > limit
       end
+    end
+
+    # A trial that is no evidence either way: the model didn't answer, or the
+    # judge couldn't score the answer of a trial its run scheduled
+    def missing?(trial)
+      trial["errored"] || (trial["completed"] && trial["passed"].nil? && !trial["run_id"].nil? && !trial["set_aside"])
     end
 
     def outcome_problems(verdict, held, stored)
@@ -675,7 +685,7 @@ module Agentic
     # runner computed it. A rule that states no alpha proves nothing (0)
     def derived_verdict(verdict, held, rule, seed)
       records = held.map do |t|
-        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "errored" => t["errored"]}
+        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "missing" => missing?(t)}
       end
       conditions = [verdict.current, verdict.candidate].map { |id| Trials::Design::Condition.new(id: id, levels: {}) }
       stats = Trials::Statistics.new(records, conditions: conditions, factors: [], seed: Integer(seed || 0), resamples: 0)
@@ -884,7 +894,7 @@ module Agentic
     def entry(id, composition, pairs, resets = [])
       covered = resets.flat_map { |r| Array(r["trials"]) }.to_h { |trial_id| [trial_id, true] }
       trials = pairs.map(&:last)
-      ordered = trials.each_with_index.sort_by { |t, index| [t["at"] || t["recorded_at"] || "", t["recorded_at"] || "", index] }.map(&:first)
+      ordered = trials.each_with_index.sort_by { |t, index| [attempted_at(t), index] }.map(&:first)
       runs = trials.reject { |t| t["declined"] || t["passed"].nil? }
       tokens = trials.filter_map { |t| t["tokens"] }
       costs = trials.filter_map { |t| t["cost"] }
@@ -897,7 +907,7 @@ module Agentic
         truncated: trials.count { |t| t["truncated"] }, errored: trials.count { |t| t["errored"] },
         tokens: tokens.empty? ? nil : tokens.sum, cost: costs.empty? ? nil : costs.sum,
         last_seen: trials.map { |t| t["at"].to_s }.max, trial_ids: pairs.map(&:first),
-        last_model: ordered.reverse.find { |t| t["model"] }&.fetch("model"), breaker: breaker(ordered.reject { |t| covered[t["id"]] })
+        last_model: ordered.reverse.find { |t| t["model"] && (t["completed"] || t["truncated"]) }&.fetch("model"), breaker: breaker(ordered.reject { |t| covered[t["id"]] || t["chosen_by"] == "trial" })
       )
     end
 
@@ -907,10 +917,16 @@ module Agentic
       streak = recent.reject { |t| Outcome.pause?(t["error_type"]) }.reverse.take_while { |t| t["errored"] }
       return nil if streak.size < configuration.breaker_threshold
 
-      latest = time(streak.first["at"] || streak.first["recorded_at"])
-      return nil if latest && Time.now - latest > configuration.breaker_cooldown
+      return nil if Time.now - attempted_at(streak.first) > configuration.breaker_cooldown
 
-      {"error_types" => streak.map { |t| t["error_type"] }.uniq.sort, "count" => streak.size, "since" => streak.last["at"] || streak.last["recorded_at"]}
+      {"error_types" => streak.map { |t| t["error_type"].to_s }.uniq.sort, "count" => streak.size, "since" => attempted_at(streak.last).utc.iso8601(3)}
+    end
+
+    # When an attempt happened: its journal's word, but never later than the
+    # ledger received it (a fast clock, or a line that says so)
+    def attempted_at(trial)
+      received = time(trial["recorded_at"]) || Time.at(0)
+      [time(trial["at"]) || received, received].min
     end
 
     # trial id => {passed:, source:, run_id:} from a journal's trial_record

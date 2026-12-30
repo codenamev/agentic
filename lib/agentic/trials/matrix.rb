@@ -121,6 +121,15 @@ module Agentic
         design_type == "verdict"
       end
 
+      # The runtime slot the evidence is for (Composition.signature: the
+      # task's role and requirement names, e.g. "writer:summarize+text_generation"),
+      # when the capabilities alone don't give it: a task's requirements always
+      # include text_generation, and leave out a capability's own dependencies
+      # @return [String, nil]
+      def slot
+        @data["slot"]&.to_s
+      end
+
       # @return [Hash{String=>Float}] "main" and, when declared, "interaction"
       def effect_of_interest
         value = @data["effect_of_interest"]
@@ -235,9 +244,20 @@ module Agentic
           "max_truncation must be 0 or more and below 1" => [@data["max_truncation"] || 0, ->(v) { v >= 0 && v < 1 }],
           "ceiling must be above 0.5, up to 1" => [@data["ceiling"] || 0.9, ->(v) { v > 0.5 && v <= 1 }],
           "floor must be 0 or more and below 0.5" => [@data["floor"] || 0.1, ->(v) { v >= 0 && v < 0.5 }],
+          "effect_of_interest must be above 0, up to 1 (0.1 is 10 points)" => [effect("main"), ->(v) { v.positive? && v <= 1 }],
+          "effect_of_interest.interaction must be above 0, up to 1" => [effect("interaction"), ->(v) { v.positive? && v <= 1 }],
+          "difference_sd must be above 0, up to 1" => [@data["difference_sd"] || PLANNING_SD, ->(v) { v.positive? && v <= 1 }],
+          "baseline_pass_rate must be above 0 and below 1" => [@data["baseline_pass_rate"] || 0.5, ->(v) { v.positive? && v < 1 }],
           "validity.days must be above 0" => [validity["days"], ->(v) { v.positive? }]
         }
         checks.filter_map { |message, (value, ok)| "#{message}, got #{value.inspect}" unless value.is_a?(Numeric) && ok.call(value) }
+      end
+
+      # A declared effect as written, or a value that passes when there is none
+      def effect(name)
+        declared = @data["effect_of_interest"]
+        declared = {"main" => declared} unless declared.is_a?(Hash) || declared.nil?
+        (declared || {}).fetch(name, 1)
       end
 
       def factor_errors(factor)

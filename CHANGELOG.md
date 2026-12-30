@@ -50,6 +50,14 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - An underpowered plan's message says how many tasks it needs
 - **Breaking: matrix settings are range-checked.** `alpha`, `min_gain`, `max_errors`, `max_truncation`, `ceiling`, `floor` and `validity.days` outside the ranges a comparison can mean are refused
 - `--workspace` is also refused when it holds trial output (`trials/*/manifest.json`)
+- **Breaking: an assembled agent is told its instructions once.** Assembly also copied them into the backstory, so a live agent's prompt had a `Background:` section that neither the trial nor the composition's identity had. The identity is now digested from the agent itself, and a stored agent told anything else isn't reused
+- **Breaking: the tools in `LegacyConfiguration#tools` are part of a composition's identity**, by name and code
+- **Only a reply that ended normally, or at a known limit or filter, is an answer.** A trial's finish reason must be `stop`, `max_tokens`, `tool_calls` or `content_filter`; one the provider aborted, cancelled or didn't explain is missing. So is an answer the judge couldn't score: it no longer voids the verdict by itself, and no longer counts as a loss without a ledger
+- A failed call no longer ends an approval: the model a composition last ran on is read from answers only. A trial run's errors don't open the breaker, and an attempt's date can't be later than the ledger received it
+- Verdicts and approvals count in the order the ledger recorded them, whatever the clock did. A new approval replaces the one before it for good. `ledger approve` refuses a composition assembly can't run, and says how many verdicts were decided on it
+- **Breaking: a suite that repeats an input is refused**, and `effect_of_interest`, `difference_sd` and `baseline_pass_rate` are range-checked. A verdict is invalid when more than one model answered for a version. A matrix may name its `slot`. Request hashes include the model, so two models whose provider names them in the URL (Gemini) can be compared
+- A scorer runs in its own process group, killed when it ends or times out, so a child it leaves behind can't hold it up or rewrite its verdict
+- Output nested more than 100 deep no longer breaks a journal line
 
 ### Added
 - `Agentic::ProofLimits` and `LegacyConfiguration#proof_limits`: the loosest plan a counted verdict may rest on. The plan records its smallest detectable effect and whether it is underpowered

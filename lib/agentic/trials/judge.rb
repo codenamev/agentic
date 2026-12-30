@@ -88,6 +88,8 @@ module Agentic
       def score(task, output)
         return {"passed" => nil, "detail" => nil, "error" => "the run did not complete"} if output.nil?
 
+        output = output.dup.force_encoding(Encoding::UTF_8).scrub("?")
+
         verdicts = []
         verdicts << run_assertions(task, output) unless task.assertions.empty?
         verdicts << run_scorer(task, output) if task.scorer
@@ -122,24 +124,40 @@ module Agentic
           file = File.join(dir, "verdict-#{SecureRandom.hex(8)}.json")
           env = {"PATH" => ENV.fetch("PATH", "/usr/bin:/bin"), "HOME" => dir, "AGENTIC_VERDICT_FILE" => file,
                  "GIT_DIR" => File.join(dir, "no-git"), "GIT_CEILING_DIRECTORIES" => dir}
-          Open3.popen3(env, *command, chdir: dir, unsetenv_others: true) do |stdin, stdout, stderr, thread|
-            # Read while it runs: a full pipe would block it until the timeout
+          # Its own process group, so nothing it starts outlives it: a leftover
+          # child could hold the pipes open past the timeout, or rewrite the
+          # verdict. (Code that leaves the group, run as this user, could
+          # still; a scorer that runs a candidate's code should contain it.)
+          Open3.popen3(env, *command, chdir: dir, unsetenv_others: true, pgroup: true) do |stdin, stdout, stderr, thread|
+            # Both ways while it runs: a full pipe would block it, or us
+            writer = Thread.new { feed(stdin, payload) }
             readers = [stdout, stderr].map { |io| Thread.new { io.read } }
-            begin
-              stdin.write(JSON.generate(payload))
-              stdin.close
-            rescue Errno::EPIPE
-              nil # it didn't read its input; its status still counts
-            end
-            unless thread.join(@timeout)
-              Process.kill("KILL", thread.pid)
-              readers.each(&:kill)
-              return nil
-            end
-            out, err = readers.map(&:value)
-            Finished.new(stdout: out, stderr: err[0, 500], status: thread.value.exitstatus, written: (File.read(file) if File.file?(file)))
+            finished = thread.join(@timeout)
+            kill_group(thread.pid)
+            texts = readers.map { |reader| reader.join(PIPE_GRACE) ? reader.value : "" }
+            [writer, *readers].each(&:kill)
+            return nil unless finished
+
+            Finished.new(stdout: texts[0], stderr: texts[1][0, 500], status: thread.value.exitstatus, written: (File.read(file) if File.file?(file)))
           end
         end
+      end
+
+      # Seconds to wait for a finished judge's pipes to close
+      PIPE_GRACE = 1
+      private_constant :PIPE_GRACE
+
+      def feed(stdin, payload)
+        stdin.write(JSON.generate(payload))
+        stdin.close
+      rescue Errno::EPIPE, IOError
+        nil # it didn't read its input; its status still counts
+      end
+
+      def kill_group(pid)
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil # nothing left in it
       end
 
       def verdict(finished)

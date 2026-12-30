@@ -8,7 +8,7 @@ module Agentic
     # sees every payload RubyLLM renders, after all formatting, just
     # before it would be sent (RubyLLM::Chat#before_request).
     #
-    # Each request is hashed as Trials.digest({provider, host, payload}).
+    # Each request is hashed as Trials.digest({provider, host, model, payload}).
     # #render stops at the first request, before anything is sent, so a
     # dry run builds every condition's request without calling the model.
     class Subject
@@ -35,13 +35,14 @@ module Agentic
         # failed to load, a reply that isn't the provider's or an exception
         # on the way are none, whatever caused them: the version wasn't
         # tested. A reply that was cut off, filtered, refused or malformed is
-        # the model's own. A blank one is too, if the provider says it was
-        # finished.
+        # the model's own, and so is a blank one the provider says is finished.
+        # A reply that ended for any reason not in {ANSWERED}, or for none
+        # (the provider aborted it, ran out of resources, cancelled it), isn't.
         # @return [Boolean]
         def answered?
           return model_failed || truncated? if error
 
-          !output.nil? && !(output.strip.empty? && finish_reason.nil?)
+          !output.nil? && Subject::ANSWERED.include?(finish_reason)
         end
 
         # @return [Boolean] whether the candidate returned a whole reply. A
@@ -78,6 +79,10 @@ module Agentic
         end
       end
 
+      # Finish reasons, as RubyLLM normalizes them on every protocol, of a
+      # reply the model ended itself or a limit or filter cut short
+      ANSWERED = %w[stop max_tokens tool_calls content_filter].freeze
+
       # Errors the model's own reply causes, by class. Every other error means
       # no usable reply came back, unknown causes included: a cause missing
       # here can only make a verdict harder to reach, never decide one
@@ -101,8 +106,11 @@ module Agentic
         attr_reader :requests
 
         # @param dry [Boolean] stop at the first request
-        def initialize(dry: false)
+        # @param model [String, nil] the model asked for: some providers name
+        #   it in the URL, not in the payload
+        def initialize(dry: false, model: nil)
           @dry = dry
+          @model = model
           @requests = []
         end
 
@@ -111,7 +119,7 @@ module Agentic
         # @return [void]
         def call(payload, info)
           payload = JSON.parse(JSON.generate(payload))
-          identity = {"provider" => info[:provider], "host" => info[:host], "payload" => payload}
+          identity = {"provider" => info[:provider], "host" => info[:host], "model" => @model, "payload" => payload}
           @requests << {"hash" => Trials.digest(identity), "provider" => info[:provider], "host" => info[:host],
                         "protocol" => info[:protocol], "payload" => payload}
           throw DRY_RUN if @dry
@@ -133,7 +141,7 @@ module Agentic
       # @return [Hash] the request ("hash", "provider", "host", "payload", ...)
       # @raise [Errors::TrialRefusedError] when no request was rendered
       def render(task)
-        recorder = RequestRecorder.new(dry: true)
+        recorder = RequestRecorder.new(dry: true, model: @assembly.model)
         agent = build_agent(recorder, tools)
         catch(RequestRecorder::DRY_RUN) { agent.execute(@assembly.prompt(task)) }
         recorder.requests.first || raise(Errors::TrialRefusedError, "#{@assembly.condition.label}: no request was rendered for #{task.id}")
@@ -143,7 +151,7 @@ module Agentic
       # @param task [Suite::Task]
       # @return [Attempt]
       def run(task)
-        recorder = RequestRecorder.new
+        recorder = RequestRecorder.new(model: @assembly.model)
         opened = Hash.new(0)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         agent = nil

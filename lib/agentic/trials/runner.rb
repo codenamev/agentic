@@ -219,7 +219,9 @@ module Agentic
         say "Judge: #{JSON.generate(judge.identity)}"
         return unless @matrix.verdict?
 
-        problems = @configuration.proof_limits.problems(plan.to_h)
+        limits = @configuration.proof_limits
+        problems = limits.problems(plan.to_h) + limits.validity_problems(Time.now + @matrix.validity["days"] * 86_400)
+        say "Evidence goes to the slot #{signature(Assembly.new(@matrix, Design.conditions(@matrix).first))}: an approval applies to tasks in that slot"
         say "This run's verdict won't count: #{problems.join("; ")} (see c.proof_limits)" unless problems.empty?
         say_unlisted(judge)
       end
@@ -318,6 +320,8 @@ module Agentic
       # versions' trials carry the current version's; a slot is a label
       # (ADR-027 point 3). In any other design each condition has its own
       def signature(assembly)
+        return @matrix.slot if @matrix.slot
+
         assembly = Assembly.new(@matrix, Design.conditions(@matrix).first) if @matrix.verdict?
         Composition.signature(assembly.capabilities.map { |c| c["name"] }, assembly.role)
       end
@@ -358,6 +362,8 @@ module Agentic
           "passed" => outcome["passed"] == true,
           "failed" => outcome["failed"],
           "scored" => !verdict["passed"].nil?,
+          # No evidence either way: no answer, or an answer the judge couldn't score
+          "missing" => outcome["errored"] || (outcome["completed"] && verdict["passed"].nil?),
           "error" => attempt.error, "judge_detail" => verdict["detail"], "judge_error" => verdict["error"],
           "validity" => validity, "duration" => attempt.duration,
           "output" => attempt.output, "requests" => attempt.requests.map { |r| r.slice("hash", "provider", "host", "protocol", "payload") }
@@ -445,17 +451,18 @@ module Agentic
       def section(records, conditions)
         stats = Statistics.new(records, conditions: conditions, factors: @matrix.factors, seed: @seed)
         result = {"tasks" => records.map { |r| r["task_id"] }.uniq.size, "per_condition" => bounded(stats.per_condition),
-                  "truncation" => share(records, conditions, "truncated"), "errors" => share(records, conditions, "errored"),
+                  "truncation" => share(records, conditions, "truncated"), "errors" => share(records, conditions, "missing"),
                   "untested" => untested(records, conditions)}
         if @matrix.verdict?
           decision = @matrix.decision
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
             min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f).merge("valid" => true)
           flag_share!(result["verdict"], result["truncation"], @matrix.max_truncation, "cut off by the output limit")
-          flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "got no answer from the model")
+          flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "got no answer from the model, or no score")
           result["untested"].each { |id, note| invalidate!(result["verdict"], note) if result["errors"][id]["rate"] > @matrix.max_errors }
           flag_bounds!(result["verdict"], result["per_condition"], conditions[0].id, conditions[1].id)
           invalidate!(result["verdict"], Statistics.missing_problem(result["verdict"]))
+          changed_models(records, conditions).each { |note| invalidate!(result["verdict"], note) }
           decide_validity!(result["verdict"])
           result["verdict"]["checked_by"] = "runner only"
         else
@@ -465,13 +472,23 @@ module Agentic
         result
       end
 
+      # Conditions more than one model answered (an alias that moved during
+      # the run): the verdict would be about neither
+      # @return [Array<String>]
+      def changed_models(records, conditions)
+        conditions.filter_map do |condition|
+          models = records.select { |r| r["condition_id"] == condition.id && r["completed"] }.filter_map { |r| r.dig("model", "reported") }.uniq
+          "#{condition.id} was answered by #{models.size} models (#{models.join(", ")})" if models.size > 1
+        end
+      end
+
       # Conditions the model didn't answer in some of their runs, each with a
       # line that says so: they were not beaten, they weren't tested
       # @return [Hash{String=>String}]
       def untested(records, conditions)
         conditions.filter_map do |condition|
           runs = records.select { |r| r["condition_id"] == condition.id }
-          silent = runs.reject { |r| r["answered"] }
+          silent = runs.select { |r| r["missing"] }
           next if silent.empty?
 
           why = silent.map { |r| unanswered(r) }.tally.max_by(&:last).first
@@ -480,7 +497,9 @@ module Agentic
       end
 
       def unanswered(record)
-        cause = record["error"] ? record["error"].values_at("type", "message").join(": ")[0, 200] : "a blank reply that never finished"
+        return "the judge gave no score (#{record["judge_error"].to_s[0, 200]})" if record["completed"]
+
+        cause = record["error"] ? record["error"].values_at("type", "message").join(": ")[0, 200] : "the reply ended with #{record["finish_reason"] || "no finish reason"}"
         "#{record["sent"] ? "the model gave no answer" : "nothing was sent"} (#{cause})"
       end
 
@@ -489,7 +508,7 @@ module Agentic
       # @return [Array<String>]
       def alerts(records, conditions)
         roles = @matrix.verdict? ? {conditions[0].id => "current", conditions[1].id => "candidate"} : {}
-        errors = share(records, conditions, "errored")
+        errors = share(records, conditions, "missing")
         untested(records, conditions).filter_map do |id, note|
           "the #{roles.fetch(id, "")} version ".squeeze(" ") + note if errors[id]["rate"] > @matrix.max_errors
         end
@@ -512,7 +531,7 @@ module Agentic
         over = shares.select { |_, t| t["rate"] > limit }
         return if over.empty?
 
-        counts = over.map { |id, t| "#{id} #{t.values_at("truncated", "errored").compact.first}/#{t["runs"]}" }.join(", ")
+        counts = over.map { |id, t| "#{id} #{t.values_at("truncated", "missing").compact.first}/#{t["runs"]}" }.join(", ")
         invalidate!(verdict, "#{what} above #{(limit * 100).round(1)}%: #{counts}")
       end
 
@@ -664,7 +683,7 @@ module Agentic
       end
 
       def write_json(path, data)
-        File.write(path, JSON.pretty_generate(data) + "\n")
+        File.write(path, JSON.pretty_generate(data, max_nesting: 0) + "\n")
       end
 
       def say(line)

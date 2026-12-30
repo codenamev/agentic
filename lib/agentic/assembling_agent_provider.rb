@@ -49,16 +49,23 @@ module Agentic
       requirements = engine.analyze_requirements(task)
       use_store = @store && !strategy.evidence?(requirements, engine.registry)
       agent = engine.assemble_agent(task, strategy: strategy, store: use_store)
+      identify(agent, task.agent_spec)
       choice = strategy.last_choice
       unless choice # the store supplied the agent
-        choice = strategy.store_choice(agent, requirements, engine.registry)
+        choice = attached(strategy.store_choice(agent, requirements, engine.registry), agent, strategy, engine.registry)
         unless choice.composition.id == strategy.choose(requirements, engine.registry).composition.id
-          agent = engine.assemble_agent(task, strategy: strategy, store: false)
+          agent = identify(engine.assemble_agent(task, strategy: strategy, store: false), task.agent_spec)
           choice = strategy.last_choice
         end
       end
 
-      configure(agent, task.agent_spec, attached(choice, agent, strategy, engine.registry))
+      choice = attached(choice, agent, strategy, engine.registry)
+      if choice.mismatch?
+        Agentic.logger.warn("Assembled #{choice.composition} instead of the chosen #{choice.requested}: a part failed to attach")
+      end
+      agent.llm_client = LlmClient.new(@llm_config.merge(model: choice.composition.model, provider: choice.composition.provider))
+      agent.assembly = choice
+      agent
     end
 
     private
@@ -72,35 +79,31 @@ module Agentic
         ledger: @ledger, role: spec&.name,
         model: @llm_config.model, provider: @llm_config.provider,
         candidate_models: @candidate_models,
-        instructions: instructions, settings: Composition.settings_of(@llm_config, Agentic.configuration)
+        instructions: instructions, settings: Composition.settings_of(@llm_config, Agentic.configuration, tools: Agentic.configuration.tools)
       )
     end
 
     # The choice as it attached: a requested part that didn't attach is
-    # recorded as absent, and flagged (ADR-027 point 9)
+    # recorded as absent, and flagged (ADR-027 point 9). The instructions are
+    # digested from the agent itself, so what it is told and what its
+    # identity says can't differ
     def attached(choice, agent, strategy, registry)
       parts = agent.capabilities.map { |name, info| {name: name, version: info[:specification]&.version} }
-      attached = strategy.composition(registry, parts)
+      told = Composition.instructions_digest(role: agent.role, purpose: agent.purpose, backstory: agent.backstory, instructions: agent.instructions)
+      composition = strategy.composition(registry, parts)
         .with_model(choice.composition.model, choice.composition.provider, host: choice.composition.host)
-      result = choice.attached(attached)
-      if result.mismatch?
-        Agentic.logger.warn("Assembled #{attached} instead of the chosen #{result.requested}: a part failed to attach")
-      end
-      result
+      choice.attached(composition.with_instructions(told))
     end
 
-    # The agent_spec's identity, as DefaultAgentProvider sets it, and an LLM
-    # client on the chosen model
-    def configure(agent, spec, choice)
-      if spec
-        agent.name = spec.name if spec.name
-        agent.role = spec.name if spec.name
-        agent.purpose = spec.description if spec.description
-        agent.instructions = spec.instructions if spec.instructions
-      end
-      composition = choice.composition
-      agent.llm_client = LlmClient.new(@llm_config.merge(model: composition.model, provider: composition.provider))
-      agent.assembly = choice
+    # The agent_spec's identity, as DefaultAgentProvider sets it
+    # @return [Agent]
+    def identify(agent, spec)
+      return agent unless spec
+
+      agent.name = spec.name if spec.name
+      agent.role = spec.name if spec.name
+      agent.purpose = spec.description if spec.description
+      agent.instructions = spec.instructions if spec.instructions
       agent
     end
   end

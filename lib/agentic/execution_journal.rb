@@ -255,14 +255,14 @@ module Agentic
       at = Time.now.utc.iso8601(3)
       payload = {id: SecureRandom.uuid}.merge(payload)
       line = begin
-        JSON.generate({event: event, at: at}.merge(payload))
+        JSON.generate({event: event, at: at}.merge(payload), max_nesting: 0)
       rescue JSON::GeneratorError => e
         # A journal write is a side effect of a task that already
         # finished; it must never be the thing that fails it. Bytes JSON
         # can't carry are replaced, so every field (the outcome, its error
         # type, the cost) is still there, and the line says so.
         note = {"payload_error" => e.class.name, "payload_inspect" => payload.inspect.scrub("?")[0, 500]}
-        JSON.generate({"event" => event, "at" => at}.merge(encodable(payload), note))
+        JSON.generate({"event" => event, "at" => at}.merge(encodable(payload), note), max_nesting: 0)
       end
 
       @mutex.synchronize do
@@ -359,7 +359,7 @@ module Agentic
           stripped = line.scrub("�").strip
           next if stripped.empty?
 
-          parsed = JSON.parse(stripped, symbolize_names: true)
+          parsed = JSON.parse(stripped, symbolize_names: true, max_nesting: 0)
           parsed[:id] ||= "line-#{Digest::SHA256.hexdigest(stripped)[0, 16]}" if parsed.is_a?(Hash)
           parsed
         rescue JSON::ParserError, EncodingError => e
@@ -536,7 +536,8 @@ module Agentic
       workspace = task.workspace if task.respond_to?(:workspace)
       return unless workspace.respond_to?(:path)
 
-      OutsideRecords.check!(workspace.path, "journal" => @path, "ledger" => (ledger.path if ledger.respond_to?(:path)))
+      OutsideRecords.check!(workspace.path, "journal" => @path, "ledger" => (ledger.path if ledger.respond_to?(:path)),
+        "agent store" => Agentic.configuration.agent_store_path)
     end
 
     # What a task_succeeded line says about the answer (ADR-027 point 1): a

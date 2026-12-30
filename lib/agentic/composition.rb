@@ -118,15 +118,20 @@ module Agentic
     # limit fails the task, so the limit is part of the composition)
     # @param config [LlmConfig, nil]
     # @param configuration [LegacyConfiguration, nil] for tool_rounds and tool_calls
+    # @param tools [Array<Class>] the RubyLLM tools every chat may call: what
+    #   an agent can do is part of what was proved, so each one's name and
+    #   code is included. A trial offers none of them
     # @return [Hash{String=>Object}]
-    def self.settings_of(config, configuration = nil)
+    def self.settings_of(config, configuration = nil, tools: [])
       return {} unless config
 
       settings = {"max_tokens" => config.max_tokens, "temperature" => config.temperature,
                   "protocol" => config.protocol&.to_s, "provider_options" => config.provider_options}
       return settings unless configuration
 
-      settings.merge("tool_rounds" => configuration.tool_rounds, "tool_calls" => configuration.tool_calls)
+      settings = settings.merge("tool_rounds" => configuration.tool_rounds, "tool_calls" => configuration.tool_calls)
+      tools = Array(tools).map { |tool| [(tool.is_a?(Class) ? tool : tool.class).name.to_s, Digest::SHA256.hexdigest(JSON.generate(ContentIdentity.of(tool.is_a?(Class) ? tool : tool.class)))] }
+      tools.empty? ? settings : settings.merge("tools" => tools.sort)
     end
 
     # A capability part as the registry holds it
@@ -192,6 +197,13 @@ module Agentic
     # @return [Composition]
     def with_model(model, provider, host: nil)
       self.class.new(**to_h, model: model, provider: provider, host: host)
+    end
+
+    # A copy with other instructions; everything else kept
+    # @param digest [String, nil] see {.instructions_digest}
+    # @return [Composition]
+    def with_instructions(digest)
+      self.class.new(**to_h, instructions: digest)
     end
 
     # A copy with other capabilities; everything else kept

@@ -914,10 +914,22 @@ validity limit with an expiry, and a `valid` flag.
   with `agentic ledger approve SIGNATURE COMPOSITION_ID [--by NAME]`
   (`ledger.approve(signature, id, by:)`); the approval cites that verdict,
   and `agentic ledger approvals` lists approvals and whether each is still
-  in force. Selection uses the promoted composition only while the
-  approved verdict is still the candidate's latest valid, unexpired
-  promote and matches the identity it runs on now; otherwise it chooses
-  by the default and the evidence, with no promoted shortcut.
+  in force. An approval holds until its verdict expires, a later valid
+  reject or inconclusive on the same candidate ends it, or you approve
+  something else, which replaces it. The approved composition runs for
+  tasks in the verdict's slot, while its parts, instructions, settings,
+  tools, model and host are what was proved; otherwise the default runs.
+  A candidate with content blocks or instruction fragments can't be
+  approved: assembly has no place for them.
+* **What a trial proves, and what it doesn't.** It proves the composition
+  on the suite's inputs, sent as written. A live task wraps its input in
+  agentic's task template (`Task#build_prompt`), which isn't part of the
+  identity: write the suite's inputs the way your tasks read. The tools in
+  `c.tools` are part of the identity, and a trial offers none of them, so a
+  run that has any is another composition.
+* **The slot** is the task's role and requirement names, which always
+  include `text_generation`. The runner prints the one its evidence goes
+  to; set the matrix's `slot` when the capabilities don't give it.
 * **The latest valid verdict per candidate decides.** A later reject or
   inconclusive revokes an earlier promote. An invalid verdict decides
   nothing.
