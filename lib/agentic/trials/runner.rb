@@ -351,7 +351,7 @@ module Agentic
           "request_hash" => first["hash"], "request_hashes" => attempt.requests.map { |r| r["hash"] },
           "tokens" => tokens(stats), "cost" => cost, "budget_cost" => cost || (attempt.sent? ? @suite.estimated_cost_per_run : 0.0),
           # How the run ended, by the rule the ledger folds it with
-          "completed" => outcome["completed"], "sent" => attempt.sent?,
+          "completed" => outcome["completed"], "sent" => attempt.sent?, "answered" => attempt.answered?,
           "finish_reason" => attempt.finish_reason,
           "truncated" => outcome["truncated"],
           "errored" => outcome["errored"],
@@ -405,7 +405,7 @@ module Agentic
           journal.record(:task_failed, id: id, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
             error_type: attempt.error&.fetch("type", nil), completed: false, truncated: attempt.truncated?,
             finish_reason: attempt.finish_reason, model: record.dig("model", "reported"), cost: record["cost"],
-            **{environment: attempt.error&.fetch("environment", nil), sent: (false unless attempt.sent?)}.compact)
+            **{environment: attempt.error&.fetch("environment", nil), answered: (false unless attempt.answered?)}.compact)
         end
         journal.record(:trial_record, record: record)
         journal.record(:plan_completed, plan_id: id, status: attempt.completed? ? "completed" : "failed")
@@ -437,7 +437,7 @@ module Agentic
          "runs_planned" => planned, "runs_started" => records.size, "incomplete" => records.size < planned,
          "conditional_on" => "these effects hold for this composition set, these models and this suite; " \
                              "they are not fixed properties of a part",
-         "decision" => @matrix.decision,
+         "decision" => @matrix.decision, "alerts" => alerts(records, conditions),
          "outcomes" => outcomes(records), "usage" => usage(records, spent),
          "sections" => sections.transform_values { |rs| section(rs, conditions) }}
       end
@@ -452,7 +452,7 @@ module Agentic
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
             min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f).merge("valid" => true)
           flag_share!(result["verdict"], result["truncation"], @matrix.max_truncation, "cut off by the output limit")
-          flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "ended in an error (no answer)")
+          flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "got no answer from the model")
           result["untested"].each { |id, note| invalidate!(result["verdict"], note) if result["errors"][id]["rate"] > @matrix.max_errors }
           flag_bounds!(result["verdict"], result["per_condition"], conditions[0].id, conditions[1].id)
           invalidate!(result["verdict"], Statistics.missing_problem(result["verdict"]))
@@ -465,18 +465,34 @@ module Agentic
         result
       end
 
-      # Conditions some of whose runs sent nothing, each with a line that says
-      # so: they were not beaten, they weren't tested
+      # Conditions the model didn't answer in some of their runs, each with a
+      # line that says so: they were not beaten, they weren't tested
       # @return [Hash{String=>String}]
       def untested(records, conditions)
         conditions.filter_map do |condition|
           runs = records.select { |r| r["condition_id"] == condition.id }
-          unsent = runs.reject { |r| r["sent"] }
-          next if unsent.empty?
+          silent = runs.reject { |r| r["answered"] }
+          next if silent.empty?
 
-          why = unsent.map { |r| r["error"] ? r["error"].values_at("type", "message").join(": ") : "no error" }.tally.max_by(&:last).first
-          [condition.id, "#{condition.id} (#{condition.label}) couldn't be tested in #{unsent.size} of #{runs.size} runs: nothing was sent (#{why})"]
+          why = silent.map { |r| unanswered(r) }.tally.max_by(&:last).first
+          [condition.id, "#{condition.id} (#{condition.label}) couldn't be tested in #{silent.size} of #{runs.size} runs: #{why}"]
         end.to_h
+      end
+
+      def unanswered(record)
+        cause = record["error"] ? record["error"].values_at("type", "message").join(": ")[0, 200] : "a blank reply that never finished"
+        "#{record["sent"] ? "the model gave no answer" : "nothing was sent"} (#{cause})"
+      end
+
+      # What a person should look at whatever the verdict says: a version
+      # that can't be tested may not be working for its users either
+      # @return [Array<String>]
+      def alerts(records, conditions)
+        roles = @matrix.verdict? ? {conditions[0].id => "current", conditions[1].id => "candidate"} : {}
+        errors = share(records, conditions, "errored")
+        untested(records, conditions).filter_map do |id, note|
+          "the #{roles.fetch(id, "")} version ".squeeze(" ") + note if errors[id]["rate"] > @matrix.max_errors
+        end
       end
 
       # Per condition: runs with this flag (truncated, errored), and their share
@@ -636,6 +652,7 @@ module Agentic
         end
         say format("Cost: $%.4f known, %d run(s) unpriced; budget used $%.4f", summary.dig("usage", "cost_known"),
           summary.dig("usage", "runs_cost_unknown"), summary.dig("usage", "budget_spent"))
+        summary["alerts"].each { |alert| say "ALERT: #{alert}" }
         say "Wrote #{dir}"
       end
 

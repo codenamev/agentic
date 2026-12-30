@@ -859,7 +859,7 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
           expect(result.records.size).to eq(80)
           expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive")
           expect(result.verdict.invalid_reasons.join("; ")).to match(/c0[12] .*couldn't be tested in #{40 / every} of 40 runs: nothing was sent \(RuntimeError: part went away\)/)
-          expect(printed).to include("couldn't be tested")
+          expect(printed).to include("couldn't be tested", "ALERT: the #{role} version")
           broken = result.records.reject { |r| r["sent"] }
           expect(broken).to all(include("errored" => true, "failed" => false, "budget_cost" => 0.0))
           entry = ledger.lookup(ledger.signatures.first).entries.values.find { |e| e.composition.model == model }
@@ -867,56 +867,78 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
         end
       end
     end
-
-    it "still charges an error after a request was sent" do
-      line = {event: "task_failed", error_type: "Agentic::Errors::LlmInvalidRequestError"}
-
-      expect(Agentic::Outcome.classify(line.merge(sent: true))).to include("failed" => true)
-      expect(Agentic::Outcome.classify(line.merge(sent: false))).to include("failed" => false, "errored" => true)
-    end
   end
 
-  describe "a reply that isn't the provider's" do
+  # The maintainer's decision (2026-12-30): only a trial where the model gave
+  # a usable reply can be won or lost
+  describe "a trial the model didn't answer" do
     before { limits(min_tasks: 1, allow_underpowered: true) }
 
-    # A tie, except that the current version's provider answers with body
-    def tie_with(body, type: "text/html")
+    # A tie at 50%, except that one version's provider answers every fourth
+    # task its own way
+    def tie_with(model, status: 200, body: "", type: "application/json")
       VCR.turned_off do
         @trial_dir = dir
         allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
         stub_model { |request| request.to_s[/Task (\d+)\?/, 1].to_i.even? ? "ok" : "no" }
-        stub_request(:post, TrialsHelpers::ENDPOINT).with { |r| JSON.parse(r.body)["model"] == "test-model" }
-          .to_return(status: 200, headers: {"Content-Type" => type}, body: body)
-        runner(suite: suite(tasks: verdict_tasks(40)), matrix: verdict_matrix, ledger: ledger, fold: true).run
+        stub_request(:post, TrialsHelpers::ENDPOINT).with { |r| r.body.include?("\"model\":\"#{model}\"") && r.body[/Task (\d+)\?/, 1].to_i % 4 == 2 }
+          .to_return(status: status, headers: {"Content-Type" => type}, body: body)
+        io = StringIO.new
+        result = runner(suite: suite(tasks: verdict_tasks(8)), matrix: verdict_matrix, ledger: ledger, fold: true, io: io).run
+        [result, io.string]
       ensure
         WebMock.reset!
       end
     end
 
-    it "doesn't let the other version win a tie: no model answered" do
-      ["<html>Log in to the network</html>", "{not json", "", "{}", "{\"error\": \"busy\"}"].each do |body|
-        result = tie_with(body, type: body.start_with?("{") ? "application/json" : "text/html")
+    busy = '{"error":{"message":"busy"}}'
+    {"a 400" => [400, busy], "a 404 for a retired model" => [404, busy], "a 422" => [422, busy], "a 401" => [401, busy], "a 503" => [503, busy],
+     "an untyped error object on a 200" => [200, busy], "an error object with a request error's code on a 200" => [200, '{"error":{"message":"m","code":404}}'],
+     "an error string on a 200" => [200, '{"error":"busy"}'], "a failed response on a 200" => [200, '{"status":"failed","error":{"message":"busy"}}'],
+     "a content policy rejection" => [400, '{"error":{"message":"blocked","code":"content_filter"}}'],
+     "an empty body" => [200, ""], "an empty object" => [200, "{}"], "invalid JSON" => [200, "{not json"],
+     "a page of HTML" => [200, "<html>Log in</html>", "text/html"]}.each do |name, (status, body, type)|
+      {"current" => "test-model", "candidate" => "test-model-b"}.each do |role, model|
+        it "is missing, not lost, when the #{role} version's provider sends #{name}" do
+          result, printed = tie_with(model, status: status, body: body, type: type || "application/json")
+          unanswered = result.records.reject { |r| r["answered"] }
 
-        expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive"), body
-        expect(result.records.select { |r| r["condition_id"] == "c01" }).to all(include("errored" => true, "failed" => false)), body
+          expect(unanswered.size).to eq(2)
+          expect(unanswered).to all(include("errored" => true, "failed" => false, "sent" => true))
+          expect(result.verdict).to have_attributes(valid: false, outcome: "inconclusive")
+          expect(result.verdict.invalid_reasons.join("; ")).to match(/couldn't be tested in 2 of 8 runs: the model gave no answer/)
+          expect(printed.include?("ALERT: the #{role} version")).to be(true)
+          expect(result.summary["alerts"]).to contain_exactly(include("the #{role} version", "couldn't be tested in 2 of 8 runs"))
+        end
       end
     end
 
-    it "still charges an exception from a tool or a capability's own code" do
-      error = begin
-        JSON.parse("{nope")
-      rescue => e
-        e
-      end
+    it "raises no alert when both versions answered" do
+      result, printed = tie_with("no such model")
 
-      expect(Agentic::EnvironmentalCause.of_reply(error)).to be_nil
-      expect(Agentic::EnvironmentalCause.of_reply(raised_here)).to be_nil
+      expect(result.summary["alerts"]).to eq([])
+      expect(printed).not_to include("ALERT")
     end
 
-    def raised_here
-      nil.upcase
-    rescue => e
-      e
+    it "still counts what the model itself did: a wrong answer, a refusal, a cut-off or filtered reply, bad tool arguments, too many tool rounds" do
+      errors = {"LlmRefusalError" => true, "LlmTruncatedError" => true, "LlmParseError" => true, "ToolRoundLimitError" => true,
+                "LlmInvalidRequestError" => false, "LlmError" => false, "LlmServerError" => false}
+      errors.each do |name, answered|
+        expect(Agentic::Trials::Subject.model_error?(Agentic::Errors.const_get(name).new("x"))).to be(answered), name
+      end
+      expect(Agentic::Trials::Subject.model_error?(RuntimeError.new("x"))).to be(false)
+      stats = ->(reason) { Struct.new(:finish_reason).new(reason) }
+      attempt = ->(reason, output = "half") { Agentic::Trials::Subject::Attempt.new(output: output, error: nil, requests: [{}], parts: [], stats: stats.call(reason), duration: 1.0, model_failed: false) }
+      %w[max_tokens content_filter].each { |reason| expect(Agentic::Outcome.classify(attempt.call(reason).outcome_line)).to include("failed" => true, "errored" => false) }
+      expect(attempt.call("stop", "")).to be_answered # an empty answer the model finished is its answer
+      expect(attempt.call(nil, " ")).not_to be_answered # nothing, and no sign the model finished
+    end
+
+    it "keeps charging a run's own errors outside a trial, where nothing is compared" do
+      line = {event: "task_failed", error_type: "Agentic::Errors::LlmInvalidRequestError"}
+
+      expect(Agentic::Outcome.classify(line)).to include("failed" => true)
+      expect(Agentic::Outcome.classify(line.merge(answered: false))).to include("failed" => false, "errored" => true)
     end
   end
 

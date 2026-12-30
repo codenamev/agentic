@@ -26,12 +26,29 @@ module Agentic
       #   @return [GenerationStats, nil]
       # @!attribute [r] duration
       #   @return [Float] seconds
-      Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration) do
+      # @!attribute [r] model_failed
+      #   @return [Boolean] whether the error is something the model's own
+      #     reply did ({Subject.model_error?})
+      Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration, :model_failed) do
+        # Whether the model gave a usable reply: only then can a trial be won
+        # or lost (ADR-027). A rejected request, an outage, a part that
+        # failed to load, a reply that isn't the provider's or an exception
+        # on the way are none, whatever caused them: the version wasn't
+        # tested. A reply that was cut off, filtered, refused or malformed is
+        # the model's own. A blank one is too, if the provider says it was
+        # finished.
+        # @return [Boolean]
+        def answered?
+          return model_failed || truncated? if error
+
+          !output.nil? && !(output.strip.empty? && finish_reason.nil?)
+        end
+
         # @return [Boolean] whether the candidate returned a whole reply. A
         #   reply cut off by the output limit (#166), or stopped by a content
         #   filter, is not complete
         def completed?
-          error.nil? && !output.nil? && !Outcome.unusable?(finish_reason)
+          error.nil? && answered? && !Outcome.unusable?(finish_reason)
         end
 
         # @return [Boolean] whether the reply stopped at the output limit
@@ -43,15 +60,14 @@ module Agentic
         # The journal line's outcome fields for this run, which
         # {Outcome.classify} reads: the runner records a trial by the same
         # rule the ledger folds it with
-        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :sent, :finish_reason, :truncated
+        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :answered, :finish_reason, :truncated
         def outcome_line
           {event: completed? ? "task_succeeded" : "task_failed", error_type: error&.fetch("type", nil),
-           environment: error&.fetch("environment", nil), sent: sent?, finish_reason: finish_reason, truncated: truncated?}
+           environment: error&.fetch("environment", nil), answered: answered?, finish_reason: finish_reason, truncated: truncated?}
         end
 
         # @return [Boolean] whether any request reached the point of being
-        #   sent. When none did (a part that failed to load, an exception
-        #   while building the request), the version wasn't tested
+        #   sent (not when a part failed to load, or building it raised)
         def sent?
           !requests.empty?
         end
@@ -60,6 +76,20 @@ module Agentic
         def finish_reason
           stats.respond_to?(:finish_reason) ? stats.finish_reason : nil
         end
+      end
+
+      # Errors the model's own reply causes, by class. Every other error means
+      # no usable reply came back, unknown causes included: a cause missing
+      # here can only make a verdict harder to reach, never decide one
+      MODEL_ERRORS = [Errors::LlmRefusalError, Errors::LlmTruncatedError, Errors::LlmParseError, Errors::ToolRoundLimitError].freeze
+
+      # @param error [Exception]
+      # @return [Boolean] whether the model replied, and its reply is what
+      #   failed. A provider's content policy rejecting the request is not that
+      def self.model_error?(error)
+        return false if error.is_a?(Errors::LlmRefusalError) && error.context[:source] == "RubyLLM::ContentFilterError"
+
+        MODEL_ERRORS.any? { |klass| error.is_a?(klass) }
       end
 
       # Collects rendered payloads; in dry mode, stops the chat at the first
@@ -117,16 +147,17 @@ module Agentic
         opened = Hash.new(0)
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         agent = nil
-        # A part that fails to load must not take the rest of a paid run with
-        # it. Nothing was sent, so the trial is no loss either (Attempt#sent?)
+        model_failed = false
+        # A part that fails to load must not take the rest of a paid run with it
         output, error = begin
           agent = build_agent(recorder, tools(opened))
           [agent.execute(@assembly.prompt(task)).to_s, nil]
         rescue => e
+          model_failed = Subject.model_error?(e)
           [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500], "environment" => EnvironmentalCause.of(e)}.compact]
         end
         Attempt.new(output: output, error: error, requests: recorder.requests,
-          parts: exposure(recorder.requests, opened), stats: agent&.last_stats,
+          parts: exposure(recorder.requests, opened), stats: agent&.last_stats, model_failed: model_failed,
           duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
       end
 

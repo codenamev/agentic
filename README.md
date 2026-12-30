@@ -888,7 +888,10 @@ validity limit with an expiry, and a `valid` flag.
   them is recorded invalid, and `agentic trial` says so before it spends
   anything. `c.proof_limits = {min_tasks: 71}` changes one.
 * **A missing trial can't make a verdict.** A trial that errors gives no
-  answer. The test runs again with every missing trial against the outcome
+  answer, and neither does one whose request the provider rejected: only a
+  trial where the model gave a usable reply can be won or lost, so a
+  version whose model was retired can't be beaten, only reported (an
+  `ALERT`, and the summary's `alerts`). The test runs again with every missing trial against the outcome
   (for a promote, the candidate's as fails and the current version's as
   passes), and a verdict that doesn't survive that is invalid.
 * **Only scheduled trials are judged.** `trial --fold` registers its run in

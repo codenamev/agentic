@@ -172,12 +172,12 @@ RSpec.describe Agentic::Trials::Runner do
       expect(section["verdict"]).not_to have_key("invalid_reason")
     end
 
-    it "records the composition's error (an invalid request) as a failure, and an outage as errored" do
+    it "records a rejected request, like an outage, as errored: the model gave no answer" do
       stub_request(:post, TrialsHelpers::ENDPOINT).to_return(status: 400, body: {error: {message: "bad"}}.to_json,
         headers: {"Content-Type" => "application/json"})
       record = runner.run.records.first
 
-      expect(record).to include("completed" => false, "passed" => false, "failed" => true, "errored" => false, "scored" => false)
+      expect(record).to include("completed" => false, "passed" => false, "failed" => false, "errored" => true, "answered" => false, "scored" => false)
       expect(record["error"]["type"]).to start_with("Agentic::Errors::")
       expect(record["budget_cost"]).to eq(0.01)
 

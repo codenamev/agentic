@@ -292,7 +292,7 @@ The maintainer chose option A. Each fix has a spec in `spec/regression/adr_027_t
 
 **Left open, none blocking:**
 * U8, a hard link to a record inside the workspace;
-* Gemini's 400 for an unsupported location still counts as the composition's failure;
+* Gemini's 400 for an unsupported location still counts as the composition's failure outside a trial;
 * a clock stepped back during a run voids its verdict (it fails safe);
 * a `Retry-After` above the cap is still waited for, at the cap;
 * N6 and N7: `back_up_legacy` re-reads the ledger on every write, and replay is quadratic.
@@ -307,3 +307,5 @@ Run by a separate session with cases this branch's authors haven't seen (#170). 
 * a part that failed to load mid-run ended the whole paid run with no summary; it failed that trial instead.
 
 **Second run, at 2a102fe:** all 60 cases passed on every rule. An extra check, written down before the run, then found a **wrong promotion**, so Phase 1 wasn't accepted. The last fix above caused it: a version whose part failed to load was charged with losses, so the other won a tie by default. The rule is now general: a trial that sent nothing wasn't a test, so it is errored, never a loss, on either side. Checking for other routes to the same fault found one, which this review had listed as not blocking: a captive portal's HTML page on a 200, seen by one version's provider only, made a tie a valid promote. A reply RubyLLM can't read is now errored too.
+
+**Third run, at ed66fd2:** all 60 cases passed again, and one wrong promotion was left: an untyped error object on a 200, which RubyLLM turns into a 400 of its own making, was charged as a loss. Closing faults one at a time had failed twice, so the maintainer decided the general rule (2026-12-30): **only a trial where the model gave a usable reply can be won or lost.** It is an allowlist of what the model itself can do wrong, so a cause nobody thought of is missing, not lost.

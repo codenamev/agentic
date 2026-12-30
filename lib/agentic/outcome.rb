@@ -20,11 +20,12 @@ module Agentic
   #   (ADR-023), a tool waiting for input, and cancellation), or an error of
   #   the machine or network raised anywhere else, which the journal line
   #   says ("environment", {EnvironmentalCause}). They move no score, like
-  #   an unjudged answer, and are counted apart. So does a trial that broke
-  #   before any request was sent ("sent" false, written by the trial
-  #   runner): a version that never ran wasn't tested, and must not lose, or
-  #   the other would win by default. A run of them opens the
-  #   health breaker instead (CompositionLedger::Entry#breaker).
+  #   an unjudged answer, and are counted apart. So does a trial
+  #   the model gave no usable reply in ("answered" false, which only the
+  #   trial runner writes: Trials::Subject::Attempt#answered?). A version
+  #   that never answered wasn't tested, and must not lose, or the other
+  #   would win by default. A run of errored attempts opens the health
+  #   breaker instead (CompositionLedger::Entry#breaker).
   # * **Failed:** every other error, unknown causes included (fail closed):
   #   a 404 for a retired model, a 409, 413 or 422, a refusal, an
   #   unparseable reply, a used-up tool-round limit, an exception from the
@@ -108,7 +109,7 @@ module Agentic
       elsif line[:event] == "task_succeeded"
         judged = verdict ? {"passed" => verdict[:passed] == true, "failed" => verdict[:passed] != true, "verdict_source" => verdict[:source]} : {}
         base.merge("completed" => true).merge(judged)
-      elsif line[:sent] == false || errored?(line[:error_type], line[:environment])
+      elsif line[:answered] == false || errored?(line[:error_type], line[:environment])
         base.merge("errored" => true)
       else
         base.merge("passed" => false, "failed" => true, "verdict_source" => "the composition's error")
