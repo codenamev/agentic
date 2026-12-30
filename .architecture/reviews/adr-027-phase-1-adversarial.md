@@ -346,4 +346,6 @@ Every fix has a spec in `spec/regression/adr_027_fourth_pass_spec.rb` that faile
 
 ### E8 stage B, final run (2026-12-30, at df7594d): passed
 
-All five rules hold, with no wrong recommendation in 22 extra checks. Three small changes since: registration warns when a lambda uses local variables from around it, naming them (the final run made one factory's lambda with two rates, and they shared an identity, as documented); a class's own method no longer changes identity when an unrelated file defines a top-level method of the same name (the third reviewer's last item, missed above); and a spec's URL pattern escapes its dots (CodeQL).
+All five rules hold, with no wrong recommendation in 22 extra checks. Two small changes since: registration warns when a lambda uses local variables from around it, naming them (the final run made one factory's lambda with two rates, and they shared an identity, as documented); and a spec's URL pattern escapes its dots (CodeQL).
+
+**Tried and removed (c8f2a0e):** skipping a top-level method when the code's own class has one of that name. It hid edits to a helper the class really calls, since the text can't say which of the two a call reaches; the confirming run caught it. So the third reviewer's last item stays open, on the safe side: an unrelated file that defines a top-level method with the name of a class's own can change the class's identity, which costs a re-proof.

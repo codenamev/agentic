@@ -435,14 +435,20 @@ RSpec.describe "ADR-027 Phase 1, fourth review pass" do
       expect(logged).to contain_exactly(a_string_matching(/\Acaptures v1\.0\.0 uses rate from .* register a new version/))
     end
 
-    it "is the same when an unrelated file defines a top-level method named like the class's own" do
-      load source("cap.rb", "class FpService; def execute(i) = fp_helper(i); def fp_helper(x) = x; end\n")
-      before = identity(FpService)
-      load source("other.rb", "def fp_helper(x) = 1\n")
+    {"a class method" => "class FpService; def self.fp_helper(x) = x; def execute(i) = fp_helper(i); end\n",
+     "an instance method" => "class FpService; def fp_helper(x) = x; def self.go(i) = fp_helper(i); def execute(i) = self.class.go(i); end\n"}.each do |what, code|
+      it "changes with a top-level helper the class calls, though it has #{what} of that name" do
+        helper = source("helper.rb", "def fp_helper(x) = x * 2\n")
+        load helper
+        load source("cap.rb", code)
+        before = identity(FpService)
+        File.write(helper, "def fp_helper(x) = x * 5\n")
 
-      expect(identity(FpService)).to eq(before)
-    ensure
-      Object.send(:remove_method, :fp_helper) if Object.private_method_defined?(:fp_helper, false)
+        expect(FpService.new.execute(100)).to eq(200)
+        expect(identity(FpService)).not_to eq(before)
+      ensure
+        Object.send(:remove_method, :fp_helper) if Object.private_method_defined?(:fp_helper, false)
+      end
     end
 
     it "registers code that names an infinity, bytes or a list that holds itself (F4)" do

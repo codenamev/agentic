@@ -313,7 +313,7 @@ module Agentic
           bytes.force_encoding(Encoding::UTF_8).scrub
         end
         text.scan(ContentIdentity::CONSTANT).uniq.sort.each { |reference| constant(reference, scopes) }
-        top_level_methods(text, scopes)
+        top_level_methods(text)
       end
 
       # Whether a path is a file, asked of the disk once per path
@@ -396,25 +396,21 @@ module Agentic
         nil
       end
 
-      # A `def` outside any class is a private method of Object. A name the
-      # code's own class defines is that method, whatever else is loaded
-      def top_level_methods(text, scopes)
+      # A `def` outside any class is a private method of Object. One is
+      # followed even when the code's own class has a method of that name: the
+      # text can't say which of them a call reaches, and reading one file too
+      # many only costs a re-proof
+      def top_level_methods(text)
         @top_level ||= Object.private_instance_methods(false).to_h { |name| [name.to_s, Object.instance_method(name)] }
           .select { |_, method| (path = method.source_location&.first) && readable?(path) }
         return if @top_level.empty?
 
         (text.scan(ContentIdentity::CALL).uniq & @top_level.keys).sort.each do |name|
           path = @top_level[name].source_location.first
-          next if owner_of(path).first != :user || scopes.any? { |scope| own_method?(scope, name) }
+          next unless owner_of(path).first == :user
 
           file(path, [Object])
           define(nil, name, @top_level[name])
-        end
-      end
-
-      def own_method?(mod, name)
-        [mod, mod.singleton_class].any? do |side|
-          (side.method_defined?(name) || side.private_method_defined?(name)) && side.instance_method(name).owner != Object
         end
       end
 
