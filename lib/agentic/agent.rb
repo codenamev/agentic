@@ -329,6 +329,8 @@ module Agentic
     # @raise [Errors::LlmError]
     def raise_llm_failure(response, prompt)
       raise response.error if response.error.is_a?(Errors::LlmError)
+      # A refusal keeps its type: it is the model's own reply, not a call that failed
+      raise response.refusal_error if response.respond_to?(:refusal_error) && response.refusal_error.is_a?(Errors::LlmError)
 
       raise Errors::LlmError.new("LLM execution failed: #{response.error&.message}", context: {prompt: prompt})
     end

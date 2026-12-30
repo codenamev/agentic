@@ -934,6 +934,68 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(attempt.call(nil, " ")).not_to be_answered # nothing, and no sign the model finished
     end
 
+    # The model's own failures, from the provider's reply to the trial record
+    def one_trial(protocol: nil, tool: false, tool_rounds: 25, &reply)
+      VCR.turned_off do
+        @trial_dir = dir
+        allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
+        stub_request(:post, %r{llm.example.test/v1/}).to_return { {status: 200, headers: {"Content-Type" => "application/json"}, body: reply.call.to_json} }
+        configuration = offline_configuration
+        configuration.tool_rounds = tool_rounds
+        settings = {"temperature" => 0, "protocol" => protocol}.compact
+        blocks = tool ? [{"block" => "index", "mount" => "tool"}] : []
+        m = matrix("base" => {"role" => "tester", "instructions" => "Answer.", "model" => "test-model", "provider" => "openai", "settings" => settings},
+          "blocks" => {"index" => {"content" => "The index.", "description" => "The index"}},
+          "factors" => [{"name" => "hint", "levels" => [{"name" => "off", "blocks" => blocks},
+            {"name" => "on", "blocks" => blocks, "instructions" => ["Think."]}]}])
+        Agentic::Trials::Runner.new(suite: suite(tasks: verdict_tasks(1)), matrix: m, configuration: configuration, out: File.join(dir, "one"),
+          io: StringIO.new, seed: 7, repetitions: 1, budget: 10.0, underpowered: true).run.records.first
+      ensure
+        WebMock.reset!
+      end
+    end
+
+    def responses_reply(output, status: "completed", **extra)
+      {id: "r", object: "response", model: "test-model", status: status, output: output, usage: {input_tokens: 1, output_tokens: 1, total_tokens: 2}}.merge(extra)
+    end
+
+    def tool_call(arguments)
+      [{type: "function_call", id: "fc_#{SecureRandom.hex(3)}", call_id: "call_#{SecureRandom.hex(3)}", name: "read_index", arguments: arguments, status: "completed"}]
+    end
+
+    lost = {"answered" => true, "failed" => true, "errored" => false, "passed" => false}
+
+    it "loses a trial the model refused, on Chat Completions and on Responses" do
+      chat = one_trial(protocol: "chat_completions") do
+        {id: "c", object: "chat.completion", model: "test-model", usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2},
+         choices: [{index: 0, finish_reason: "stop", message: {role: "assistant", content: nil, refusal: "I can't help with that."}}]}
+      end
+      responses = one_trial do
+        responses_reply([{type: "message", id: "m", role: "assistant", content: [{type: "refusal", refusal: "I can't help with that."}]}])
+      end
+
+      [chat, responses].each do |record|
+        expect(record).to include(lost)
+        expect(record["error"]["type"]).to eq("Agentic::Errors::LlmRefusalError")
+      end
+    end
+
+    it "loses a trial whose reply was cut off, whose tool arguments were malformed, or that used up its tool rounds" do
+      cut_off = one_trial do
+        responses_reply([{type: "message", id: "m", role: "assistant", content: [{type: "output_text", text: "half"}]}],
+          status: "incomplete", incomplete_details: {reason: "max_output_tokens"})
+      end
+      malformed = one_trial(tool: true) { responses_reply(tool_call("{not json")) }
+      looping = one_trial(tool: true, tool_rounds: 2) { responses_reply(tool_call("{}")) }
+
+      expect(cut_off).to include(lost.merge("truncated" => true))
+      expect(malformed).to include(lost), malformed["error"].inspect
+      # RubyLLM shows the model its bad arguments; one that keeps sending them runs out of rounds
+      expect(malformed["error"]["type"]).to eq("Agentic::Errors::ToolRoundLimitError")
+      expect(looping).to include(lost), looping["error"].inspect
+      expect(looping["error"]["type"]).to eq("Agentic::Errors::ToolRoundLimitError")
+    end
+
     it "keeps charging a run's own errors outside a trial, where nothing is compared" do
       line = {event: "task_failed", error_type: "Agentic::Errors::LlmInvalidRequestError"}
 
