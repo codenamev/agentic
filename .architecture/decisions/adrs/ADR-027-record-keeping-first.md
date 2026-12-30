@@ -102,6 +102,43 @@ These changes follow from the settled part of the research and from our own fail
 * **Existing `ledger.json` files** are read as legacy, unjudged evidence: kept, but not counted. `agentic ledger reset` clears them.
 * **Pre-1.0:** no deprecation shims, consistent with ADR-024.
 
+### Selection until E7 passes: the default or an approved composition (decided 2026-12-29)
+
+The third review pass found that recommend-only verdicts weren't enough. Scores and the health breaker still switched the running composition with no person involved. One untrusted-triggered error retired the default, and a trial fold with no judge changed production. So, until E7 passes:
+
+* **Selection runs exactly one of two things.**
+  * **The approved promotion,** if a person's approval cites a valid, unexpired promote verdict that matches the current identity, and the breaker isn't holding it back.
+  * **Otherwise, the default composition.**
+* **Scores, the ledger's evidence and the health breaker produce recommendations and alerts, never switches.** A breaker holding back an approved composition falls back to the **default**, never to an unapproved candidate.
+* **Automatic switching on evidence** (ADR-025's loop) is suspended. Restoring it is something E7, and the grants experiment after it, have to earn.
+
+This removes runtime selection-by-score code rather than adding to it. ADR-025 is amended to match.
+
+### The health breaker (recorded 2026-12-29)
+
+Errors from outside the composition (an outage, a timeout) move no score, so something else has to notice a composition that only ever errors. The review passes added a breaker for that:
+
+* **It opens** when a composition's latest attempts all errored, 3 or more (`breaker_threshold`), of any type, ordered by when they happened. A pause for a person (ADR-023) is their turn, not a fault, and doesn't count.
+* **It holds back only an approved composition,** in favour of the default. On the default it is an alert.
+* **It closes** on any other outcome, on a person's reset, or 15 minutes after the last error (`breaker_cooldown`), so a short outage can't bench an approval for good. After the cooldown, one more error reopens it. The state is computed from the trials, not stored.
+
+### What a counted verdict rests on (recorded 2026-12-29)
+
+* **Scheduled trials.** The runner registers its run in the ledger before it starts: the plan, and each trial's composition, slot and task. The judge's verdict counts only for those trials, and only until the run closes.
+* **A plan within limits.** `proof_limits`, set in configuration (an outside item), is the loosest plan that proves anything: by default alpha 0.05, a minimum gain of 5 points, 30 tasks, 5% errors, no truncation, 180 days, and no underpowered design. E7's rule (a gain significantly above zero, the minimum gain reported separately) needs `min_gain: 0`.
+* **Its missing trials.** Only a trial where the model gave a usable reply can be won or lost (decided 2026-12-30). A rejected request, a retired model, an outage or a part that didn't load means the version wasn't tested: the trial is missing, and the outcome must hold with every missing trial against it. A comparison can say "better" only when both versions answered, so a trial can't prove a replacement for a model that no longer answers; the run alerts a person instead.
+* **One slot.** Both versions' trials carry the current version's signature, so a candidate may add or drop capabilities.
+
+### Phase 1 threat model (decided 2026-12-29)
+
+Two adversarial review rounds on Phase 1 kept finding attacks by code running inside agentic's own process. Without a stated threat model, Phase 1 would never end. So:
+
+* **Trusted:** the operator, and the code they run in-process (the gem, their capabilities, their configuration). They can make **honest mistakes**: a misconfiguration, a stale verdict, a careless plan. Phase 1 must catch those, for example by enforcing floors for a plan's `alpha` and sample size, and by refusing loose judge allowlist entries.
+* **Untrusted:** everything that comes from models and agents: model output, tool calls, files written into a workspace, journals and other artifacts a run produces, and anything a run could tamper with. **Phase 1 must hold against these.**
+* **Phase 2:** in-process code that turns hostile, or a compromised machine. That includes code rewriting configuration (such as the judge allowlist), forging approvals, or writing the runtime journal before it's folded. Moving the authoritative records, the judge and the rules of proof out of the process's reach is Phase 2's job.
+
+Review findings are classified against this model. An attack that needs hostile in-process code is recorded as a Phase 2 finding, not a Phase 1 blocker.
+
 ### Phase 2: prove the gate (after E8, then a redesigned E7)
 
 Promotion depends on verdicts being able to tell good changes from bad ones. The designs are in `~/src/autogenetica/experiments/Three experiments before ADR-027.md`, which replaces the synthesis's versions. In order:

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-18). Implements ADR-024's 0.5 sequencing. Tracks #126 (C18) and the failure-path follow-up from #123.
+Accepted (2026-12-18). **Amended 2026-12-29 by ADR-027:** until ADR-027's E7 passes, selection runs only the default or a composition a person approved. Evidence-driven automatic switching, including point 5 and the success test below, is suspended; scores become recommendations. Review history: `.architecture/reviews/adr-027-phase-1-adversarial.md`, third pass. Implements ADR-024's 0.5 sequencing. Tracks #126 (C18) and the failure-path follow-up from #123.
 
 ## Context
 

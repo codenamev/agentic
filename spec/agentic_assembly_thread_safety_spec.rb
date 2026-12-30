@@ -4,15 +4,11 @@ require "spec_helper"
 require "tmpdir"
 
 RSpec.describe "Agentic.initialize_agent_assembly" do
-  let(:assembly_ivars) { %i[@agent_capability_registry @agent_store @agent_assembly_engine] }
-
   around do |example|
-    ivars = %i[@agent_capability_registry @agent_store @agent_assembly_engine]
-    saved = ivars.to_h { |ivar| [ivar, Agentic.instance_variable_get(ivar)] }
-    ivars.each { |ivar| Agentic.instance_variable_set(ivar, nil) }
+    Agentic.reset_assembly!
     example.run
   ensure
-    saved.each { |ivar, value| Agentic.instance_variable_set(ivar, value) }
+    Agentic.reset_assembly!
   end
 
   it "initializes the store exactly once under concurrent callers" do

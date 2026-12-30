@@ -111,7 +111,7 @@ module Agentic
         if task.agent_spec
           a.role = task.agent_spec.name
           a.purpose = task.agent_spec.description
-          a.backstory = task.agent_spec.instructions
+          a.instructions = task.agent_spec.instructions
         end
       end
 

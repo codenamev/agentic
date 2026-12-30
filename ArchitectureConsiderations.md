@@ -108,6 +108,25 @@ Agentic aims to be a domain-agnostic, self-improving framework for AI agent orch
 
 The parallel `Learning` stack (`ExecutionHistoryStore`, `PatternRecognizer`, `StrategyOptimizer`) was removed in 0.5 (ADR-025, point 7): it kept a second evidence store that nothing read back. Evidence from past runs lives in one place: the execution journal (`ExecutionJournal`, `ReplayedState`) plus the composition ledger, which feeds agent selection (ADR-025).
 
+## Records and the Outside Items (ADR-027 Phase 1)
+
+**Records**: the journal (one line per event, each with a stable id; every attempt kept), trial records in the composition ledger (one per attempt, keyed by that id, with `completed`, `passed`, `failed`, `truncated`, `errored`, `declined` and `finish_reason` kept apart by one rule, `Agentic::Outcome`), verdicts (`Agentic::Verdict`) and analysis plans (`Agentic::AnalysisPlan`). Ledger totals are computed from trial records on read, never stored. Evidence is keyed by composition id; a composition's identity covers each part's name, version, content hash and mount, the instructions, the settings and the requested model. The signature is a label. A completed run nothing judged is unjudged and moves no score, and so is an errored one (an outage, a pause for a person); a truncated reply or the composition's own error is a failure. Until E7 passes, **only a person changes what runs** (ADR-027, amending ADR-025): selection runs the composition whose approval is in force, or the default. Scores, verdicts and health breakers are shown, never acted on, except that an open breaker makes an approved composition give way to the default. An approval cites a valid, unexpired promote by a judge listed in configuration; a later verdict that disagrees ends it for good. The ledger derives each verdict from trials a run registered before it started, under a plan within the configured `proof_limits`, and it has to survive its missing trials. Errors outside the composition (an allowlist, and machine or network faults, `Agentic::EnvironmentalCause`) move no score.
+
+**Outside items**: eight things stay outside the system's control. Where each lives, and who writes it:
+
+| Item | Where | Written by |
+|---|---|---|
+| The judge | `Trials::Judge`, the suite's `judge` | the suite's author; run in a separate process |
+| Hidden checks | the suite's assertions and scorers | the suite's author; never put in a prompt or a tool |
+| Rules of proof | the matrix's `decision`, `ceiling`/`floor`, `Trials::Statistics.decide`, `AnalysisPlan` | a person, before the run; the runner hashes the plan |
+| Safety floor | tool approvals and denials (ADR-023), `Security` configuration | a person, through configuration |
+| Authoritative records | the journal, trial journals, the ledger's trials and verdicts | **the runtime, in-process** (see below) |
+| The rule for changing them | the ADRs | a person |
+| Budget | `agentic trial --budget`; tool round and call limits | a person, through options and configuration |
+| Restore copy | none in agentic; keep journals and `ledger.json` under version control or backup | a person |
+
+Nothing in the runtime writes the judge, the hidden checks, the rules of proof, the safety floor, the budget or the restore copy. A run given a workspace refuses to start when its journal, ledger or agent store resolves inside it, symlinks followed (`Agentic::OutsideRecords`, #175), so the agent's artifacts can't overwrite them. One place still lets the runtime touch an authoritative record, Phase 2 work: `ExecutionJournal` is written by the run it records, and folds into the ledger at `plan_completed`. What a fold can do is narrowed: a trial's verdict comes from a `trial_record` line only for a trial its run registered in the ledger before it started, while the run is open; a re-fold may change only a trial's verdict fields; and a trial is charged to the composition recomputed from what its journal recorded.
+
 ## Observability System
 
 **Purpose**: Provides real-time insights into system execution and behavior through unified event coordination.
@@ -232,7 +251,7 @@ With verification points at each transition. A task that needs a human pauses in
 18. ✅ Comprehensive integration testing for all standardized interfaces
 
 ### What comes next
-The roadmap lives in WORLD.md (ROADMAP section). ADR-024 sets the order: 0.4 removes unreached code and uses RubyLLM directly; 0.5 closed the Prove → Preserve → Assemble loop (ADR-025): the journal records what each task ran with, the composition ledger scores it, and selection reads the scores. Next: analyses and proposals over the journal (#142).
+The roadmap lives in WORLD.md (ROADMAP section). ADR-024 sets the order: 0.4 removes unreached code and uses RubyLLM directly; 0.5 closed the Prove → Preserve → Assemble loop (ADR-025): the journal records what each task ran with, the composition ledger scores it, and selection read the scores. ADR-027 suspended that last step: until E7 passes, a person approves any change to what runs. Next: analyses and proposals over the journal (#142).
 
 For detailed design documentation on specific architectural decisions, see the @.architecture/decisions/adrs directory, which contains in-depth analysis of:
 - Task Input Handling

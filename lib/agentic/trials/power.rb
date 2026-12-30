@@ -38,7 +38,8 @@ module Agentic
       def check(matrix, conditions:, tasks:, repetitions:)
         runs = conditions.size * tasks * repetitions
         report = if matrix.verdict?
-          verdict(tasks: tasks, sd: matrix.difference_sd).merge("runs" => runs)
+          verdict(tasks: tasks, sd: matrix.difference_sd).merge("runs" => runs,
+            "difference_sd_source" => matrix.difference_sd_declared? ? "declared" : "planning value (no pilot)")
         elsif matrix.design_type == "leave_one_out"
           {"runs" => runs, "main" => contrast(runs, conditions.size, matrix.baseline_pass_rate), "interaction" => nil}
         else

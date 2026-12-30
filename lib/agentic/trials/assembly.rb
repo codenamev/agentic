@@ -30,6 +30,10 @@ module Agentic
       # @return [Array<Hash>] capabilities ("name", "version")
       attr_reader :capabilities
 
+      # @return [String, nil] the agent's purpose (the matrix base's
+      #   "purpose"), as an agent_spec's description sets it at runtime
+      attr_reader :purpose
+
       # @param matrix [Matrix]
       # @param condition [Design::Condition]
       def initialize(matrix, condition)
@@ -37,6 +41,7 @@ module Agentic
         @condition = condition
         base = matrix.base
         @role = base["role"]
+        @purpose = base["purpose"]
         @model = base["model"].to_s
         @provider = base["provider"]&.to_s
         @settings = base["settings"] || {}
@@ -87,10 +92,24 @@ module Agentic
         @fragments.map { |f| f["text"] } + @placements.map { |b| b["content"] } + @capabilities.map { |c| c["name"] }
       end
 
-      # @return [Composition] the condition as the ledger sees it
-      def composition
-        Composition.new(capabilities: @capabilities.map { |c| {name: c["name"], version: c["version"]} },
-          model: @model, provider: @provider)
+      # The condition as the ledger sees it: every part with its content
+      # hash and mount, the instructions, the settings, the model requested
+      # and its host (ADR-027 point 2), so two conditions that differ in any
+      # of them never share an identity. Built the way runtime assembly
+      # builds one (instructions digested as the agent is told them,
+      # Composition.instructions_digest), so a condition with no fragments
+      # or blocks has the id of its runtime twin: same role, purpose,
+      # instructions, capabilities, model, settings and host.
+      # @param registry [AgentCapabilityRegistry] for capability content hashes
+      # @param configuration [LegacyConfiguration] for the provider's host
+      # @return [Composition]
+      def composition(registry = AgentCapabilityRegistry.instance, configuration: Agentic.configuration)
+        others = parts.reject { |p| p["kind"] == "capability" }
+          .map { |p| {kind: p["kind"], id: p["id"], version: p["version"], sha256: p["sha256"], mount: p["mount"]} }
+        Composition.new(capabilities: @capabilities.map { |c| Composition.capability_part(registry, c["name"], c["version"]) },
+          parts: others, model: @model, provider: @provider,
+          instructions: Composition.instructions_digest(role: @role, purpose: @purpose, instructions: instructions),
+          settings: Composition.settings_of(llm_config, configuration), host: Composition.host_for(configuration, @provider, @model))
       end
 
       private

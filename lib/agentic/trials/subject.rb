@@ -8,7 +8,7 @@ module Agentic
     # sees every payload RubyLLM renders, after all formatting, just
     # before it would be sent (RubyLLM::Chat#before_request).
     #
-    # Each request is hashed as Trials.digest({provider, host, payload}).
+    # Each request is hashed as Trials.digest({provider, host, model, payload}).
     # #render stops at the first request, before anything is sent, so a
     # dry run builds every condition's request without calling the model.
     class Subject
@@ -16,7 +16,8 @@ module Agentic
       # @!attribute [r] output
       #   @return [String, nil] the candidate's reply; nil when it didn't complete
       # @!attribute [r] error
-      #   @return [Hash, nil] "type" and "message" when the run failed
+      #   @return [Hash, nil] "type", "message" and, for a fault of the
+      #     machine or network, "environment" when the run failed
       # @!attribute [r] requests
       #   @return [Array<Hash>] every request sent: "hash", "provider", "host", "protocol", "payload"
       # @!attribute [r] parts
@@ -25,23 +26,75 @@ module Agentic
       #   @return [GenerationStats, nil]
       # @!attribute [r] duration
       #   @return [Float] seconds
-      Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration) do
+      # @!attribute [r] model_failed
+      #   @return [Boolean] whether the error is something the model's own
+      #     reply did ({Subject.model_error?})
+      Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration, :model_failed) do
+        # Whether the model gave a usable reply: only then can a trial be won
+        # or lost (ADR-027). A rejected request, an outage, a part that
+        # failed to load, a reply that isn't the provider's or an exception
+        # on the way are none, whatever caused them: the version wasn't
+        # tested. A reply that was cut off, filtered, refused or malformed is
+        # the model's own, and so is a blank one the provider says is finished.
+        # A reply that ended for any reason not in {ANSWERED}, or for none
+        # (the provider aborted it, ran out of resources, cancelled it), isn't.
+        # @return [Boolean]
+        def answered?
+          return model_failed || truncated? if error
+
+          !output.nil? && Subject::ANSWERED.include?(finish_reason)
+        end
+
         # @return [Boolean] whether the candidate returned a whole reply. A
-        #   reply cut off by the output limit is not complete (#166)
+        #   reply cut off by the output limit (#166), or stopped by a content
+        #   filter, is not complete
         def completed?
-          error.nil? && !output.nil? && !truncated?
+          error.nil? && answered? && !Outcome.unusable?(finish_reason)
         end
 
         # @return [Boolean] whether the reply stopped at the output limit
-        #   (RubyLLM's normalized finish reason "max_tokens")
+        #   ({Outcome.truncated?})
         def truncated?
-          finish_reason == "max_tokens"
+          Outcome.truncated?(finish_reason, nil, error&.fetch("type", nil))
+        end
+
+        # The journal line's outcome fields for this run, which
+        # {Outcome.classify} reads: the runner records a trial by the same
+        # rule the ledger folds it with
+        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :answered, :finish_reason, :truncated
+        def outcome_line
+          {event: completed? ? "task_succeeded" : "task_failed", error_type: error&.fetch("type", nil),
+           environment: error&.fetch("environment", nil), answered: answered?, finish_reason: finish_reason, truncated: truncated?}
+        end
+
+        # @return [Boolean] whether any request reached the point of being
+        #   sent (not when a part failed to load, or building it raised)
+        def sent?
+          !requests.empty?
         end
 
         # @return [String, nil] why the reply ended, nil when unknown
         def finish_reason
           stats.respond_to?(:finish_reason) ? stats.finish_reason : nil
         end
+      end
+
+      # Finish reasons, as RubyLLM normalizes them on every protocol, of a
+      # reply the model ended itself or a limit or filter cut short
+      ANSWERED = %w[stop max_tokens tool_calls content_filter].freeze
+
+      # Errors the model's own reply causes, by class. Every other error means
+      # no usable reply came back, unknown causes included: a cause missing
+      # here can only make a verdict harder to reach, never decide one
+      MODEL_ERRORS = [Errors::LlmRefusalError, Errors::LlmTruncatedError, Errors::LlmParseError, Errors::ToolRoundLimitError].freeze
+
+      # @param error [Exception]
+      # @return [Boolean] whether the model replied, and its reply is what
+      #   failed. A provider's content policy rejecting the request is not that
+      def self.model_error?(error)
+        return false if error.is_a?(Errors::LlmRefusalError) && error.context[:source] == "RubyLLM::ContentFilterError"
+
+        MODEL_ERRORS.any? { |klass| error.is_a?(klass) }
       end
 
       # Collects rendered payloads; in dry mode, stops the chat at the first
@@ -53,8 +106,11 @@ module Agentic
         attr_reader :requests
 
         # @param dry [Boolean] stop at the first request
-        def initialize(dry: false)
+        # @param model [String, nil] the model asked for: some providers name
+        #   it in the URL, not in the payload
+        def initialize(dry: false, model: nil)
           @dry = dry
+          @model = model
           @requests = []
         end
 
@@ -63,7 +119,7 @@ module Agentic
         # @return [void]
         def call(payload, info)
           payload = JSON.parse(JSON.generate(payload))
-          identity = {"provider" => info[:provider], "host" => info[:host], "payload" => payload}
+          identity = {"provider" => info[:provider], "host" => info[:host], "model" => @model, "payload" => payload}
           @requests << {"hash" => Trials.digest(identity), "provider" => info[:provider], "host" => info[:host],
                         "protocol" => info[:protocol], "payload" => payload}
           throw DRY_RUN if @dry
@@ -85,7 +141,7 @@ module Agentic
       # @return [Hash] the request ("hash", "provider", "host", "payload", ...)
       # @raise [Errors::TrialRefusedError] when no request was rendered
       def render(task)
-        recorder = RequestRecorder.new(dry: true)
+        recorder = RequestRecorder.new(dry: true, model: @assembly.model)
         agent = build_agent(recorder, tools)
         catch(RequestRecorder::DRY_RUN) { agent.execute(@assembly.prompt(task)) }
         recorder.requests.first || raise(Errors::TrialRefusedError, "#{@assembly.condition.label}: no request was rendered for #{task.id}")
@@ -95,17 +151,21 @@ module Agentic
       # @param task [Suite::Task]
       # @return [Attempt]
       def run(task)
-        recorder = RequestRecorder.new
+        recorder = RequestRecorder.new(model: @assembly.model)
         opened = Hash.new(0)
-        agent = build_agent(recorder, tools(opened))
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        agent = nil
+        model_failed = false
+        # A part that fails to load must not take the rest of a paid run with it
         output, error = begin
+          agent = build_agent(recorder, tools(opened))
           [agent.execute(@assembly.prompt(task)).to_s, nil]
         rescue => e
-          [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500]}]
+          model_failed = Subject.model_error?(e)
+          [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500], "environment" => EnvironmentalCause.of(e)}.compact]
         end
         Attempt.new(output: output, error: error, requests: recorder.requests,
-          parts: exposure(recorder.requests, opened), stats: agent.last_stats,
+          parts: exposure(recorder.requests, opened), stats: agent&.last_stats, model_failed: model_failed,
           duration: Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
       end
 
@@ -115,6 +175,7 @@ module Agentic
         assembly = @assembly
         agent = Agent.build do |a|
           a.role = assembly.role
+          a.purpose = assembly.purpose
           a.instructions = assembly.instructions
         end
         assembly.capabilities.each { |c| agent.add_capability(c["name"], c["version"]) }

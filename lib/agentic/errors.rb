@@ -145,7 +145,30 @@ module Agentic
       # @param reason [String] What is wrong with it
       def initialize(path, reason)
         @path = path
-        super("composition ledger #{path} is damaged (#{reason}); fix it or run `agentic ledger reset`")
+        super("composition ledger #{path} is damaged (#{reason}); fix it or move it aside. " \
+          "`agentic ledger reset` erases it, with any evidence it holds")
+      end
+    end
+
+    # Raised when an authoritative record (ADR-027's outside items: the
+    # journal, the ledger, the agent store, a trial's output) would sit
+    # inside the agent's workspace, where artifacts it writes could
+    # overwrite it (#175)
+    class RecordInWorkspaceError < ConfigurationError
+      # @return [Hash{String=>String}] record name => its resolved path
+      attr_reader :records
+
+      # @return [String] the workspace's resolved path
+      attr_reader :workspace
+
+      # @param workspace [String]
+      # @param records [Hash{String=>String}]
+      def initialize(workspace, records)
+        @workspace = workspace
+        @records = records
+        named = records.map { |name, path| "the #{name} (#{path})" }.join(", ")
+        super("#{named} would be inside the workspace #{workspace}, where the agent's artifacts could overwrite it; " \
+          "put the workspace somewhere else, or move the record out of it")
       end
     end
 
@@ -220,6 +243,18 @@ module Agentic
       end
     end
 
+    # Raised when different content is registered under a capability name
+    # and version that already exist (ADR-027 point 7). Names and versions
+    # are never reused: a changed capability needs a new version, or its
+    # predecessor's evidence would carry over to it.
+    class CapabilityConflictError < AgentError
+      # @param name [String]
+      # @param version [String]
+      def initialize(name, version)
+        super("#{name} v#{version} is already registered with different content; register the change under a new version")
+      end
+    end
+
     # Raised when a structured-output schema is requested from an agent
     # whose execution path cannot honor it
     class SchemaNotSupportedError < AgentError; end
@@ -263,6 +298,21 @@ module Agentic
         super(message)
         @response = response
         @context = context || {}
+      end
+
+      # Marks the error as one RetryHandler already retried as often as it
+      # may (ADR-027 point 6: RetryHandler is the one retry layer). The
+      # task failure it becomes is then not retryable, so the orchestrator
+      # doesn't retry the same failure again.
+      # @return [self]
+      def retries_exhausted!
+        @retries_exhausted = true
+        self
+      end
+
+      # @return [Boolean] whether RetryHandler gave up on it
+      def retries_exhausted?
+        @retries_exhausted == true
       end
     end
 
@@ -409,6 +459,26 @@ module Agentic
       # @return [Boolean] Whether this error is retryable
       def retryable?
         true
+      end
+    end
+
+    # Raised when a reply stopped at the output limit: a tool call cut off
+    # mid-arguments (RubyLLM::ToolCallTruncatedError), or a reply the
+    # orchestrator won't pass on as a completed task. Truncation, never
+    # retried: a retry pays for the same full-length generation again
+    class LlmTruncatedError < LlmError
+      # @return [Boolean]
+      def retryable?
+        false
+      end
+    end
+
+    # Raised when a chat's generation was cancelled (RubyLLM::CancelledError).
+    # Not the composition's doing (Outcome::ERRORED)
+    class LlmCancelledError < LlmError
+      # @return [Boolean]
+      def retryable?
+        false
       end
     end
 

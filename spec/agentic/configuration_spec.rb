@@ -188,6 +188,14 @@ RSpec.describe Agentic::LegacyConfiguration do
       expect(RubyLLM.config.request_timeout).not_to eq(42)
     end
 
+    it "turns RubyLLM's own retries off, even when a block sets them: RetryHandler is the one layer (#164)" do
+      config = fresh_configuration(token: "sk-agentic")
+      config.ruby_llm { |r| r.max_retries = 5 }
+
+      expect(config.ruby_llm_context.config.max_retries).to eq(0)
+      expect(RubyLLM.config.max_retries).not_to eq(0)
+    end
+
     it "never lets a global OpenAI key ride along to a custom base URL" do
       original = RubyLLM.config.openai_api_key
       RubyLLM.config.openai_api_key = "sk-global-openai"
