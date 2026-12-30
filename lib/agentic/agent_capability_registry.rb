@@ -83,6 +83,11 @@ module Agentic
       validate_capability!(capability)
       validate_implementation!(capability, provider)
       hash = self.class.content_hash(capability, provider)
+      captured = ContentIdentity.captured(provider&.implementation) unless standard
+      if captured&.any?
+        Agentic.logger.warn("#{capability.name} v#{capability.version} uses #{captured.join(", ")} from the code around its lambda. " \
+          "The value isn't part of the capability's identity: when it changes, register a new version, or old evidence and approvals carry over")
+      end
       @lock.synchronize { store(capability, provider, hash, standard: standard) }
     end
 

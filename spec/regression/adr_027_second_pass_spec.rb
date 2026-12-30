@@ -291,7 +291,7 @@ RSpec.describe "ADR-027 second pass" do
   end
 
   def run_task(number, status_for)
-    stub_request(:post, %r{llm.example.test/v1/}).to_return do |request|
+    stub_request(:post, %r{llm\.example\.test/v1/}).to_return do |request|
       model = JSON.parse(request.body)["model"]
       status = status_for.call(model)
       (status == 200) ? reply_body(model, "fine") : {status: status, headers: {"Content-Type" => "application/json"}, body: {error: {message: "status #{status}"}}.to_json}
@@ -389,7 +389,7 @@ RSpec.describe "ADR-027 second pass" do
   describe "N2: a truncated reply fails the live task, so its dependents don't consume it" do
     it "skips the dependent of a task whose reply was cut off" do
       calls = []
-      stub_request(:post, %r{llm.example.test/v1/}).to_return do |request|
+      stub_request(:post, %r{llm\.example\.test/v1/}).to_return do |request|
         if request.body.include?("OUTLINE-TASK")
           calls << :outline
           reply_body("m", "1. Intro 2. Bo", incomplete: true)

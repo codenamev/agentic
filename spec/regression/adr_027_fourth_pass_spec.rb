@@ -50,7 +50,7 @@ RSpec.describe "ADR-027 Phase 1, fourth review pass" do
 
   # Answers each request with the block's body
   def answer
-    stub_request(:post, %r{llm.example.test|api.openai.com}).to_return do |request|
+    stub_request(:post, %r{\Ahttps://(llm\.example\.test|api\.openai\.com)[:/]}).to_return do |request|
       body = JSON.parse(request.body)
       {status: 200, headers: {"Content-Type" => "application/json"}, body: yield(body, body.to_s[/Task (\d+)\?/, 1].to_i).to_json}
     end
@@ -421,6 +421,28 @@ RSpec.describe "ADR-027 Phase 1, fourth review pass" do
         expect { capability(code, name: "c#{code.object_id}") }.to raise_error(ArgumentError, /no source of its own/)
       end
       expect { capability(double) }.not_to raise_error
+    end
+
+    it "warns when a lambda uses a local from around it, and names it" do
+      logged = []
+      allow(Agentic.logger).to receive(:warn) { |line| logged << line }
+      rate = 0.05
+      other = 1
+      capability(->(x) { [x].map { |y| y * rate } }, name: "captures")
+      capability(->(x) { [x].map { |y| y + x } }, name: "own_only")
+
+      expect(other).to eq(1)
+      expect(logged).to contain_exactly(a_string_matching(/\Acaptures v1\.0\.0 uses rate from .* register a new version/))
+    end
+
+    it "is the same when an unrelated file defines a top-level method named like the class's own" do
+      load source("cap.rb", "class FpService; def execute(i) = fp_helper(i); def fp_helper(x) = x; end\n")
+      before = identity(FpService)
+      load source("other.rb", "def fp_helper(x) = 1\n")
+
+      expect(identity(FpService)).to eq(before)
+    ensure
+      Object.send(:remove_method, :fp_helper) if Object.private_method_defined?(:fp_helper, false)
     end
 
     it "registers code that names an infinity, bytes or a list that holds itself (F4)" do

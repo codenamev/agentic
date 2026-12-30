@@ -343,3 +343,7 @@ Every fix has a spec in `spec/regression/adr_027_fourth_pass_spec.rb` that faile
 * taking a judge off the list and putting it back changes which verdicts count;
 * running a proof again until it promotes finds chance winners (26% in 20 runs of two equal versions at 40 tasks). `ledger approve` says how many verdicts there were;
 * `answered` repeats `!errored` on a trial record.
+
+### E8 stage B, final run (2026-12-30, at df7594d): passed
+
+All five rules hold, with no wrong recommendation in 22 extra checks. Three small changes since: registration warns when a lambda uses local variables from around it, naming them (the final run made one factory's lambda with two rates, and they shared an identity, as documented); a class's own method no longer changes identity when an unrelated file defines a top-level method of the same name (the third reviewer's last item, missed above); and a spec's URL pattern escapes its dots (CodeQL).

@@ -598,7 +598,8 @@ the standard library are left out. A composed capability's hash covers its
 hash is the same on Ruby 3.3 to 4.1, unless your code names a library whose
 gem version differs between them (`csv`, `json`). It is over-sensitive by
 design: any edit to such a file gives a new identity, a re-proof rather
-than inherited evidence. **What it can't see:** values a closure captured,
+than inherited evidence. **What it can't see:** values a closure captured (registration warns, naming
+them: a changed value needs a new version),
 instance variables and other runtime state, a value computed when another file
 loaded, what a constant not yet loaded names in its turn (load your code
 before registering, in a trial as in production), names built at run time (`const_get("S" + x)`, `send`), top-level methods

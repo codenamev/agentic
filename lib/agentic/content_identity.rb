@@ -75,6 +75,9 @@ module Agentic
     # on which methods happen to be loaded
     CALL = /(?<![\w.@$:])(?<!def )[a-z_]\w*[?!]?(?=\()/
 
+    # A read of a local from an enclosing scope, in compiled instructions
+    OUTER_LOCAL = /getlocal(?:_WC_[1-9]\d*| )\s*([a-zA-Z_]\w*)@/
+
     # A constant reference in source text
     CONSTANT = /(?<![\w:@$])(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*/
 
@@ -118,6 +121,20 @@ module Agentic
       #   instructions of its own, so any two would look the same
       def identifiable?(callable)
         !callable.source_location.nil? || (defined?(RubyVM::InstructionSequence) && !RubyVM::InstructionSequence.of(callable).nil?)
+      end
+
+      # The local variables a lambda uses from the code around it. Their
+      # values are no part of its identity: a binding holds every local in
+      # scope, so hashing them would make it unstable. Registration warns.
+      # @param callable [Object]
+      # @return [Array<String>] their names; empty when they can't be read
+      def captured(callable)
+        return [] unless callable.is_a?(Proc) && defined?(RubyVM::InstructionSequence)
+
+        code = RubyVM::InstructionSequence.of(callable)&.disasm.to_s
+        code.scan(OUTER_LOCAL).flatten.uniq.sort & callable.binding.local_variables.map(&:to_s)
+      rescue ArgumentError # no binding to ask
+        []
       end
 
       # @param file [String]
@@ -296,7 +313,7 @@ module Agentic
           bytes.force_encoding(Encoding::UTF_8).scrub
         end
         text.scan(ContentIdentity::CONSTANT).uniq.sort.each { |reference| constant(reference, scopes) }
-        top_level_methods(text)
+        top_level_methods(text, scopes)
       end
 
       # Whether a path is a file, asked of the disk once per path
@@ -379,18 +396,25 @@ module Agentic
         nil
       end
 
-      # A `def` outside any class is a private method of Object
-      def top_level_methods(text)
+      # A `def` outside any class is a private method of Object. A name the
+      # code's own class defines is that method, whatever else is loaded
+      def top_level_methods(text, scopes)
         @top_level ||= Object.private_instance_methods(false).to_h { |name| [name.to_s, Object.instance_method(name)] }
           .select { |_, method| (path = method.source_location&.first) && readable?(path) }
         return if @top_level.empty?
 
         (text.scan(ContentIdentity::CALL).uniq & @top_level.keys).sort.each do |name|
           path = @top_level[name].source_location.first
-          next unless owner_of(path).first == :user
+          next if owner_of(path).first != :user || scopes.any? { |scope| own_method?(scope, name) }
 
           file(path, [Object])
           define(nil, name, @top_level[name])
+        end
+      end
+
+      def own_method?(mod, name)
+        [mod, mod.singleton_class].any? do |side|
+          (side.method_defined?(name) || side.private_method_defined?(name)) && side.instance_method(name).owner != Object
         end
       end
 

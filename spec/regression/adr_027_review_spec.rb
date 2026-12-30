@@ -362,7 +362,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     # LlmClient, PlanOrchestrator with its default retry policy), journaled
     def run_task(status)
       calls = 0
-      stub_request(:post, %r{llm.example.test/v1/}).to_return do
+      stub_request(:post, %r{llm\.example\.test/v1/}).to_return do
         calls += 1
         {status: status, headers: {"Content-Type" => "application/json"}, body: {error: {message: "no", type: "x"}}.to_json}
       end

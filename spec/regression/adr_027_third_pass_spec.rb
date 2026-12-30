@@ -939,7 +939,7 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       VCR.turned_off do
         @trial_dir = dir
         allow(Agentic::Capabilities).to receive(:register_standard_capabilities)
-        stub_request(:post, %r{llm.example.test/v1/}).to_return { {status: 200, headers: {"Content-Type" => "application/json"}, body: reply.call.to_json} }
+        stub_request(:post, %r{llm\.example\.test/v1/}).to_return { {status: 200, headers: {"Content-Type" => "application/json"}, body: reply.call.to_json} }
         configuration = offline_configuration
         configuration.tool_rounds = tool_rounds
         settings = {"temperature" => 0, "protocol" => protocol}.compact
