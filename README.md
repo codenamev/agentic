@@ -57,13 +57,13 @@ $ agentic config init                               # Initialize configuration
 $ agentic config init --global                      # Initialize global configuration
 $ agentic config list                               # List all configuration settings
 $ agentic config get model                          # Get a specific configuration value
-$ agentic config set model=gpt-4o-mini              # Configure the default model
+$ agentic config set model=gpt-6-luna               # Configure the default model
 
 # Plan Creation and Execution
 $ agentic plan "Generate a market research report on AI trends"          # Create a plan
 $ agentic plan "Write a blog post about Ruby" --save plan.json           # Save plan to file
 $ agentic plan "Research quantum computing" --output json                # Output in JSON format
-$ agentic plan "Analyze market trends" --model gpt-4o                    # Use a specific model
+$ agentic plan "Analyze market trends" --model gpt-6-luna                # Use a specific model
 $ agentic plan "Create documentation" --execute                          # Create and execute immediately
 $ agentic plan "Research topics" --no-interactive                        # Skip interactive prompts
 
@@ -133,8 +133,7 @@ end
 
 # Configure the LLM
 config = Agentic::LlmConfig.new(
-  model: "gpt-4o-mini",
-  temperature: 0.7
+  model: "gpt-6-luna"
 )
 
 # Create a task
@@ -524,7 +523,7 @@ config = Agentic::AgentConfig.new(
   role: "Research Assistant",
   backstory: "You are an expert researcher with decades of experience",
   tools: ["web_search", "document_processor"],
-  llm_config: Agentic::LlmConfig.new(model: "gpt-4o-mini")
+  llm_config: Agentic::LlmConfig.new(model: "gpt-6-luna")
 )
 
 # Access configuration properties
@@ -701,10 +700,10 @@ survived (ADR-025).
 1. **Seed.** Give a goal, and optionally the models you are willing to try:
 
    ```bash
-   export AGENTIC_CANDIDATE_MODELS=gpt-4.1-mini,claude-haiku-4-5
+   export AGENTIC_CANDIDATE_MODELS=gpt-6-luna,claude-haiku-4-5
    ```
 
-   or `Agentic.configure { |c| c.candidate_models = ["gpt-4.1-mini", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
+   or `Agentic.configure { |c| c.candidate_models = ["gpt-6-luna", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
    The run's own model (`--model`, `model:`) is always the default.
 2. **Run.** Agents are assembled by default (`AssemblingAgentProvider`). For
    each task, the planner names capabilities from the registry, and
@@ -725,7 +724,7 @@ survived (ADR-025).
 
    ```json
    {"event":"agent_built","task_id":"…","signature":"summarizer:summarize+text_generation",
-    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-4o-mini","provider":null},
+    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-6-luna","provider":null},
     "chosen_by":"default","reason":"no evidence for summarizer:summarize+text_generation; default selection"}
    ```
 
@@ -1013,8 +1012,8 @@ decision rule is declared here, before the run:
 
 ```yaml
 name: placement
-base: {role: a careful assistant, instructions: Answer the question., model: gpt-4o-mini, provider: openai,
-       settings: {temperature: 0}}
+base: {role: a careful assistant, instructions: Answer the question., model: gpt-6-luna, provider: openai,
+       settings: {max_tokens: 2000}}
 blocks:
   index: {version: "1", content: "…the docs index…"}
 factors:
@@ -1204,13 +1203,15 @@ You can customize the LLM behavior:
 <!-- doctest: illustrative (constructing a client requires credentials) -->
 ```ruby
 config = Agentic::LlmConfig.new(
-  model: "gpt-4o-mini",
+  model: "gpt-6-luna",
   provider: :openai,  # optional; nil lets RubyLLM resolve it from the model
-  max_tokens: 500,
-  temperature: 0.7,
-  top_p: 0.9,         # top_p and the penalties default to nil and are sent
-  presence_penalty: 0 # only when set (Anthropic and others reject them)
+  max_tokens: 2000    # includes the tokens a reasoning model thinks with
 )
+
+# temperature, top_p and the penalties are sent only when set. OpenAI's
+# reasoning models, gpt-6-luna included, don't support temperature or top_p
+# unless reasoning effort is "none".
+warmer = Agentic::LlmConfig.new(model: "claude-haiku-4-5", temperature: 0.7)
 
 # Use in TaskPlanner
 planner = Agentic::TaskPlanner.new("Write a blog post", config)
