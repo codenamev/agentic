@@ -135,6 +135,16 @@ RSpec.describe "Provider-agnostic structured completion" do
       expect([response.stats.prompt_tokens, response.stats.completion_tokens, response.stats.total_tokens]).to eq([36, 12, 48])
     end
 
+    it "sends the default config's model and no sampling settings, which reasoning models don't support" do
+      Agentic::LlmClient.new(Agentic::LlmConfig.new).complete(messages, fail_on_error: true)
+
+      assert_requested(:post, endpoint) do |request|
+        body = JSON.parse(request.body)
+        expect(body["model"]).to eq(Agentic::LlmConfig::DEFAULT_MODEL)
+        expect(body.keys).not_to include("temperature", "top_p")
+      end
+    end
+
     it "sends the bearer token and a strict JSON schema" do
       Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-4o", provider: :openai))
         .complete(messages, output_schema: schema, fail_on_error: true)

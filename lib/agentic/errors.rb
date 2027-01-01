@@ -474,7 +474,7 @@ module Agentic
     end
 
     # Raised when a chat's generation was cancelled (RubyLLM::CancelledError).
-    # Not the composition's doing (Outcome::ERRORED)
+    # No answer, so never a failure of the composition (Outcome)
     class LlmCancelledError < LlmError
       # @return [Boolean]
       def retryable?

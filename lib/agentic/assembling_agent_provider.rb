@@ -17,7 +17,7 @@ module Agentic
   # once the ledger has evidence for the task's signature.
   #
   # @example
-  #   provider = Agentic::AssemblingAgentProvider.new(Agentic::LlmConfig.new(model: "gpt-4o-mini"))
+  #   provider = Agentic::AssemblingAgentProvider.new(Agentic::LlmConfig.new(model: "gpt-6-luna"))
   #   orchestrator.execute_plan(provider)
   class AssemblingAgentProvider
     # @return [CompositionLedger, nil] where evidence is read from

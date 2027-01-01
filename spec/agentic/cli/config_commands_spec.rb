@@ -198,7 +198,7 @@ RSpec.describe Agentic::CLI::ConfigCommands do
         # Verify that save_config was called with default configuration
         expect(config_commands).to have_received(:save_config).with(
           config_path,
-          hash_including("model" => "gpt-4o-mini", "log_level" => "info")
+          hash_including("model" => "gpt-6-luna", "log_level" => "info")
         )
       end
     end

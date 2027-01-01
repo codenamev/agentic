@@ -110,12 +110,20 @@ module Agentic
 
       # A verdict is decided on the held-out tasks when the suite has any
       def power_tasks
-        held = @suite.held_out_tasks.size
-        (@matrix.verdict? && held.positive?) ? held : @suite.tasks.size
+        deciding_tasks.size
+      end
+
+      def deciding_tasks
+        held = @suite.held_out_tasks
+        (@matrix.verdict? && held.any?) ? held : @suite.tasks
       end
 
       def print_power(conditions, power)
         say "#{@matrix.design_type} design: #{conditions.size} conditions x #{@suite.tasks.size} tasks x #{@repetitions} = #{power["runs"]} runs (seed #{@seed})"
+        sources = deciding_tasks.filter_map(&:source).uniq.size
+        if sources.positive? && sources < power_tasks
+          say "#{power_tasks} tasks from #{sources} sources: each source is one observation, so the figures below are the best case, when a source's tasks don't move together"
+        end
         say format("Smallest detectable main effect: %.1f points (80%% power, 5%% two-sided, baseline %.0f%%)",
           power["main"] * 100, @matrix.baseline_pass_rate * 100)
         say format("Smallest detectable pairwise interaction: %.1f points", power["interaction"] * 100) if power["interaction"]
@@ -243,7 +251,7 @@ module Agentic
           [condition.id, {"composition_id" => assembly.composition(configuration: @configuration).id, "signature" => signature(assembly)}]
         end
         fold_ledger.register_run(@run_id, plan: plan,
-          trials: schedule.to_h { |run| [trial_id(run), slots.fetch(run.condition.id).merge("case" => run.task.id)] })
+          trials: schedule.to_h { |run| [trial_id(run), slots.fetch(run.condition.id).merge({"case" => run.task.id, "source" => run.task.source}.compact)] })
         @registered = true
         @folded = []
       end
@@ -257,7 +265,7 @@ module Agentic
         decision = @matrix.decision
         comparison = conditions.first(@matrix.verdict? ? 2 : conditions.size).map { |c| {"id" => c.id, "label" => c.label} }
         comparison = @matrix.verdict? ? {"current" => comparison[0], "candidate" => comparison[1]} : {"conditions" => comparison}
-        sample = {"tasks" => power_tasks, "repetitions" => @repetitions,
+        sample = {"tasks" => power_tasks, "sources" => deciding_tasks.map { |task| task.source || task.id }.uniq.size, "repetitions" => @repetitions,
                   "runs" => Design.conditions(@matrix).size * @suite.tasks.size * @repetitions, "seed" => @seed,
                   "detectable" => power["main"], "underpowered" => power["underpowered"]}
         if @matrix.verdict? && (effect = @matrix.effect_of_interest["main"])&.positive?
@@ -267,7 +275,7 @@ module Agentic
         # The trials a verdict rests on: both versions on every deciding task
         sample["verdict_trials"] = 2 * power_tasks * @repetitions if @matrix.verdict?
         AnalysisPlan.new(comparison: comparison, min_gain: decision["min_gain"],
-          decision_rule: decision.merge("test" => "per-task difference, sign-flip permutation (exact McNemar at one run per task)",
+          decision_rule: decision.merge("test" => "per-task difference, sign-flip permutation (by source when one has several tasks; else exact McNemar at one run per task)",
             "max_errors" => @matrix.max_errors, "max_truncation" => @matrix.max_truncation),
           sample_size: sample,
           stopping_rule: "fixed sample: no early stopping; a run stopped by the budget leaves the verdict incomplete")
@@ -345,7 +353,7 @@ module Agentic
         {
           "trial_id" => trial_id(run), "run_id" => @run_id,
           "condition_id" => run.condition.id, "levels" => run.condition.levels,
-          "task_id" => run.task.id, "task_version" => run.task.version, "held_out" => run.task.held_out,
+          "task_id" => run.task.id, "source" => run.task.source, "task_version" => run.task.version, "held_out" => run.task.held_out,
           "repetition" => run.repetition, "seed" => @seed,
           "suite" => {"name" => @suite.name, "version" => @suite.version, "sha256" => @suite.sha256},
           "matrix" => {"name" => @matrix.name, "sha256" => @matrix.sha256},
@@ -411,7 +419,7 @@ module Agentic
           journal.record(:task_failed, id: id, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
             error_type: attempt.error&.fetch("type", nil), completed: false, truncated: attempt.truncated?,
             finish_reason: attempt.finish_reason, model: record.dig("model", "reported"), cost: record["cost"],
-            **{environment: attempt.error&.fetch("environment", nil), answered: (false unless attempt.answered?)}.compact)
+            answered: attempt.answered?)
         end
         journal.record(:trial_record, record: record)
         journal.record(:plan_completed, plan_id: id, status: attempt.completed? ? "completed" : "failed")
@@ -419,7 +427,7 @@ module Agentic
 
       def manifest(conditions, power, requests, judge)
         {"suite" => {"name" => @suite.name, "version" => @suite.version, "sha256" => @suite.sha256,
-                     "tasks" => @suite.tasks.map { |t| {"id" => t.id, "version" => t.version, "held_out" => t.held_out} }},
+                     "tasks" => @suite.tasks.map { |t| {"id" => t.id, "version" => t.version, "held_out" => t.held_out, "source" => t.source}.compact }},
          "matrix" => @matrix.data.merge("sha256" => @matrix.sha256),
          "design" => {"type" => @matrix.design_type, "resolution" => Design.resolution(@matrix),
                       "conditions" => conditions.map(&:to_h), "repetitions" => @repetitions, "seed" => @seed,
@@ -456,7 +464,7 @@ module Agentic
         if @matrix.verdict?
           decision = @matrix.decision
           result["verdict"] = stats.verdict(current: conditions[0].id, candidate: conditions[1].id,
-            min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f).merge("valid" => true)
+            min_gain: decision["min_gain"].to_f, alpha: decision["alpha"].to_f, rule: decision["rule"]).merge("valid" => true)
           flag_share!(result["verdict"], result["truncation"], @matrix.max_truncation, "cut off by the output limit")
           flag_share!(result["verdict"], result["errors"], @matrix.max_errors, "got no answer from the model, or no score")
           result["untested"].each { |id, note| invalidate!(result["verdict"], note) if result["errors"][id]["rate"] > @matrix.max_errors }

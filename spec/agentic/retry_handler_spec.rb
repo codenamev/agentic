@@ -73,6 +73,42 @@ RSpec.describe Agentic::RetryHandler do
 
       expect(attempt).to eq(3) # Initial + 2 retries
     end
+
+    describe "retryable_errors" do
+      def attempts_for(listed, error)
+        handler = described_class.new(max_retries: 1, retryable_errors: [listed], backoff_options: {base_delay: 0.001})
+        attempts = 0
+        begin
+          handler.with_retry do
+            attempts += 1
+            raise error
+          end
+        rescue Agentic::Errors::LlmError
+          attempts
+        end
+      end
+
+      it "retries an error listed by class name" do
+        expect(attempts_for("Agentic::Errors::LlmParseError", Agentic::Errors::LlmParseError.new("bad JSON"))).to eq(2)
+      end
+
+      it "raises the original error, unretried, when no name matches" do
+        error = Agentic::Errors::LlmAuthenticationError.new("bad key")
+        handler = described_class.new(retryable_errors: ["IOError"])
+
+        expect { handler.with_retry { raise error } }.to raise_error(error)
+        expect(attempts_for("IOError", error)).to eq(1)
+      end
+
+      it "matches a name exactly, not its subclasses" do
+        expect(attempts_for("IOError", EOFError.new("closed"))).to eq(1)
+      end
+
+      it "retries an error outside LlmError, listed by name or by class" do
+        expect(attempts_for("IOError", IOError.new("closed"))).to eq(2)
+        expect(attempts_for(IOError, EOFError.new("closed"))).to eq(2)
+      end
+    end
   end
 
   describe "backoff strategies" do
