@@ -589,7 +589,7 @@ module Agentic
         end
 
         config = {
-          "model" => "gpt-4o-mini",
+          "model" => LlmConfig::DEFAULT_MODEL,
           "log_level" => "info"
           # Add other default configuration options here
         }
