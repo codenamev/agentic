@@ -213,7 +213,7 @@ module Agentic
           record(:task_failed, task_id: task_id, description: task.description, duration: duration,
             completed: false, error: failure.message, error_type: failure.type,
             **(Outcome.truncated?(nil, nil, failure.type) ? {truncated: true} : {}),
-            retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil, **environment_fields(failure),
+            retryable: failure.respond_to?(:retryable?) ? failure.retryable? : nil, **answered_fields(failure),
             **failure_model_fields(failure), **cost_fields(failure.respond_to?(:cost) ? failure.cost : nil),
             **attempt_fields(task_id))
         end,
@@ -585,13 +585,12 @@ module Agentic
       model ? {model: model} : {}
     end
 
-    # Where a failure came from, when that wasn't the composition
-    # ({EnvironmentalCause}). Absent otherwise.
+    # Whether the model answered, which {Outcome} reads. Absent when unknown.
     # @param failure [TaskFailure]
-    # @return [Hash] environment:, or empty
-    def environment_fields(failure)
-      environment = failure.environment if failure.respond_to?(:environment)
-      environment ? {environment: environment} : {}
+    # @return [Hash] answered:, or empty
+    def answered_fields(failure)
+      answered = failure.answered if failure.respond_to?(:answered)
+      answered.nil? ? {} : {answered: answered}
     end
 
     # The model a failed attempt ran on, for a task_failed line. Absent when

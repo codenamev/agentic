@@ -74,7 +74,7 @@ module Agentic
         # Waiting on a person, not a failure: never retry or rewrap it
         raise
       rescue => e
-        error = e.is_a?(Errors::LlmError) ? e : Errors::LlmError.new(e.message, context: {original_error: e.class.name, environment: EnvironmentalCause.of(e)})
+        error = e.is_a?(Errors::LlmError) ? e : Errors::LlmError.new(e.message, context: {original_error: e.class.name})
 
         if retryable?(error) && attempt <= max_retries
           delay = wait_for(error, calculate_backoff_delay(attempt))
