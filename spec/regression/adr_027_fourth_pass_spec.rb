@@ -297,7 +297,7 @@ RSpec.describe "ADR-027 Phase 1, fourth review pass" do
     end
 
     it "survives a date or error type that isn't text (m2)" do
-      live(b, *[[:task_failed, {error: "x", error_type: 5, environment: "network"}]] * 3, at: 7)
+      live(b, *[[:task_failed, {error: "x", error_type: 5}]] * 3, at: 7)
       live(b, error)
 
       expect { breaker }.not_to raise_error

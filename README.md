@@ -57,13 +57,13 @@ $ agentic config init                               # Initialize configuration
 $ agentic config init --global                      # Initialize global configuration
 $ agentic config list                               # List all configuration settings
 $ agentic config get model                          # Get a specific configuration value
-$ agentic config set model=gpt-4o-mini              # Configure the default model
+$ agentic config set model=gpt-6-luna               # Configure the default model
 
 # Plan Creation and Execution
 $ agentic plan "Generate a market research report on AI trends"          # Create a plan
 $ agentic plan "Write a blog post about Ruby" --save plan.json           # Save plan to file
 $ agentic plan "Research quantum computing" --output json                # Output in JSON format
-$ agentic plan "Analyze market trends" --model gpt-4o                    # Use a specific model
+$ agentic plan "Analyze market trends" --model gpt-6-luna                # Use a specific model
 $ agentic plan "Create documentation" --execute                          # Create and execute immediately
 $ agentic plan "Research topics" --no-interactive                        # Skip interactive prompts
 
@@ -133,8 +133,7 @@ end
 
 # Configure the LLM
 config = Agentic::LlmConfig.new(
-  model: "gpt-4o-mini",
-  temperature: 0.7
+  model: "gpt-6-luna"
 )
 
 # Create a task
@@ -524,7 +523,7 @@ config = Agentic::AgentConfig.new(
   role: "Research Assistant",
   backstory: "You are an expert researcher with decades of experience",
   tools: ["web_search", "document_processor"],
-  llm_config: Agentic::LlmConfig.new(model: "gpt-4o-mini")
+  llm_config: Agentic::LlmConfig.new(model: "gpt-6-luna")
 )
 
 # Access configuration properties
@@ -701,10 +700,10 @@ survived (ADR-025).
 1. **Seed.** Give a goal, and optionally the models you are willing to try:
 
    ```bash
-   export AGENTIC_CANDIDATE_MODELS=gpt-4.1-mini,claude-haiku-4-5
+   export AGENTIC_CANDIDATE_MODELS=gpt-6-luna,claude-haiku-4-5
    ```
 
-   or `Agentic.configure { |c| c.candidate_models = ["gpt-4.1-mini", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
+   or `Agentic.configure { |c| c.candidate_models = ["gpt-6-luna", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
    The run's own model (`--model`, `model:`) is always the default.
 2. **Run.** Agents are assembled by default (`AssemblingAgentProvider`). For
    each task, the planner names capabilities from the registry, and
@@ -725,7 +724,7 @@ survived (ADR-025).
 
    ```json
    {"event":"agent_built","task_id":"…","signature":"summarizer:summarize+text_generation",
-    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-4o-mini","provider":null},
+    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-6-luna","provider":null},
     "chosen_by":"default","reason":"no evidence for summarizer:summarize+text_generation; default selection"}
    ```
 
@@ -769,20 +768,17 @@ survived (ADR-025).
    the ledger and the trial runner). A whole answer counts as a success
    only when a verdict source says it passed: a trial judge, assertions, or
    an evaluation report. An answer nothing judged is **unjudged** and moves
-   no score. **Errors are the composition's failure unless they're on a
-   short allowlist** of causes outside it: a rate limit (429), a server
-   error (5xx, 529), a connection failure or timeout, an authentication,
-   payment or permission error (401, 402, 403) or another pause for a
-   person, a tool waiting for input, cancellation, and a fault of the
-   machine or network wherever it is raised (a full disk, a reset
-   connection). Those are
-   **errored**: counted apart, and they move no score. Everything else
-   fails the composition, unknown causes included: a 404 for a retired
-   model, a 409, 413 or 422, a refusal or content-filter stop, an
-   unparseable reply, a used-up tool-round limit, an exception from the
-   composition's own code. A reply cut off by the output limit (or a tool
-   call cut off by it) is a failure too; output limits, `tool_rounds` and
-   `tool_calls` are part of the composition. The live run fails a
+   no score. **Only an attempt the model answered can fail.**
+   Without an answer there is nothing to judge, so a rejected request (400,
+   404 for a retired model, 422), a rate limit, an outage, a pause for a
+   person, a full disk or an exception on the way is **errored**: counted
+   apart, moving no score, in ordinary runs and trials alike. Three in a
+   row open the health breaker (below), so an approved composition whose
+   model was retired gives way to the default. What the model's own reply
+   did is a failure: a refusal or content-filter stop, an unparseable
+   reply, used-up tool rounds, or a reply (or tool call) cut off by the
+   output limit; output limits, `tool_rounds` and `tool_calls` are part of
+   the composition. The live run fails a
    truncated or filtered reply, so its dependents never consume it; replay
    doesn't treat it as completed,
    so `--resume` runs it again. A later fold that carries an evaluation
@@ -1022,8 +1018,8 @@ decision rule is declared here, before the run:
 
 ```yaml
 name: placement
-base: {role: a careful assistant, instructions: Answer the question., model: gpt-4o-mini, provider: openai,
-       settings: {temperature: 0}}
+base: {role: a careful assistant, instructions: Answer the question., model: gpt-6-luna, provider: openai,
+       settings: {max_tokens: 2000}}
 blocks:
   index: {version: "1", content: "…the docs index…"}
 factors:
@@ -1213,13 +1209,15 @@ You can customize the LLM behavior:
 <!-- doctest: illustrative (constructing a client requires credentials) -->
 ```ruby
 config = Agentic::LlmConfig.new(
-  model: "gpt-4o-mini",
+  model: "gpt-6-luna",
   provider: :openai,  # optional; nil lets RubyLLM resolve it from the model
-  max_tokens: 500,
-  temperature: 0.7,
-  top_p: 0.9,         # top_p and the penalties default to nil and are sent
-  presence_penalty: 0 # only when set (Anthropic and others reject them)
+  max_tokens: 2000    # includes the tokens a reasoning model thinks with
 )
+
+# temperature, top_p and the penalties are sent only when set. OpenAI's
+# reasoning models, gpt-6-luna included, don't support temperature or top_p
+# unless reasoning effort is "none".
+warmer = Agentic::LlmConfig.new(model: "claude-haiku-4-5", temperature: 0.7)
 
 # Use in TaskPlanner
 planner = Agentic::TaskPlanner.new("Write a blog post", config)

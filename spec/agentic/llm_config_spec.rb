@@ -18,9 +18,9 @@ RSpec.describe Agentic::LlmConfig do
 
   describe "#initialize" do
     it "sets default values" do
-      expect(default_config.model).to eq("gpt-4o-2024-08-06")
+      expect(default_config.model).to eq("gpt-6-luna")
       expect(default_config.max_tokens).to be_nil
-      expect(default_config.temperature).to eq(0.7)
+      expect(default_config.temperature).to be_nil
       expect(default_config.provider).to be_nil
       expect(default_config.top_p).to be_nil
       expect(default_config.frequency_penalty).to be_nil
@@ -36,6 +36,14 @@ RSpec.describe Agentic::LlmConfig do
       expect(custom_config.frequency_penalty).to eq(0.1)
       expect(custom_config.presence_penalty).to eq(0.2)
       expect(custom_config.additional_options).to eq({stop: ["END"]})
+    end
+  end
+
+  describe "DEFAULT_MODEL" do
+    it "is a model RubyLLM knows, with no shutdown date in its registry" do
+      info = RubyLLM.models.find(described_class::DEFAULT_MODEL, provider: :openai)
+
+      expect(info.metadata.to_h.transform_keys(&:to_sym)[:shutdown_date]).to be_nil
     end
   end
 

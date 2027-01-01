@@ -28,9 +28,9 @@ module Agentic
   # @example
   #   composition = Agentic::Composition.new(
   #     capabilities: [{name: "web_search", version: "1.0.0", sha256: "ab12..."}],
-  #     model: "gpt-4o-mini", provider: :openai,
+  #     model: "gpt-6-luna", provider: :openai,
   #     instructions: Agentic::Composition.digest("Answer briefly."),
-  #     settings: {temperature: 0.0, max_tokens: 300}
+  #     settings: {max_tokens: 2000}
   #   )
   #   composition.id # => "3f9a0c1d2e4b" (stable for these parts)
   #
@@ -228,7 +228,7 @@ module Agentic
        instructions: instructions, settings: settings.dup, host: host}
     end
 
-    # @return [String] short human form, e.g. "web_search@1.0.0 on gpt-4o-mini"
+    # @return [String] short human form, e.g. "web_search@1.0.0 on gpt-6-luna"
     def to_s
       names = capabilities.map { |c| "#{c[:name]}@#{c[:version]}" } + parts.map { |p| "#{p[:id]}@#{p[:version]}" }
       names = ["no capabilities"] if names.empty?

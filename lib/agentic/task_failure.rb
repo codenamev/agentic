@@ -30,9 +30,9 @@ module Agentic
     #   price it; nil when unknown (never a false zero)
     attr_reader :cost
 
-    # @return [String, nil] "timeout", "network" or "machine" when the error
-    #   came from there ({EnvironmentalCause}), not from the composition
-    attr_reader :environment
+    # @return [Boolean, nil] whether the model answered, and its reply is what
+    #   failed ({Outcome.model_error?}); nil when nothing said
+    attr_reader :answered
 
     # Initializes a new task failure
     # @param message [String] The failure message
@@ -42,9 +42,9 @@ module Agentic
     # @param pause [Hash, nil] {questions:, chat_state:} of a tool-level pause
     # @param model [String, nil] The model the agent ran on, when known
     # @param cost [Float, nil] USD the attempt spent, when known
-    # @param environment [String, nil] see {#environment}
+    # @param answered [Boolean, nil] see {#answered}
     # @return [TaskFailure] A new task failure instance
-    def initialize(message:, type:, context: {}, retryable: nil, pause: nil, model: nil, cost: nil, environment: nil)
+    def initialize(message:, type:, context: {}, retryable: nil, pause: nil, model: nil, cost: nil, answered: nil)
       @message = sanitize_message(message)
       @type = type
       @timestamp = Time.now
@@ -53,7 +53,7 @@ module Agentic
       @pause = pause
       @model = model
       @cost = cost
-      @environment = environment
+      @answered = answered
     end
 
     # Whether the originating error declared itself retryable
@@ -116,7 +116,7 @@ module Agentic
         pause: pause_from(exception),
         model: model,
         cost: cost,
-        environment: EnvironmentalCause.of(exception),
+        answered: Outcome.model_error?(exception),
         context: context.merge(
           backtrace: safe_backtrace
         )

@@ -11,6 +11,11 @@ module Agentic
   #   RubyLLM.configure { |c| c.anthropic_api_key = ENV["ANTHROPIC_API_KEY"] }
   #   Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic)
   class LlmConfig
+    # The model used when none is named, and the one `agentic config init`
+    # writes. Check its shutdown date when updating ruby_llm:
+    # https://developers.openai.com/api/docs/deprecations
+    DEFAULT_MODEL = "gpt-6-luna"
+
     # Settings LlmConfig has its own attribute for; anything else handed to
     # {#merge} lands in {#additional_options}
     ATTRIBUTES = %i[model provider protocol max_tokens temperature top_p frequency_penalty presence_penalty].freeze
@@ -31,7 +36,9 @@ module Agentic
     # @return [Integer, nil] The maximum number of tokens to generate
     attr_accessor :max_tokens
 
-    # @return [Float, nil] The temperature parameter; nil uses the model's default
+    # @return [Float, nil] The temperature parameter; sent only when set.
+    #   OpenAI's reasoning models, the default included, don't support it
+    #   unless reasoning effort is "none"
     attr_accessor :temperature
 
     # @return [Float, nil] The top_p parameter (nucleus sampling); sent only when set
@@ -51,18 +58,18 @@ module Agentic
     # @param model [String] The model to use
     # @param provider [Symbol, String, nil] The RubyLLM provider; nil resolves it from the model
     # @param max_tokens [Integer, nil] The maximum number of tokens to generate
-    # @param temperature [Float, nil] The temperature parameter (0.0-2.0)
+    # @param temperature [Float, nil] The temperature parameter (0.0-2.0); nil leaves it unsent
     # @param top_p [Float, nil] The top_p parameter (0.0-1.0); nil leaves it unsent
     # @param frequency_penalty [Float, nil] The frequency penalty (-2.0-2.0); nil leaves it unsent
     # @param presence_penalty [Float, nil] The presence penalty (-2.0-2.0); nil leaves it unsent
     # @param protocol [Symbol, String, nil] The RubyLLM wire protocol; nil chooses automatically
     # @param additional_options [Hash] Additional provider request fields
     def initialize(
-      model: "gpt-4o-2024-08-06",
+      model: DEFAULT_MODEL,
       provider: nil,
       protocol: nil,
       max_tokens: nil,
-      temperature: 0.7,
+      temperature: nil,
       top_p: nil,
       frequency_penalty: nil,
       presence_penalty: nil,

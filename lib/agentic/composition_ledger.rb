@@ -19,10 +19,9 @@ module Agentic
   # only when a verdict source (a trial judge, assertions or an evaluation
   # report) says it passed, and as a failure when one says it didn't. A
   # completed attempt nothing judged is unjudged and moves no score. So
-  # does an errored one (an outage, a timeout, a pause for a person): an
-  # error is not a judgement of the answer. A reply cut off by the output
-  # limit, or the composition's own error (an invalid request, a refusal,
-  # an unparseable reply), is a failure.
+  # does an errored one (a rejected request, an outage, a pause for a
+  # person): the model gave no answer to judge. A reply cut off by the
+  # output limit, a refusal or an unparseable reply is a failure.
   # A person's no (a decline) is counted, but is not a run.
   #
   # A verdict only recommends. A composition is promoted for its signature
@@ -90,8 +89,9 @@ module Agentic
     # @!attribute [r] truncated
     #   @return [Integer] runs cut off by the output limit
     # @!attribute [r] errored
-    #   @return [Integer] attempts that ended in an error (an outage, a
-    #     timeout, a pause for a person, ...); they move no score
+    #   @return [Integer] attempts the model gave no usable answer in (a
+    #     rejected request, an outage, a pause for a person, ...); they move
+    #     no score
     # @!attribute [r] tokens
     #   @return [Integer, nil] total tokens over trials that reported them
     # @!attribute [r] cost

@@ -10,9 +10,9 @@ module Agentic
     #   base:
     #     role: a careful assistant
     #     instructions: Answer the question.
-    #     model: gpt-4o-mini
+    #     model: gpt-6-luna
     #     provider: openai
-    #     settings: {temperature: 0.0, max_tokens: 300}
+    #     settings: {max_tokens: 2000}
     #   blocks:
     #     index: {version: "1", content: "...", description: "The docs index"}
     #   factors:
@@ -25,7 +25,7 @@ module Agentic
     #           blocks: [{block: index, mount: tool}]
     #     - name: model
     #       levels:
-    #         - {name: mini, model: {name: gpt-4o-mini, provider: openai}}
+    #         - {name: mini, model: {name: gpt-6-luna, provider: openai}}
     #         - {name: haiku, model: {name: claude-haiku-4-5, provider: anthropic}}
     #   design: {type: full}          # full, fractional, leave_one_out or verdict
     #   effect_of_interest: 0.10      # or {main: 0.10, interaction: 0.15}
