@@ -814,6 +814,10 @@ module Agentic
         task_id: task_id,
         context_type: "unexpected_error"
       })
+      # A hook can also raise after the outcome was recorded; that error
+      # isn't the task's failure, so it can't decide for its dependents
+      # (it would let them past a pause for a human)
+      undecided = @execution_state[:in_progress].include?(task_id)
 
       record_task_failure(task_id, failure)
 
@@ -826,6 +830,15 @@ module Agentic
       )
 
       Agentic.logger.error("Unexpected error in task #{task_id}: #{e.message}")
+
+      # An agent that couldn't be built fails its task for good, like one
+      # that ran and failed: dependents are skipped, or run on :continue
+      begin
+        settle_dependents_of(task, failure, agent_provider, semaphore, barrier) if undecided
+      rescue SecurityError, StandardError => e
+        # Nothing above catches a hook that refuses a dependent
+        Agentic.logger.error("Could not start the dependents of task #{task_id}: #{e.message}")
+      end
     end
 
     # A reply cut off by the output limit, or stopped by a content filter,
@@ -890,13 +903,23 @@ module Agentic
         Agentic.logger.error("Task #{task.id} failed: #{failure.message}")
       end
 
-      # Whichever branch ran, the failure is terminal if the task is still
-      # in :failed (a retry would have moved it back to :pending). By
-      # default its dependents can never become eligible, so record that
-      # instead of leaving them stranded in :pending with no execution
-      # history. A task added with on_failure: :continue lets them run
-      # anyway - unless a human was just asked to step in, in which case
-      # nothing downstream moves until they do
+      settle_dependents_of(task, failure, agent_provider, semaphore, barrier)
+    end
+
+    # Decides what happens downstream of a failure that is terminal: the
+    # task is still in :failed (a retry would have moved it on). By default
+    # its dependents can never become eligible, so record that instead of
+    # leaving them stranded in :pending with no execution history. A task
+    # added with on_failure: :continue lets them run anyway - unless the
+    # failure needs a human, in which case nothing downstream moves until
+    # they step in
+    # @param task [Task] The failed task
+    # @param failure [TaskFailure] The failure details
+    # @param agent_provider [Object] Provides agents for task execution
+    # @param semaphore [Async::Semaphore] Controls concurrency
+    # @param barrier [Async::Barrier] Tracks task completion
+    # @return [void]
+    def settle_dependents_of(task, failure, agent_provider, semaphore, barrier)
       return unless @execution_state[:failed].include?(task.id)
 
       if continue_on_failure?(task.id) && !requires_intervention?(failure: failure)
