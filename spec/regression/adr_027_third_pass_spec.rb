@@ -460,18 +460,21 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(recorded(error)).to include("errored" => true)
     end
 
-    it "charges a class of yours that only shares its last name with one of agentic's" do
-      %w[ConfigurationError PermissionDeniedError LlmServerError Stop Interrupt].each do |name|
+    it "neither charges nor pauses on a class of yours that only shares its last name with one of agentic's" do
+      %w[ConfigurationError PermissionDeniedError LlmRefusalError LlmTruncatedError ToolRoundLimitError].each do |name|
         stub_const("ThirdPassApp::#{name}", Class.new(StandardError))
         error = raised(ThirdPassApp.const_get(name).new("x"))
 
-        expect(recorded(error)).to include("errored" => false, "failed" => true), name
+        expect(recorded(error)).to include("errored" => true, "failed" => false, "truncated" => false), name
         expect(Agentic::Outcome.pause?(error.class.name)).to be(false), name
       end
     end
 
-    it "still charges an ordinary error, a missing file and a bad argument" do
-      [ArgumentError, Errno::ENOENT, NoMethodError].each { |klass| expect(recorded(raised(klass.new("x")))).to include("failed" => true), klass.name }
+    it "charges what the model's own reply did, subclasses included" do
+      stub_const("ThirdPassApp::Refused", Class.new(Agentic::Errors::LlmRefusalError))
+      [Agentic::Errors::LlmParseError, Agentic::Errors::ToolRoundLimitError, ThirdPassApp::Refused].each do |klass|
+        expect(recorded(raised(klass.new("x")))).to include("failed" => true, "errored" => false), klass.name
+      end
     end
 
     it "types 408 and 425 as timeouts, 499 as cancelled, and a server error on a 200 as the composition's" do
@@ -924,9 +927,9 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       errors = {"LlmRefusalError" => true, "LlmTruncatedError" => true, "LlmParseError" => true, "ToolRoundLimitError" => true,
                 "LlmInvalidRequestError" => false, "LlmError" => false, "LlmServerError" => false}
       errors.each do |name, answered|
-        expect(Agentic::Trials::Subject.model_error?(Agentic::Errors.const_get(name).new("x"))).to be(answered), name
+        expect(Agentic::Outcome.model_error?(Agentic::Errors.const_get(name).new("x"))).to be(answered), name
       end
-      expect(Agentic::Trials::Subject.model_error?(RuntimeError.new("x"))).to be(false)
+      expect(Agentic::Outcome.model_error?(RuntimeError.new("x"))).to be(false)
       stats = ->(reason) { Struct.new(:finish_reason).new(reason) }
       attempt = ->(reason, output = "half") { Agentic::Trials::Subject::Attempt.new(output: output, error: nil, requests: [{}], parts: [], stats: stats.call(reason), duration: 1.0, model_failed: false) }
       %w[max_tokens content_filter].each { |reason| expect(Agentic::Outcome.classify(attempt.call(reason).outcome_line)).to include("failed" => true, "errored" => false) }
@@ -994,13 +997,6 @@ RSpec.describe "ADR-027 Phase 1, third review pass" do
       expect(malformed["error"]["type"]).to eq("Agentic::Errors::ToolRoundLimitError")
       expect(looping).to include(lost), looping["error"].inspect
       expect(looping["error"]["type"]).to eq("Agentic::Errors::ToolRoundLimitError")
-    end
-
-    it "keeps charging a run's own errors outside a trial, where nothing is compared" do
-      line = {event: "task_failed", error_type: "Agentic::Errors::LlmInvalidRequestError"}
-
-      expect(Agentic::Outcome.classify(line)).to include("failed" => true)
-      expect(Agentic::Outcome.classify(line.merge(answered: false))).to include("failed" => false, "errored" => true)
     end
   end
 

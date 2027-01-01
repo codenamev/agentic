@@ -108,12 +108,12 @@ RSpec.describe "The assembly loop (ADR-025)" do
 
     # The journal was folded at plan_completed; folding it again counts nothing twice
     expect(ledger.fold(state)).to eq([])
-    expect(ledger.lookup(first[:signature])[a_id]).to have_attributes(runs: 1, failures: 1)
+    expect(ledger.lookup(first[:signature])[a_id]).to have_attributes(runs: 0, errored: 1)
     expect(first[:composition][:capabilities].first[:sha256]).to match(/\A\h{64}\z/)
 
-    # Run 2: A lost, and still runs: a failure changes nothing by itself
+    # Run 2: A's request was rejected, and it still runs: an error changes nothing by itself
     _result, state = run(2)
-    expect(built(state)).to include(chosen_by: "default", composition_id: a_id, reason: "running the default #{a_id} (0/1, scores 0.33)")
+    expect(built(state)).to include(chosen_by: "default", composition_id: a_id, reason: "running the default #{a_id} (0/0, scores 0.50)")
 
     # B wins a trial. Its verdict recommends it, and A still runs
     a = Agentic::Composition.from_h(first[:composition])

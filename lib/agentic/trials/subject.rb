@@ -16,8 +16,7 @@ module Agentic
       # @!attribute [r] output
       #   @return [String, nil] the candidate's reply; nil when it didn't complete
       # @!attribute [r] error
-      #   @return [Hash, nil] "type", "message" and, for a fault of the
-      #     machine or network, "environment" when the run failed
+      #   @return [Hash, nil] "type" and "message" when the run failed
       # @!attribute [r] requests
       #   @return [Array<Hash>] every request sent: "hash", "provider", "host", "protocol", "payload"
       # @!attribute [r] parts
@@ -28,7 +27,7 @@ module Agentic
       #   @return [Float] seconds
       # @!attribute [r] model_failed
       #   @return [Boolean] whether the error is something the model's own
-      #     reply did ({Subject.model_error?})
+      #     reply did ({Outcome.model_error?})
       Attempt = Data.define(:output, :error, :requests, :parts, :stats, :duration, :model_failed) do
         # Whether the model gave a usable reply: only then can a trial be won
         # or lost (ADR-027). A rejected request, an outage, a part that
@@ -61,10 +60,10 @@ module Agentic
         # The journal line's outcome fields for this run, which
         # {Outcome.classify} reads: the runner records a trial by the same
         # rule the ledger folds it with
-        # @return [Hash{Symbol=>Object}] :event, :error_type, :environment, :answered, :finish_reason, :truncated
+        # @return [Hash{Symbol=>Object}] :event, :error_type, :answered, :finish_reason, :truncated
         def outcome_line
           {event: completed? ? "task_succeeded" : "task_failed", error_type: error&.fetch("type", nil),
-           environment: error&.fetch("environment", nil), answered: answered?, finish_reason: finish_reason, truncated: truncated?}
+           answered: answered?, finish_reason: finish_reason, truncated: truncated?}
         end
 
         # @return [Boolean] whether any request reached the point of being
@@ -82,20 +81,6 @@ module Agentic
       # Finish reasons, as RubyLLM normalizes them on every protocol, of a
       # reply the model ended itself or a limit or filter cut short
       ANSWERED = %w[stop max_tokens tool_calls content_filter].freeze
-
-      # Errors the model's own reply causes, by class. Every other error means
-      # no usable reply came back, unknown causes included: a cause missing
-      # here can only make a verdict harder to reach, never decide one
-      MODEL_ERRORS = [Errors::LlmRefusalError, Errors::LlmTruncatedError, Errors::LlmParseError, Errors::ToolRoundLimitError].freeze
-
-      # @param error [Exception]
-      # @return [Boolean] whether the model replied, and its reply is what
-      #   failed. A provider's content policy rejecting the request is not that
-      def self.model_error?(error)
-        return false if error.is_a?(Errors::LlmRefusalError) && error.context[:source] == "RubyLLM::ContentFilterError"
-
-        MODEL_ERRORS.any? { |klass| error.is_a?(klass) }
-      end
 
       # Collects rendered payloads; in dry mode, stops the chat at the first
       class RequestRecorder
@@ -161,8 +146,8 @@ module Agentic
           agent = build_agent(recorder, tools(opened))
           [agent.execute(@assembly.prompt(task)).to_s, nil]
         rescue => e
-          model_failed = Subject.model_error?(e)
-          [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500], "environment" => EnvironmentalCause.of(e)}.compact]
+          model_failed = Outcome.model_error?(e)
+          [nil, {"type" => e.class.name, "message" => e.message.to_s[0, 500]}]
         end
         Attempt.new(output: output, error: error, requests: recorder.requests,
           parts: exposure(recorder.requests, opened), stats: agent&.last_stats, model_failed: model_failed,

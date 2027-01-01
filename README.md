@@ -768,20 +768,17 @@ survived (ADR-025).
    the ledger and the trial runner). A whole answer counts as a success
    only when a verdict source says it passed: a trial judge, assertions, or
    an evaluation report. An answer nothing judged is **unjudged** and moves
-   no score. **Errors are the composition's failure unless they're on a
-   short allowlist** of causes outside it: a rate limit (429), a server
-   error (5xx, 529), a connection failure or timeout, an authentication,
-   payment or permission error (401, 402, 403) or another pause for a
-   person, a tool waiting for input, cancellation, and a fault of the
-   machine or network wherever it is raised (a full disk, a reset
-   connection). Those are
-   **errored**: counted apart, and they move no score. Everything else
-   fails the composition, unknown causes included: a 404 for a retired
-   model, a 409, 413 or 422, a refusal or content-filter stop, an
-   unparseable reply, a used-up tool-round limit, an exception from the
-   composition's own code. A reply cut off by the output limit (or a tool
-   call cut off by it) is a failure too; output limits, `tool_rounds` and
-   `tool_calls` are part of the composition. The live run fails a
+   no score. **Only an attempt the model answered can fail.**
+   Without an answer there is nothing to judge, so a rejected request (400,
+   404 for a retired model, 422), a rate limit, an outage, a pause for a
+   person, a full disk or an exception on the way is **errored**: counted
+   apart, moving no score, in ordinary runs and trials alike. Three in a
+   row open the health breaker (below), so an approved composition whose
+   model was retired gives way to the default. What the model's own reply
+   did is a failure: a refusal or content-filter stop, an unparseable
+   reply, used-up tool rounds, or a reply (or tool call) cut off by the
+   output limit; output limits, `tool_rounds` and `tool_calls` are part of
+   the composition. The live run fails a
    truncated or filtered reply, so its dependents never consume it; replay
    doesn't treat it as completed,
    so `--resume` runs it again. A later fold that carries an evaluation

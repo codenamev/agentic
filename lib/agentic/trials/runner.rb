@@ -411,7 +411,7 @@ module Agentic
           journal.record(:task_failed, id: id, task_id: id, description: record["task_id"], error: attempt.error&.fetch("message", nil),
             error_type: attempt.error&.fetch("type", nil), completed: false, truncated: attempt.truncated?,
             finish_reason: attempt.finish_reason, model: record.dig("model", "reported"), cost: record["cost"],
-            **{environment: attempt.error&.fetch("environment", nil), answered: (false unless attempt.answered?)}.compact)
+            answered: attempt.answered?)
         end
         journal.record(:trial_record, record: record)
         journal.record(:plan_completed, plan_id: id, status: attempt.completed? ? "completed" : "failed")

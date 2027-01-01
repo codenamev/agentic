@@ -306,14 +306,16 @@ RSpec.describe "ADR-027 second pass" do
     Agentic::ExecutionJournal.replay(path: journal.path).events.find { |e| e[:event] == "agent_built" }
   end
 
-  # N1: a composition that always errors is never charged (semantics selection_spec, classes_spec, map.rb)
-  describe "N1: only an allowlist of errors moves no score; everything else is the composition's failure" do
-    it "charges a 404 for a retired model to the composition (selection_spec)" do
+  # N1: a composition that always errors is never charged (semantics
+  # selection_spec, classes_spec, map.rb). Answered at first by charging it;
+  # since #176 by the health breaker (only_answers_fail_spec.rb)
+  describe "N1: a composition that always errors doesn't go unnoticed" do
+    it "counts a 404 for a retired model toward its breaker (selection_spec)" do
       broken = ->(model) { (model == "test-model") ? 404 : 200 }
-      first = run_task(1, broken)
+      first = (1..3).map { |number| run_task(number, broken) }.first
 
       expect(first[:composition][:model]).to eq("test-model")
-      expect(ledger.lookup(first[:signature])[first[:composition_id]]).to have_attributes(runs: 1, failures: 1, errored: 0)
+      expect(ledger.lookup(first[:signature])[first[:composition_id]]).to have_attributes(runs: 0, errored: 3, breaker: include("count" => 3))
     end
 
     it "routes a RubyLLM::Error through its HTTP status (map.rb)" do
@@ -322,11 +324,11 @@ RSpec.describe "ADR-027 second pass" do
       expect(Agentic::RubyLlmErrorMap.translate(RubyLLM::Error.new("gone", response: response))).to be_a(Agentic::Errors::LlmInvalidRequestError)
     end
 
-    it "counts an ArgumentError, an error of unknown type and a content-filter stop against the composition (classes_spec, content_filter_spec)" do
-      outcomes = [{event: "task_failed", error_type: "ArgumentError"}, {event: "task_failed"},
-        {event: "task_succeeded", finish_reason: "content_filter"}].map { |line| Agentic::Outcome.classify(line) }
+    it "counts a content-filter stop against the composition, and an error of unknown cause apart (classes_spec, content_filter_spec)" do
+      outcomes = [{event: "task_succeeded", finish_reason: "content_filter"}, {event: "task_failed", error_type: "ArgumentError"}, {event: "task_failed"}]
+        .map { |line| Agentic::Outcome.classify(line) }
 
-      expect(outcomes.map { |o| o.values_at("failed", "errored") }).to eq([[true, false]] * 3)
+      expect(outcomes.map { |o| o.values_at("failed", "errored") }).to eq([[true, false], [false, true], [false, true]])
     end
 
     it "counts a tool call cut off by max_tokens as truncation, never retried (map.rb)" do
@@ -624,9 +626,9 @@ RSpec.describe "ADR-027 second pass" do
       unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[Unreleased\](.*?)## \[/m, 1]
       readme = File.read(File.expand_path("../../README.md", __dir__))
 
-      expect(unreleased).to include("agentic ledger approve", "c.judges", "Outcome::ERRORED", "reset-breaker", "Retry-After",
+      expect(unreleased).to include("agentic ledger approve", "c.judges", "Outcome::MODEL_ERRORS", "reset-breaker", "Retry-After",
         "max_errors` (default 0.05", "tool_rounds", "\"unknown\"", "implementation_code")
-      expect(readme).to include("agentic ledger approve", "c.judges = ", "short allowlist** of causes outside it", "health breaker", "reset-breaker")
+      expect(readme).to include("agentic ledger approve", "c.judges = ", "Only an attempt the model answered can fail", "health breaker", "reset-breaker")
     end
   end
 end
