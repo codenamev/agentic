@@ -23,7 +23,8 @@ module Agentic
 
     # Initializes a new retry configuration
     # @param max_retries [Integer] The maximum number of retry attempts
-    # @param retryable_errors [Array<Class, String>] List of retryable error types/names
+    # @param retryable_errors [Array<Class, String>] Errors to retry: a class
+    #   covers its subclasses, a name only the class it names
     # @param backoff_strategy [Symbol] The backoff strategy (:constant, :linear, :exponential)
     # @param backoff_options [Hash] Options for the backoff strategy
     # @param before_retry [Proc, nil] Optional block to run before each retry

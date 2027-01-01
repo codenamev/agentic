@@ -401,7 +401,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
 
   # M6: evidence can be misattributed or rewritten (security B1, B2, B3, G1; systems R5)
   describe "M6: evidence stays with the attempt that produced it" do
-    let(:failed) { {error: "boom", error_type: "Agentic::Errors::LlmInvalidRequestError"} }
+    let(:failed) { {error: "boom", error_type: "Agentic::Errors::LlmParseError"} }
 
     it "doesn't let a re-fold that reuses an attempt id turn a failure into a pass (security B1)" do
       fold(journal("run.jsonl", comp_a, event: :task_failed, outcome: failed))

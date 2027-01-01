@@ -19,10 +19,9 @@ module Agentic
   # only when a verdict source (a trial judge, assertions or an evaluation
   # report) says it passed, and as a failure when one says it didn't. A
   # completed attempt nothing judged is unjudged and moves no score. So
-  # does an errored one (an outage, a timeout, a pause for a person): an
-  # error is not a judgement of the answer. A reply cut off by the output
-  # limit, or the composition's own error (an invalid request, a refusal,
-  # an unparseable reply), is a failure.
+  # does an errored one (a rejected request, an outage, a pause for a
+  # person): the model gave no answer to judge. A reply cut off by the
+  # output limit, a refusal or an unparseable reply is a failure.
   # A person's no (a decline) is counted, but is not a run.
   #
   # A verdict only recommends. A composition is promoted for its signature
@@ -90,8 +89,9 @@ module Agentic
     # @!attribute [r] truncated
     #   @return [Integer] runs cut off by the output limit
     # @!attribute [r] errored
-    #   @return [Integer] attempts that ended in an error (an outage, a
-    #     timeout, a pause for a person, ...); they move no score
+    #   @return [Integer] attempts the model gave no usable answer in (a
+    #     rejected request, an outage, a pause for a person, ...); they move
+    #     no score
     # @!attribute [r] tokens
     #   @return [Integer, nil] total tokens over trials that reported them
     # @!attribute [r] cost
@@ -361,7 +361,8 @@ module Agentic
     # @param run_id [String]
     # @param plan [AnalysisPlan] one the ledger holds ({#record_plan})
     # @param trials [Hash{String=>Hash}] trial id => "composition_id",
-    #   "signature" and "case" (the suite task)
+    #   "signature", "case" (the suite task) and, when it names one, the
+    #   task's "source"
     # @return [Hash] the registration
     # @raise [ArgumentError] for a run id already registered, or a plan the
     #   ledger doesn't hold
@@ -685,11 +686,13 @@ module Agentic
     # runner computed it. A rule that states no alpha proves nothing (0)
     def derived_verdict(verdict, held, rule, seed)
       records = held.map do |t|
-        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "missing" => missing?(t)}
+        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "missing" => missing?(t),
+         "source" => t["source"]}
       end
       conditions = [verdict.current, verdict.candidate].map { |id| Trials::Design::Condition.new(id: id, levels: {}) }
       stats = Trials::Statistics.new(records, conditions: conditions, factors: [], seed: Integer(seed || 0), resamples: 0)
-      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f, alpha: rule["alpha"].to_f)
+      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f, alpha: rule["alpha"].to_f,
+        rule: rule["rule"] || "default")
     end
 
     # A verdict's plan must be the one the ledger stored before its first trial
@@ -790,7 +793,7 @@ module Agentic
       Outcome.classify(line, verdict).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
         "signature" => build[:signature], "composition_id" => id,
-        "run_id" => run_id, "case" => scheduled&.fetch("case", nil),
+        "run_id" => run_id, "case" => scheduled&.fetch("case", nil), "source" => scheduled&.fetch("source", nil),
         "set_aside" => (set_aside(data, attempt, id, judged[:judge], run_id) unless scored),
         "answered" => (false if line[:answered] == false),
         "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),

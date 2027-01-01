@@ -53,7 +53,7 @@ RSpec.describe "E8 stage A: record faults (ADR-027 Phase 1)" do
       if outcome == :ok
         journal.record(:task_succeeded, task_id: task_id, description: "d", output: "x", duration: 1, cost: 0.01)
       else
-        journal.record(:task_failed, task_id: task_id, description: "d", error: "no", error_type: "Agentic::Errors::LlmInvalidRequestError", cost: 0.01)
+        journal.record(:task_failed, task_id: task_id, description: "d", error: "no", error_type: "Agentic::Errors::LlmParseError", cost: 0.01)
       end
     end
     journal.record(:plan_completed, plan_id: plan_id, status: "completed")

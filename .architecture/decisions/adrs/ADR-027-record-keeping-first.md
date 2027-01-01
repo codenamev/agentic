@@ -4,6 +4,8 @@
 
 Accepted (2026-12-28). Proposed 2026-12-24; revised 2026-12-28 after the synthesis review and E8 stage A.
 
+**Phase 1 is built** (#174, 2026-12-30), and passed its acceptance test, E8 stage B (#170). Phase 2's next step is E7 (#161), which needs the trial runner changes in #171.
+
 Ends the design freeze of ADR-026 for the record-keeping changes in Phase 1 only. Phases 2 and 3 stay frozen until their experiments report. Draws on:
 * the research synthesis "Self assembling primitives synthesis" (`~/src/autogenetica/reports/`, December 2026);
 * experiments 001 and 002 (`.architecture/experiments/`);
@@ -116,7 +118,7 @@ This removes runtime selection-by-score code rather than adding to it. ADR-025 i
 
 ### The health breaker (recorded 2026-12-29)
 
-Errors from outside the composition (an outage, a timeout) move no score, so something else has to notice a composition that only ever errors. The review passes added a breaker for that:
+Errors (an outage, a rejected request) move no score, so something else has to notice a composition that only ever errors. The review passes added a breaker for that:
 
 * **It opens** when a composition's latest attempts all errored, 3 or more (`breaker_threshold`), of any type, ordered by when they happened. A pause for a person (ADR-023) is their turn, not a fault, and doesn't count.
 * **It holds back only an approved composition,** in favour of the default. On the default it is an alert.
@@ -125,8 +127,8 @@ Errors from outside the composition (an outage, a timeout) move no score, so som
 ### What a counted verdict rests on (recorded 2026-12-29)
 
 * **Scheduled trials.** The runner registers its run in the ledger before it starts: the plan, and each trial's composition, slot and task. The judge's verdict counts only for those trials, and only until the run closes.
-* **A plan within limits.** `proof_limits`, set in configuration (an outside item), is the loosest plan that proves anything: by default alpha 0.05, a minimum gain of 5 points, 30 tasks, 5% errors, no truncation, 180 days, and no underpowered design. E7's rule (a gain significantly above zero, the minimum gain reported separately) needs `min_gain: 0`.
-* **Its missing trials.** Only a trial where the model gave a usable reply can be won or lost (decided 2026-12-30). A rejected request, a retired model, an outage or a part that didn't load means the version wasn't tested: the trial is missing, and the outcome must hold with every missing trial against it. A comparison can say "better" only when both versions answered, so a trial can't prove a replacement for a model that no longer answers; the run alerts a person instead.
+* **A plan within limits.** `proof_limits`, set in configuration (an outside item), is the loosest plan that proves anything: by default alpha 0.05, a minimum gain of 5 points, 30 tasks, 5% errors, no truncation, 180 days, and no underpowered design. E7's rule (a gain significantly above zero, the minimum gain reported separately) is the matrix's `decision.rule: significant`; a verdict under it counts only once a person adds it to the limits' `rules`.
+* **Its missing trials.** Only a trial where the model gave a usable reply can be won or lost (decided 2026-12-30). A rejected request, a retired model, an outage or a part that didn't load means the version wasn't tested: the trial is missing, and the outcome must hold with every missing trial against it. A comparison can say "better" only when both versions answered, so a trial can't prove a replacement for a model that no longer answers; the run alerts a person instead. Ordinary runs follow the same rule (#176, 2027-01-01): an attempt without an answer is errored and moves no score, and several in a row open the health breaker.
 * **One slot.** Both versions' trials carry the current version's signature, so a candidate may add or drop capabilities.
 
 ### Phase 1 threat model (decided 2026-12-29)
