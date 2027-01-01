@@ -31,7 +31,8 @@ module Agentic
 
     # Initializes a new RetryHandler
     # @param max_retries [Integer] The maximum number of retry attempts
-    # @param retryable_errors [Array<Class, String>] List of retryable error types/names
+    # @param retryable_errors [Array<Class, String>] Errors to retry: a class
+    #   covers its subclasses, a name only the class it names
     # @param backoff_strategy [Symbol] The backoff strategy (:constant, :linear, :exponential)
     # @param backoff_options [Hash] Options for the backoff strategy
     # @param before_retry [Proc, nil] Optional block to run before each retry
@@ -76,7 +77,7 @@ module Agentic
       rescue => e
         error = e.is_a?(Errors::LlmError) ? e : Errors::LlmError.new(e.message, context: {original_error: e.class.name, environment: EnvironmentalCause.of(e)})
 
-        if retryable?(error) && attempt <= max_retries
+        if retryable?(error, e) && attempt <= max_retries
           delay = wait_for(error, calculate_backoff_delay(attempt))
           Agentic.logger.info("Retry #{attempt}/#{max_retries} for error: #{safe(error)}. Waiting #{delay.round(2)}s before retrying.")
 
@@ -86,7 +87,7 @@ module Agentic
 
           retry
         else
-          if retryable?(error)
+          if retryable?(error, e)
             Agentic.logger.error("Max retries (#{max_retries}) exceeded for error: #{safe(error)}")
             # This is the one retry layer: nothing above retries it again
             error.retries_exhausted!
@@ -108,16 +109,20 @@ module Agentic
     end
 
     # Determines if an error is retryable
-    # @param error [StandardError] The error to check
+    # @param error [Errors::LlmError] The error to check
+    # @param raised [StandardError] What the block raised: the same error, or
+    #   the one with_retry wrapped, so a direct caller can list a class
+    #   outside LlmError (LlmClient types its errors first)
     # @return [Boolean] True if the error is retryable
-    def retryable?(error)
+    def retryable?(error, raised)
       return true if error.respond_to?(:retryable?) && error.retryable?
 
-      @retryable_errors.any? do |retryable|
-        if retryable.is_a?(Class)
-          error.is_a?(retryable)
+      raised_name = raised.class.name
+      @retryable_errors.any? do |listed|
+        if listed.is_a?(Module)
+          listed === error || listed === raised
         else
-          error.instance_of?(retryable).to_s
+          listed.to_s == raised_name
         end
       end
     end
