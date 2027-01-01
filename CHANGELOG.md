@@ -90,6 +90,9 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - `RubyLlmChat.new(on_request:)`, an opt-in observer of every rendered payload (via RubyLLM's `before_request`), and `RubyLlmChat.from_configuration(configuration, **overrides)`. `LlmClient.new(..., transport:)`. All are off or unchanged by default
 - `Errors::TrialRefusedError` with `#reasons`
 
+### Fixed
+- **Class names in `retryable_errors` work in `RetryHandler` and `RetryConfig`.** A name (`"Agentic::Errors::LlmParseError"`) raised `TypeError: class or module required` in place of the LLM error, whether or not it matched. A name matches that class only; a class also covers its subclasses. In `RetryHandler#with_retry` called directly, a listed class outside `LlmError` (`IOError`, `RuntimeError`) now matches too; it was compared with the `LlmError` wrapping it, so it was never retried. `LlmClient` types every error before its handler sees it, so there list `Agentic::Errors` classes. A listed module used to retry every error and now retries only errors that include it
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
