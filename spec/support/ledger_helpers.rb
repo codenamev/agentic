@@ -37,7 +37,7 @@ module LedgerHelpers
   # ("t1", "t2", ...); every composition runs every task once.
   # @return [Array(Agentic::AnalysisPlan, Array<String>)] the plan and the trial ids
   def trial_run!(ledger, dir:, signature:, results:, min_gain: 0.1, max_errors: 0.0,
-    alpha: 0.05, underpowered: false, claimed_tasks: nil, run_id: "run-#{SecureRandom.hex(3)}")
+    alpha: 0.05, underpowered: false, claimed_tasks: nil, sources: nil, run_id: "run-#{SecureRandom.hex(3)}")
     tasks = results.values.first.size
     plan = Agentic::AnalysisPlan.new(comparison: {}, min_gain: min_gain,
       decision_rule: {"min_gain" => min_gain, "alpha" => alpha, "max_errors" => max_errors, "max_truncation" => 0.0}, stopping_rule: "fixed",
@@ -51,7 +51,7 @@ module LedgerHelpers
     scheduled = results.flat_map { |composition, passes| passes.each_index.map { |i| [composition, "t#{i + 1}"] } }
     if ledger.respond_to?(:register_run) # the runner registers its schedule first (third pass U3)
       ledger.register_run(run_id, plan: plan, trials: scheduled.each_with_index.to_h do |(composition, task), i|
-        [format("%s-t%05d", run_id, i + 1), {"composition_id" => composition.id, "signature" => signature, "case" => task}]
+        [format("%s-t%05d", run_id, i + 1), {"composition_id" => composition.id, "signature" => signature, "case" => task, "source" => sources&.at(task[1..].to_i - 1)}.compact]
       end)
     end
     ids = []

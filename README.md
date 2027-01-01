@@ -887,7 +887,8 @@ validity limit with an expiry, and a `valid` flag.
 * **A careless plan proves nothing.** `c.proof_limits` sets the loosest plan
   a counted verdict may rest on: `max_alpha` 0.05, `min_gain` 0.05,
   `min_tasks` 30, `max_errors` 0.05, `max_truncation` 0,
-  `max_validity_days` 180 and `allow_underpowered` false. A verdict beyond
+  `max_validity_days` 180, `allow_underpowered` false and `rules`
+  `["default"]`. A verdict beyond
   them is recorded invalid, and `agentic trial` says so before it spends
   anything. `c.proof_limits = {min_tasks: 71}` changes one.
 * **A missing trial can't make a verdict.** A trial that errors gives no
@@ -1004,6 +1005,14 @@ names. What it prints is never a verdict, since that is often the
 candidate's own text. It runs in an empty scratch directory with a bare
 environment, so it has no keys and no git history, and its SHA-256 is
 taken at the start: a scorer edited mid-trial scores nothing.
+
+Tasks made from the same thing (a repository, a document, a template) tend
+to pass and fail together. Give each task a `source` and the statistics
+treat a source as one observation, in the intervals and the significance
+test: with five tasks to a source, ignoring it can find a difference
+between two equal versions up to 25% of the time instead of 5%. A suite
+names every task's source or none, takes at most five tasks from one
+(`max_tasks_per_source`), and keeps a source on one side of `held_out`.
 
 A **matrix** names factors and their levels. The first level is the
 reference. A level can add instruction fragments, mount a content block at

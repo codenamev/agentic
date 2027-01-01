@@ -30,7 +30,7 @@ module Agentic
     #   design: {type: full}          # full, fractional, leave_one_out or verdict
     #   effect_of_interest: 0.10      # or {main: 0.10, interaction: 0.15}
     #   baseline_pass_rate: 0.5
-    #   decision: {min_gain: 0.10, alpha: 0.05}
+    #   decision: {min_gain: 0.10, alpha: 0.05, rule: default}   # or significant
     #   difference_sd: 0.39           # verdict mode: SD of per-task differences, from a pilot
     #   ceiling: 0.9                  # a pass rate above it (or below floor) blocks
     #   floor: 0.1                    #   the verdict's direction it makes impossible
@@ -145,7 +145,7 @@ module Agentic
 
       # The decision rule, declared before the run: the minimum worthwhile
       # gain and the two-sided significance level
-      # @return [Hash] "min_gain", "alpha", "rule"
+      # @return [Hash] "min_gain", "alpha", "rule" (Statistics#verdict)
       def decision
         {"alpha" => 0.05, "rule" => "default"}.merge(@data["decision"] || {})
       end
@@ -230,6 +230,7 @@ module Agentic
         end
         errors << "a verdict needs decision.min_gain declared before the run" if verdict? && decision["min_gain"].nil?
         errors << "validity.uses isn't enforced: a verdict holds until it expires (validity.days)" if validity.key?("uses")
+        errors << "decision.rule must be one of #{Statistics::RULES.join(", ")}, got #{decision["rule"].inspect}" unless Statistics::RULES.include?(decision["rule"])
         errors.concat(range_errors)
         raise Errors::TrialRefusedError, errors unless errors.empty?
       end

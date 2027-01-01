@@ -361,7 +361,8 @@ module Agentic
     # @param run_id [String]
     # @param plan [AnalysisPlan] one the ledger holds ({#record_plan})
     # @param trials [Hash{String=>Hash}] trial id => "composition_id",
-    #   "signature" and "case" (the suite task)
+    #   "signature", "case" (the suite task) and, when it names one, the
+    #   task's "source"
     # @return [Hash] the registration
     # @raise [ArgumentError] for a run id already registered, or a plan the
     #   ledger doesn't hold
@@ -685,11 +686,13 @@ module Agentic
     # runner computed it. A rule that states no alpha proves nothing (0)
     def derived_verdict(verdict, held, rule, seed)
       records = held.map do |t|
-        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "missing" => missing?(t)}
+        {"condition_id" => t["composition_id"], "task_id" => t["case"], "passed" => t["passed"] == true, "missing" => missing?(t),
+         "source" => t["source"]}
       end
       conditions = [verdict.current, verdict.candidate].map { |id| Trials::Design::Condition.new(id: id, levels: {}) }
       stats = Trials::Statistics.new(records, conditions: conditions, factors: [], seed: Integer(seed || 0), resamples: 0)
-      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f, alpha: rule["alpha"].to_f)
+      stats.verdict(current: verdict.current, candidate: verdict.candidate, min_gain: rule["min_gain"].to_f, alpha: rule["alpha"].to_f,
+        rule: rule["rule"] || "default")
     end
 
     # A verdict's plan must be the one the ledger stored before its first trial
@@ -790,7 +793,7 @@ module Agentic
       Outcome.classify(line, verdict).merge(
         "id" => attempt.id, "plan_id" => attempt.plan_id, "task_id" => attempt.task_id, "attempt" => attempt.number,
         "signature" => build[:signature], "composition_id" => id,
-        "run_id" => run_id, "case" => scheduled&.fetch("case", nil),
+        "run_id" => run_id, "case" => scheduled&.fetch("case", nil), "source" => scheduled&.fetch("source", nil),
         "set_aside" => (set_aside(data, attempt, id, judged[:judge], run_id) unless scored),
         "answered" => (false if line[:answered] == false),
         "claimed_composition_id" => (build[:composition_id] if build[:composition_id] && build[:composition_id] != id),

@@ -125,7 +125,7 @@ Errors from outside the composition (an outage, a timeout) move no score, so som
 ### What a counted verdict rests on (recorded 2026-12-29)
 
 * **Scheduled trials.** The runner registers its run in the ledger before it starts: the plan, and each trial's composition, slot and task. The judge's verdict counts only for those trials, and only until the run closes.
-* **A plan within limits.** `proof_limits`, set in configuration (an outside item), is the loosest plan that proves anything: by default alpha 0.05, a minimum gain of 5 points, 30 tasks, 5% errors, no truncation, 180 days, and no underpowered design. E7's rule (a gain significantly above zero, the minimum gain reported separately) needs `min_gain: 0`.
+* **A plan within limits.** `proof_limits`, set in configuration (an outside item), is the loosest plan that proves anything: by default alpha 0.05, a minimum gain of 5 points, 30 tasks, 5% errors, no truncation, 180 days, and no underpowered design. E7's rule (a gain significantly above zero, the minimum gain reported separately) is the matrix's `decision.rule: significant`; a verdict under it counts only once a person adds it to the limits' `rules`.
 * **Its missing trials.** Only a trial where the model gave a usable reply can be won or lost (decided 2026-12-30). A rejected request, a retired model, an outage or a part that didn't load means the version wasn't tested: the trial is missing, and the outcome must hold with every missing trial against it. A comparison can say "better" only when both versions answered, so a trial can't prove a replacement for a model that no longer answers; the run alerts a person instead.
 * **One slot.** Both versions' trials carry the current version's signature, so a candidate may add or drop capabilities.
 
