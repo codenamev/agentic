@@ -4,7 +4,7 @@ A Ruby gem, library and CLI, for agents that assemble themselves from small, reu
 
 ## What's New in v0.5.0
 
-- **Agents learn from their runs.** Every task's agent is assembled from the capability registry, and the journal records what it ran with and why (`agent_built`). A ledger folds journals into a score per composition, and the next run picks from that evidence: a composition that failed gives way to an untried one, and winners are promoted. See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
+- **Agents learn from their runs.** Every task's agent is assembled from the capability registry, and the journal records what it ran with and why (`agent_built`). A ledger folds journals into a score per composition, and the next run picked from that evidence. (Since then, only a person changes what runs: the evidence recommends, and you approve.) See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
 - **Cost on the record.** Journal lines carry the model and the USD cost when RubyLLM can price them, on failures as well as successes.
 - **`agentic ledger`** shows scores and promotions, folds journals by hand, and forgets or resets evidence.
 - **Breaking:** assembly is on by default (opt out with `assembly: false` / `--no-assembly`), and the parallel `Learning` stack is gone. The journal and the ledger replace it. Details are in the [CHANGELOG](CHANGELOG.md#050---2026-12-21).
@@ -57,13 +57,13 @@ $ agentic config init                               # Initialize configuration
 $ agentic config init --global                      # Initialize global configuration
 $ agentic config list                               # List all configuration settings
 $ agentic config get model                          # Get a specific configuration value
-$ agentic config set model=gpt-4o-mini              # Configure the default model
+$ agentic config set model=gpt-6-luna               # Configure the default model
 
 # Plan Creation and Execution
 $ agentic plan "Generate a market research report on AI trends"          # Create a plan
 $ agentic plan "Write a blog post about Ruby" --save plan.json           # Save plan to file
 $ agentic plan "Research quantum computing" --output json                # Output in JSON format
-$ agentic plan "Analyze market trends" --model gpt-4o                    # Use a specific model
+$ agentic plan "Analyze market trends" --model gpt-6-luna                # Use a specific model
 $ agentic plan "Create documentation" --execute                          # Create and execute immediately
 $ agentic plan "Research topics" --no-interactive                        # Skip interactive prompts
 
@@ -133,8 +133,7 @@ end
 
 # Configure the LLM
 config = Agentic::LlmConfig.new(
-  model: "gpt-4o-mini",
-  temperature: 0.7
+  model: "gpt-6-luna"
 )
 
 # Create a task
@@ -524,7 +523,7 @@ config = Agentic::AgentConfig.new(
   role: "Research Assistant",
   backstory: "You are an expert researcher with decades of experience",
   tools: ["web_search", "document_processor"],
-  llm_config: Agentic::LlmConfig.new(model: "gpt-4o-mini")
+  llm_config: Agentic::LlmConfig.new(model: "gpt-6-luna")
 )
 
 # Access configuration properties
@@ -566,6 +565,48 @@ text_gen_provider = Agentic::CapabilityProvider.new(
 # Register the capability with the system
 Agentic.register_capability(text_gen_capability, text_gen_provider)
 ```
+
+The gem's standard capabilities (`text_generation`, `web_search`,
+`data_analysis`, ... at 1.0.0) are defaults: your registration of a name
+and version one of them holds replaces it, before or after assembly
+starts, and gets its own content hash, so it is a new composition and
+inherits none of the default's evidence. Content you registered yourself
+is never replaced: registering different content under the same name and
+version raises `Agentic::Errors::CapabilityConflictError`; register the
+change as a new version. `Agentic.reset_assembly!` empties the registry
+(for test suites).
+
+A capability's **content hash** is part of every composition's identity,
+so changed code never inherits old evidence. It covers the specification,
+its rules' code, and what the implementation is (`Agentic::ContentIdentity`):
+the bytes of every file of yours that defines it (a lambda's file, or the
+files defining a class's methods, its mixins', superclasses' and singleton
+methods), where in them each definition sits, and, followed with no
+depth limit, the files that define the constants they name (a lambda that
+calls `Service.call`, or looks a handler up in a table of classes, hashes
+those files) and the top-level methods they call with parentheses. The
+plain-data constants in the implementation's own file count by value too
+(`PROMPT = File.read("prompt.txt")`), an Array or Hash only when frozen.
+A composed, curried or `&:name` Proc is refused: nothing says what it does. Code in an installed gem is named
+by the gem's name and version, so an upgrade gives a new identity. A gem
+loaded with `path:` or `git:`, and your own project's `gemspec`, count as
+your code: their files are read. agentic's own code is named by its
+version, plus a digest of its files when it runs from a checkout. Core and
+the standard library are left out. A composed capability's hash covers its
+`compose_fn` and its parts' hashes. File bytes, not compiled code, so the
+hash is the same on Ruby 3.3 to 4.1, unless your code names a library whose
+gem version differs between them (`csv`, `json`). It is over-sensitive by
+design: any edit to such a file gives a new identity, a re-proof rather
+than inherited evidence. **What it can't see:** values a closure captured (registration warns, naming
+them: a changed value needs a new version),
+instance variables and other runtime state, a value computed when another file
+loaded, what a constant not yet loaded names in its turn (load your code
+before registering, in a trial as in production), names built at run time (`const_get("S" + x)`, `send`), top-level methods
+called without parentheses, methods of objects passed in, monkey patches to classes your files don't name, and
+code with no source file (eval'd code falls back to compiled instructions,
+which change with the Ruby version). It reads the files when the capability
+is registered, so a file rewritten in place before a lazy registration is
+read as rewritten. Two definitions on one line share an identity. When such a part's behaviour changes, give it a new version.
 
 ### Agent Assembly Engine
 
@@ -619,9 +660,12 @@ Capabilities can be composed into higher-level capabilities:
 ```ruby
 registry = Agentic::AgentCapabilityRegistry.instance
 
-# Register the two base capabilities (bare lambdas are providers)
-[["text_generation", ->(i) { {response: "report on: #{i[:prompt]}"} }],
- ["data_analysis", ->(i) { {summary: "avg sales #{i[:data][:sales].sum / i[:data][:sales].size}"} }]].each do |name, impl|
+# Register the two base capabilities. A name and version is never reused
+# for other content, so these have names of their own: registering a
+# different text_generation 1.0.0 after the one above would raise
+# Agentic::Errors::CapabilityConflictError
+[["report_writing", ->(i) { {response: "report on: #{i[:prompt]}"} }],
+ ["sales_analysis", ->(i) { {summary: "avg sales #{i[:data][:sales].sum / i[:data][:sales].size}"} }]].each do |name, impl|
   spec = Agentic::CapabilitySpecification.new(name: name, description: name, version: "1.0.0")
   Agentic.register_capability(spec, Agentic::CapabilityProvider.new(capability: spec, implementation: impl))
 end
@@ -632,8 +676,8 @@ registry.compose(
   "Generates a comprehensive report with research and formatting",
   "1.0.0",
   [
-    { name: "text_generation", version: "1.0.0" },
-    { name: "data_analysis", version: "1.0.0" }
+    { name: "report_writing", version: "1.0.0" },
+    { name: "sales_analysis", version: "1.0.0" }
   ],
   ->(providers, inputs) {
     analysis = providers[1].execute(data: inputs[:data])
@@ -650,16 +694,16 @@ result = provider.execute(data: { sales: [120, 90, 143] })
 ## How agentic learns from its runs
 
 Every run is a hypothesis about which parts do the job. Agentic records
-what each task ran with, scores it, and starts the next run from what
+what each task ran with, scores it, and shows you what
 survived (ADR-025).
 
 1. **Seed.** Give a goal, and optionally the models you are willing to try:
 
    ```bash
-   export AGENTIC_CANDIDATE_MODELS=gpt-4.1-mini,claude-haiku-4-5
+   export AGENTIC_CANDIDATE_MODELS=gpt-6-luna,claude-haiku-4-5
    ```
 
-   or `Agentic.configure { |c| c.candidate_models = ["gpt-4.1-mini", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
+   or `Agentic.configure { |c| c.candidate_models = ["gpt-6-luna", {model: "claude-haiku-4-5", provider: "anthropic"}] }`.
    The run's own model (`--model`, `model:`) is always the default.
 2. **Run.** Agents are assembled by default (`AssemblingAgentProvider`). For
    each task, the planner names capabilities from the registry, and
@@ -680,49 +724,250 @@ survived (ADR-025).
 
    ```json
    {"event":"agent_built","task_id":"…","signature":"summarizer:summarize+text_generation",
-    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-4o-mini","provider":null},
+    "composition_id":"5c0f3e8a91d2","composition":{"capabilities":[…],"model":"gpt-6-luna","provider":null},
     "chosen_by":"default","reason":"no evidence for summarizer:summarize+text_generation; default selection"}
    ```
 
-   `task_succeeded` and `task_failed` carry the `model` and, when RubyLLM can
-   price it, the `cost` in USD. An unknown cost is left out, never written as 0.
+   The composition is everything that affected the run: each capability's
+   name, version, content hash (its spec plus its implementation's code) and
+   mount, a hash of the instructions (what the agent is told about its
+   role, purpose and instructions), the settings (`max_tokens`,
+   `temperature`, protocol, provider options such as reasoning), the
+   requested model and the provider's host (`"unknown"` when it can't be
+   resolved before the run: a value of its own, never a wildcard). If a chosen part fails to attach, the line records what
+   attached, plus `parts_mismatch: true` and what was `requested`.
+
+   Every line has a stable `id`, so a line written twice is read once.
+   `task_succeeded` and `task_failed` carry the `model` that answered, the
+   `cost` in USD when RubyLLM can price it (an unknown cost is left out,
+   never written as 0), `completed`, `truncated` and `finish_reason`, and
+   `llm_attempts`: every HTTP attempt with its outcome and cost.
+   `RetryHandler` is the one retry layer: RubyLLM's own retries are off,
+   and `PlanOrchestrator` doesn't retry a failure `RetryHandler` gave up
+   on, so a persistent 429 or 5xx costs at most 4 HTTP attempts per task
+   (about 7 s of backoff, or as long as a 429's `Retry-After` asks, capped
+   at 60 s a wait). Authentication, invalid-request, refusal and
+   parse errors are never retried.
 4. **Ledger.** When a journaled run finishes, the journal is folded into the
    ledger (`ledger.json` next to the agent store, by default
-   `~/.agentic/ledger.json`). The ledger keeps runs, successes, failures,
-   tokens and cost per composition, grouped by *signature* (the task's role
-   plus its requirement names). The score is `(successes + 1) / (runs + 2)`,
-   so an untried composition scores 0.5. The best composition with at least
-   one run is promoted once its score beats 0.5. Folding is idempotent by
-   plan id.
-5. **Second run.** The same seed now has evidence. The strategy picks the
-   promoted composition if there is one. Otherwise it picks the highest
-   score, with untried compositions at 0.5 and ties going to default order.
-   A composition that failed and scores below 0.34 is not picked again while
-   an untried or better one exists. The journal says so:
-   `"chosen_by":"evidence","reason":"5c0f3e8a91d2 lost 0/1; trying 9b7d2a6c4e10 (untried)"`.
-   There is no randomness, so the same ledger always gives the same pick.
-   A stored agent that matches the task is reused (`chosen_by: "store"`)
-   only while the ledger has no evidence for its signature; evidence wins.
+   `~/.agentic/ledger.json`). The ledger keeps **records, not tallies**: one
+   trial per attempt (a retry is a new trial, so a failure before a success
+   is kept), keyed by the attempt's id, plus verdicts. Totals per
+   composition are computed from the trials when read, grouped under the
+   task's *signature* (its role plus its requirement names), which is only
+   a label. Folding the same journal again changes nothing, and a later
+   fold may change only a trial's verdict (`passed`, `failed`,
+   `verdict_source`); one that would change anything else under a recorded
+   attempt id is kept in `ledger.conflicts` and the trial stays as it was.
+   A trial is charged to the composition its journal recorded, its id
+   recomputed; an attempt whose agent build failed is charged to none.
+
+   **Completing a task is never success.** Each trial keeps `completed`,
+   `passed`, `failed`, `truncated`, `errored` and `declined` apart
+   (`Agentic::Outcome` is the one rule, shared by the journal, its replay,
+   the ledger and the trial runner). A whole answer counts as a success
+   only when a verdict source says it passed: a trial judge, assertions, or
+   an evaluation report. An answer nothing judged is **unjudged** and moves
+   no score. **Only an attempt the model answered can fail.**
+   Without an answer there is nothing to judge, so a rejected request (400,
+   404 for a retired model, 422), a rate limit, an outage, a pause for a
+   person, a full disk or an exception on the way is **errored**: counted
+   apart, moving no score, in ordinary runs and trials alike. Three in a
+   row open the health breaker (below), so an approved composition whose
+   model was retired gives way to the default. What the model's own reply
+   did is a failure: a refusal or content-filter stop, an unparseable
+   reply, used-up tool rounds, or a reply (or tool call) cut off by the
+   output limit; output limits, `tool_rounds` and `tool_calls` are part of
+   the composition. The live run fails a
+   truncated or filtered reply, so its dependents never consume it; replay
+   doesn't treat it as completed,
+   so `--resume` runs it again. A later fold that carries an evaluation
+   re-scores the trials it judges.
+
+   The score is `(successes + 1) / (runs + 2)`, so an untried composition
+   scores 0.5. **Only an approved verdict promotes**: a valid, unexpired
+   `Agentic::Verdict` that says `promote`, by a listed judge, that a person
+   approved (see [verdicts](#verdicts-and-plans)). A tally of runs never
+   does.
+5. **Second run.** Until ADR-027's E7 passes, **only a person changes what
+   runs**. The strategy picks the composition a person approved, while the
+   approval is in force, the composition is still a candidate on the model
+   and host it was proved on, and its health breaker is closed. Otherwise it
+   picks the default. Scores, failures and unapproved verdicts change
+   nothing; the journal names them in the pick's reason:
+   `"chosen_by":"default","reason":"9b7d2a6c4e10 scores 0.90 (8/8); running the default 5c0f3e8a91d2 (0/1, scores 0.33)"`.
+   Candidate models and other capability versions are what evidence is shown
+   for and what you can approve; none runs by itself.
+
+   **A health breaker** opens on a composition whose latest attempts all
+   errored, 3 or more in a row of any type (`breaker_threshold`,
+   `AGENTIC_BREAKER_THRESHOLD`). An approved composition then gives way to
+   the default; on the default itself it is an alert. It closes on any other
+   outcome, 15 minutes after the last error (`breaker_cooldown`,
+   `AGENTIC_BREAKER_COOLDOWN`, in seconds), when the approved composition is
+   tried again and one more error reopens it, or when a person runs
+   `agentic ledger reset-breaker SIGNATURE COMPOSITION_ID`. A pause for a
+   person doesn't count. The `agent_built` line lists open breakers under
+   `breaker_open`.
+
+   There is no randomness, so the same ledger always gives the same pick. A
+   stored agent that matches the task is reused (`chosen_by: "store"`) only
+   when its parts are the ones the strategy would pick, and only while the
+   ledger has no evidence for its signature.
+
+A capability's name and version are never reused: registering different
+content under a name and version you already registered raises
+`Errors::CapabilityConflictError`. Register a change as a new version. (A
+standard capability is a default your registration replaces; see
+[Capability Registry](#capability-registry).)
 
 Inspect and reset the evidence:
 
 ```bash
-agentic ledger show                      # every signature, best first, with promotions
+agentic ledger show                      # every signature: totals from trials, unjudged runs, verdicts
 agentic ledger show --signature 'summarizer:summarize+text_generation'
-agentic ledger fold old-run.jsonl        # fold journals by hand (each plan counts once)
+agentic ledger fold old-run.jsonl        # record journals' attempts by hand (each counts once)
 agentic ledger forget 'summarizer:summarize+text_generation'
+agentic ledger approve SIGNATURE COMPOSITION_ID --by Ada   # approve a recommended composition
+agentic ledger approvals                 # approvals, and whether each is still in force
 agentic ledger reset                     # asks first; --yes to skip
 ```
 
-The ledger is plain JSON you can read or edit. Turn learning off with
+The journal, the ledger and the agent store are authoritative records the
+agent must not reach: a run given `--workspace` refuses to start when any
+of them resolves inside the workspace (symlinks followed), since an
+artifact could overwrite it. `Agentic::OutsideRecords.check!(workspace,
+"ledger" => path, ...)` is the same check for your own runs.
+
+The ledger is plain JSON you can read or audit. A `ledger.json` written
+before 0.6 is kept as legacy, unjudged evidence: shown as such, never
+counted. The first write over it copies the old file, as it was, to
+`ledger.json.v1`; to go back to 0.5, move that copy back (0.5 can't read
+the new format and calls it damaged; don't reset it from 0.5, which would
+erase the kept evidence). `agentic ledger reset` clears the legacy
+evidence too, and says so first. Turn learning off with
 `AGENTIC_LEDGER=off`, `ledger: false` or `--no-ledger` (assemble, but don't
 read or fold evidence), or turn assembly off entirely with `assembly: false`
 or `--no-assembly` (plain LLM agents, as before 0.5).
 
-To have "succeeded" mean "succeeded and was right", fold with a
+Runs teach the ledger only when something judges them. On the default
+path nothing does: completed runs are unjudged and errors move no score,
+so **scores can't rise without a verdict source**, and the log,
+`agentic execute`, `ledger fold` and `ledger show` say so. Fold with a
 `RubyLLM::Evaluation::Report` whose cases name task ids (in their metadata
 `task_id`, or as the case name):
-`ledger.fold(ExecutionJournal.replay(path: "release.jsonl"), evaluation: report)`.
+`ledger.fold(ExecutionJournal.replay(path: "release.jsonl"), evaluation: report)`,
+or run a trial with `--fold` (its judge is the verdict source).
+
+### Verdicts and plans
+
+A verdict (`Agentic::Verdict`) is a dated judgement on a planned
+comparison, kept apart from the totals. It records the plan it was decided
+under, the judge's identity and version, the full model identity, the
+trials it rests on, an outcome (`promote`, `reject` or `inconclusive`), a
+validity limit with an expiry, and a `valid` flag.
+
+* **Invalid means inconclusive, never reject.** Truncation, provider
+  errors, a condition at a ceiling or floor in the direction it blocks, or
+  a verdict that doesn't rest on the ledger's own evidence make it invalid.
+  What the test alone said is kept as `statistics["test_outcome"]`.
+* **Expired means unknown**, not failed. Every verdict needs
+  `validity["expires_at"]`; it holds until then. There is no use count.
+* **Only a listed judge counts.** The judge is an outside item: list the
+  judges whose verdicts count in configuration, `c.judges = [...]`. An
+  entry pins one judge by at least its `version`, `assertions_sha256`,
+  `scorers` and `model` (which may be nil); a looser entry is refused.
+  `agentic trial` prints the entry to paste, and says when the judge isn't
+  listed. A verdict by any other judge is recorded but never counted: it
+  neither recommends nor revokes. Nothing is listed by default.
+* **A careless plan proves nothing.** `c.proof_limits` sets the loosest plan
+  a counted verdict may rest on: `max_alpha` 0.05, `min_gain` 0.05,
+  `min_tasks` 30, `max_errors` 0.05, `max_truncation` 0,
+  `max_validity_days` 180, `allow_underpowered` false and `rules`
+  `["default"]`. A verdict beyond
+  them is recorded invalid, and `agentic trial` says so before it spends
+  anything. `c.proof_limits = {min_tasks: 71}` changes one.
+* **A missing trial can't make a verdict.** A trial that errors gives no
+  answer, and neither does one whose request the provider rejected: only a
+  trial where the model gave a usable reply can be won or lost, so a
+  version whose model was retired can't be beaten, only reported (an
+  `ALERT`, and the summary's `alerts`). The test runs again with every missing trial against the outcome
+  (for a promote, the candidate's as fails and the current version's as
+  passes), and a verdict that doesn't survive that is invalid.
+* **Only scheduled trials are judged.** `trial --fold` registers its run in
+  the ledger before it starts: the plan, and each trial's composition and
+  task. The judge's verdict counts only for those, and only until the run
+  closes, whatever files turn up beside the journals later. A scored trial
+  that isn't one of them is **set aside**: `ledger show` lists it with the
+  reason and the judge's result, and it moves no score.
+* **A verdict is derived, not asserted.** `record_verdict` recomputes the
+  outcome from the trials it cites under its plan's decision rule (with
+  the plan's seed) and records the verdict invalid when the two differ,
+  when the trials fall short of the plan's sample (`verdict_trials`), when
+  it names no current composition, or when its trials weren't scheduled
+  under its plan. The ledger assigns every verdict's id and
+  date, so no verdict overwrites another.
+* **A verdict only recommends; a person approves.** Until E8 and E7
+  pass (ADR-027 Phase 2), no verdict changes the running composition by
+  itself. A valid, unexpired promote is a *recommendation*: `ledger show`
+  and the journal's selection reason name it, "not approved". Approve it
+  with `agentic ledger approve SIGNATURE COMPOSITION_ID [--by NAME]`
+  (`ledger.approve(signature, id, by:)`); the approval cites that verdict,
+  and `agentic ledger approvals` lists approvals and whether each is still
+  in force. An approval holds until its verdict expires, a later valid
+  reject or inconclusive on the same candidate ends it, or you approve
+  something else, which replaces it. The approved composition runs for
+  tasks in the verdict's slot, while its parts, instructions, settings,
+  tools, model and host are what was proved; otherwise the default runs.
+  A candidate with content blocks or instruction fragments can't be
+  approved: assembly has no place for them.
+* **What a trial proves, and what it doesn't.** It proves the composition
+  on the suite's inputs, sent as written. A live task wraps its input in
+  agentic's task template (`Task#build_prompt`), which isn't part of the
+  identity: write the suite's inputs the way your tasks read. The tools in
+  `c.tools` are part of the identity, and a trial offers none of them, so a
+  run that has any is another composition.
+* **The slot** is the task's role and requirement names, which always
+  include `text_generation`. The runner prints the one its evidence goes
+  to; set the matrix's `slot` when the capabilities don't give it.
+* **The latest valid verdict per candidate decides.** A later reject or
+  inconclusive revokes an earlier promote. An invalid verdict decides
+  nothing.
+* **A change of host, judge or model needs a new verdict.** The host is
+  part of every composition's identity, so a candidate whose requests go
+  elsewhere is a new composition, and so is one whose code, a gem it uses
+  or agentic changed version. Only verdicts by a listed judge count: take
+  a judge off the list and its verdicts must be proved again. A verdict is
+  used only when the model identity it names for the candidate is the one
+  the candidate runs on: the requested model, provider and host (an
+  unknown host matches only an unknown host), the agentic and RubyLLM
+  versions, and the model its latest trial reported. The use is the slot:
+  a verdict holds for its signature only.
+* **Trials and runtime share one identity.** The trial runner and
+  runtime assembly build a composition the same way (the instructions as
+  the agent is told them, the settings, the host), so a trial condition
+  with the same role, purpose (the matrix base's `purpose`), instructions,
+  capabilities, model and settings as a task's agent has its id, and its
+  verdict reaches selection. A condition with instruction fragments or
+  content blocks has parts no runtime agent has.
+* `ledger.record_verdict(verdict)` sets `decided_at` itself and records
+  the verdict invalid unless it cites at least one trial, every cited
+  trial is in the ledger, ran the verdict's current or candidate
+  composition, is from the verdict's slot and was judged, and at least one
+  ran the candidate, and it names its judge and the candidate's model
+  identity. Its plan must be one the ledger stored
+  (`ledger.record_plan(plan)`) before the first of those trials, by the
+  ledger's own clock (when it received the plan and each trial), with the
+  same hash and date.
+
+A plan (`Agentic::AnalysisPlan`) is written and hashed before any evidence:
+the comparison, the minimum gain, the decision rule, the sample size and
+the stopping rule. The trial runner writes it as `plan.json` and, with
+`--fold`, stores it in the ledger before the first trial. A plan file is
+only as good as the hash it is checked against:
+`AnalysisPlan.read(path, expected_sha256:)` refuses one that doesn't match
+the hash it was recorded under (a manifest's, a verdict's or the ledger's),
+since anyone who edits a plan can rewrite its own hash too.
 
 ## Running trials
 
@@ -749,10 +994,21 @@ tasks:
   - {id: hard, input: "…", scorer: score.rb, held_out: true}
 ```
 
-A scorer reads `{"task_id", "input", "output"}` as JSON on stdin and prints
-`{"passed": true|false}`. It runs in an empty scratch directory with only
-`PATH` set, so it has no keys and no git history, and its SHA-256 is
+A scorer reads `{"task_id", "input", "output"}` as JSON on stdin. It
+passes with exit status 0 and fails with 1, or writes
+`{"passed": true|false, "detail": …}` to the file `AGENTIC_VERDICT_FILE`
+names. What it prints is never a verdict, since that is often the
+candidate's own text. It runs in an empty scratch directory with a bare
+environment, so it has no keys and no git history, and its SHA-256 is
 taken at the start: a scorer edited mid-trial scores nothing.
+
+Tasks made from the same thing (a repository, a document, a template) tend
+to pass and fail together. Give each task a `source` and the statistics
+treat a source as one observation, in the intervals and the significance
+test: with five tasks to a source, ignoring it can find a difference
+between two equal versions up to 25% of the time instead of 5%. A suite
+names every task's source or none, takes at most five tasks from one
+(`max_tasks_per_source`), and keeps a source on one side of `held_out`.
 
 A **matrix** names factors and their levels. The first level is the
 reference. A level can add instruction fragments, mount a content block at
@@ -762,8 +1018,8 @@ decision rule is declared here, before the run:
 
 ```yaml
 name: placement
-base: {role: a careful assistant, instructions: Answer the question., model: gpt-4o-mini, provider: openai,
-       settings: {temperature: 0}}
+base: {role: a careful assistant, instructions: Answer the question., model: gpt-6-luna, provider: openai,
+       settings: {max_tokens: 2000}}
 blocks:
   index: {version: "1", content: "…the docs index…"}
 factors:
@@ -791,12 +1047,14 @@ Before any run, the trial:
    them never reaches the model, so the design is refused (#160). That's
    the case for two capability versions on the default path. `--dry-run`
    stops here.
-3. **Writes `manifest.json`**: the design, seed, power, decision rule,
-   judge and starting commit. Nothing is summarized until the schedule ends.
+3. **Writes `plan.json`** (the hashed analysis plan) and **`manifest.json`**:
+   the run id, design, seed, power, decision rule, judge and starting
+   commit. Nothing is summarized until the schedule ends.
 
 Then it runs the schedule in a seeded random order. A verdict interleaves
-both versions per task. Each trial gets a journal, `trials/tNNNNN.jsonl`,
-holding:
+both versions per task. Each trial gets a journal,
+`trials/<run id>-tNNNNN.jsonl` (trial ids carry the run's id, so two runs
+can share a ledger), holding:
 
 * the factor levels;
 * each part's version, mount point, and whether it was seen and opened;
@@ -811,8 +1069,14 @@ holding:
   condition's truncation rate exceeds the matrix's `max_truncation`
   (default 0), its verdict is marked `"valid": false`, because it would
   measure the limit rather than the change. Output limits and reasoning
-  settings are part of what a verdict is valid for;
-* a validity limit;
+  settings are part of what a verdict is valid for. A truncated reply is a
+  failure, as the ledger counts it;
+* `errored` when the model gave no usable reply, whatever the cause. Such a
+  run, like one the judge couldn't score, is `missing`: left out of the pass
+  rates, cited by the verdict and tested against its outcome, and if a condition's error rate exceeds the
+  matrix's `max_errors` (default 0.05, written into the plan) its
+  verdict is marked invalid, for the same reason as truncation;
+* a validity limit (`validity.days`; a verdict holds until it expires);
 * the raw output.
 
 The trial stops starting runs once the journaled cost reaches `--budget`.
@@ -824,16 +1088,40 @@ The trial stops starting runs once the journaled cost reaches `--budget`.
 * main effects and pairwise interactions, in points and log-odds;
 * leave-one-assembly-out error for additive, pairwise and dominant-part-only
   models;
-* for a verdict, the per-task difference with its SE, a sign-flip
+* per condition, whether its pass rate sits at a `ceiling` (above the
+  matrix's `ceiling`, default 0.9) or a `floor` (below `floor`, default
+  0.1). A bound marks a verdict invalid only in the direction it makes
+  impossible (#168): both conditions at the same bound invalidate any
+  outcome; the current condition at the ceiling invalidates a promote, or
+  a reject for falling short of `min_gain`, but not a reject for
+  significant harm; the current condition at the floor invalidates a
+  reject for harm, but not a promote. The candidate's bound alone blocks
+  nothing;
+* for a verdict, whether the ledger checked it (`checked_by`: with
+  `--fold`, the ledger's own verdict; without, only the test's result,
+  which approves nothing), the per-task difference with its SE, a sign-flip
   permutation test (exact McNemar at one run per task), the task-difficulty
-  correlation, and the outcome: `promote`, `reject` or `inconclusive`.
+  correlation, and the outcome: `promote`, `reject` or `inconclusive`. An
+  invalid verdict is always `inconclusive`, and an interval of zero width
+  never rejects.
+
+A verdict design also writes `verdict.json`, pointing to its plan.
+
+**Sizing a verdict.** There is no universal number of tasks. Size it from a
+pilot on the provider and kind of task in question, and declare the
+pilot's `difference_sd` in the matrix. Without one, the runner uses the
+no-pilot planning value s = 0.39 (about 160 tasks for a 10-point verdict)
+and says so. On the same suite, gpt-4o-mini needed about 71 tasks for 10
+points, and a model at the ceiling can't be sized at all (experiments 001
+and 002).
 
 If the suite has held-out tasks, the summary reports them separately, and
 only their verdict is the confirmation. Effects hold for that composition
 set, those models and that suite, not as fixed properties of a part.
 
 Trials never touch the composition ledger unless you pass `--fold`. Even
-then, only a judged pass counts as a success. `Agentic::Trials.run(suite:,
+then, only a judged pass counts as a success, and a verdict design's
+verdict is recorded with its trials. `Agentic::Trials.run(suite:,
 matrix:, ...)` is the same thing from Ruby. `Agentic::Trials::Replay` reads
 a trial journal's recorded requests for step-by-step replay (#158). Sending
 them to another model isn't built in yet: you pass a `step:` callable.
@@ -921,13 +1209,15 @@ You can customize the LLM behavior:
 <!-- doctest: illustrative (constructing a client requires credentials) -->
 ```ruby
 config = Agentic::LlmConfig.new(
-  model: "gpt-4o-mini",
+  model: "gpt-6-luna",
   provider: :openai,  # optional; nil lets RubyLLM resolve it from the model
-  max_tokens: 500,
-  temperature: 0.7,
-  top_p: 0.9,         # top_p and the penalties default to nil and are sent
-  presence_penalty: 0 # only when set (Anthropic and others reject them)
+  max_tokens: 2000    # includes the tokens a reasoning model thinks with
 )
+
+# temperature, top_p and the penalties are sent only when set. OpenAI's
+# reasoning models, gpt-6-luna included, don't support temperature or top_p
+# unless reasoning effort is "none".
+warmer = Agentic::LlmConfig.new(model: "claude-haiku-4-5", temperature: 0.7)
 
 # Use in TaskPlanner
 planner = Agentic::TaskPlanner.new("Write a blog post", config)

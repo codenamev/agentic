@@ -23,12 +23,27 @@ RSpec.describe Agentic::Composition do
       expect(shuffled.id).to eq(described_class.new(**parts).id)
     end
 
-    it "changes with any part" do
+    it "changes with anything that affected the run (ADR-027 point 2)" do
       base = described_class.new(**parts)
 
       expect(base.with_model("gpt-4.1-mini", :openai).id).not_to eq(base.id)
       expect(base.with_capability_version("web_search", "1.1.0").id).not_to eq(base.id)
       expect(described_class.new(**parts, provider: nil).id).not_to eq(base.id)
+      expect(described_class.new(**parts, instructions: described_class.digest("Be brief")).id).not_to eq(base.id)
+      expect(described_class.new(**parts, settings: {max_tokens: 300}).id).not_to eq(base.id)
+      expect(described_class.new(**parts, parts: [{kind: "block", id: "index", version: "1", sha256: "x", mount: "tool"}]).id).not_to eq(base.id)
+      changed = parts[:capabilities].map { |c| (c[:name] == "web_search") ? c.merge(sha256: "other") : c }
+      expect(described_class.new(**parts, capabilities: changed).id).not_to eq(base.id)
+      moved = parts[:capabilities].map { |c| (c[:name] == "web_search") ? c.merge(mount: "instructions") : c }
+      expect(described_class.new(**parts, capabilities: moved).id).not_to eq(base.id)
+    end
+
+    it "ignores settings left unset and key types" do
+      config = Agentic::LlmConfig.new(model: "m", temperature: 0.0, max_tokens: 300)
+
+      expect(described_class.new(settings: described_class.settings_of(config)).settings)
+        .to eq("max_tokens" => 300, "temperature" => 0.0)
+      expect(described_class.new(settings: {max_tokens: 300}).id).to eq(described_class.new(settings: {"max_tokens" => 300, "temperature" => nil}).id)
     end
 
     it "survives a JSON round trip" do
@@ -79,6 +94,17 @@ RSpec.describe Agentic::AssemblyChoice do
       composition_id: composition.id, signature: "agent:a", composition: composition.to_h,
       chosen_by: "default", reason: "no evidence"
     )
+  end
+
+  it "records what attached apart from what was requested when they differ" do
+    choice = described_class.new(composition: composition, signature: "agent:a", chosen_by: :default, reason: "r")
+    attached = Agentic::Composition.new(model: "m", capabilities: [])
+    requested = Agentic::Composition.new(model: "m", capabilities: [{name: "ghost", version: "1"}])
+
+    expect(choice.attached(composition)).to be(choice)
+    flagged = described_class.new(composition: requested, signature: "agent:a", chosen_by: :default, reason: "r").attached(attached)
+    expect(flagged).to have_attributes(composition: attached, requested: requested, mismatch?: true)
+    expect(flagged.to_journal).to include(composition_id: attached.id, parts_mismatch: true, requested_composition_id: requested.id)
   end
 
   it "refuses an unknown chooser" do

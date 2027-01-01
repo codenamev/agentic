@@ -34,7 +34,17 @@ module Agentic
       #   @return [Boolean] whether the task is kept for confirmation
       # @!attribute [r] version
       #   @return [String]
-      Task = Data.define(:id, :input, :assertions, :scorer, :held_out, :version)
+      # @!attribute [r] source
+      #   @return [String, nil] what the task was made from (a repository, a
+      #     document, a template). Tasks that share one tend to pass and fail
+      #     together, so the statistics treat a source as one observation
+      Task = Data.define(:id, :input, :assertions, :scorer, :held_out, :version, :source) do
+        def initialize(source: nil, **rest) = super
+      end
+
+      # Most tasks a suite may take from one source, unless its
+      # max_tasks_per_source says otherwise
+      MAX_TASKS_PER_SOURCE = 5
 
       # Assertion types the built-in judge knows
       ASSERTION_TYPES = %w[contains not_contains equals matches].freeze
@@ -75,6 +85,7 @@ module Agentic
         @judge = data["judge"] || {}
         @sha256 = Trials.digest(data)
         default_scorer = data["scorer"]
+        @max_tasks_per_source = data.fetch("max_tasks_per_source", MAX_TASKS_PER_SOURCE)
         @tasks = Array(data["tasks"]).map { |task| build_task(task, default_scorer, base_dir) }
         validate!
       end
@@ -105,7 +116,8 @@ module Agentic
           assertions: Array(task["assertions"]),
           scorer: scorer && File.expand_path(scorer.to_s, base_dir),
           held_out: task["held_out"] == true,
-          version: (task["version"] || "1").to_s
+          version: (task["version"] || "1").to_s,
+          source: (task["source"].to_s.strip unless task["source"].to_s.strip.empty?)
         )
       end
 
@@ -116,6 +128,11 @@ module Agentic
         ids = @tasks.map(&:id)
         errors << "every task needs an id" if ids.any?(&:empty?)
         errors << "task ids repeat: #{ids.tally.select { |_, n| n > 1 }.keys.join(", ")}" if ids.uniq.size != ids.size
+        copies = @tasks.group_by { |task| task.input.to_s.strip }.values.select { |same| same.size > 1 }
+        copies.each do |same|
+          errors << "tasks #{same.map(&:id).join(", ")} have the same input: a copy is no more evidence (use --repetitions to run a task again)"
+        end
+        errors.concat(source_errors)
         @tasks.each do |task|
           errors << "task #{task.id} has neither assertions nor a scorer" if task.assertions.empty? && task.scorer.nil?
           bad = task.assertions.reject { |a| a.is_a?(Hash) && ASSERTION_TYPES.include?(a["type"].to_s) }
@@ -123,6 +140,21 @@ module Agentic
           errors << "task #{task.id}'s scorer #{task.scorer} doesn't exist" if task.scorer && !File.file?(task.scorer)
         end
         raise Errors::TrialRefusedError, errors unless errors.empty?
+      end
+
+      def source_errors
+        limit = @max_tasks_per_source
+        return ["max_tasks_per_source must be a positive integer, got #{limit.inspect}"] unless limit.is_a?(Integer) && limit.positive?
+
+        named, bare = @tasks.partition(&:source)
+        return [] if named.empty?
+
+        errors = bare.empty? ? [] : ["#{bare.map(&:id).join(", ")} name#{"s" if bare.size == 1} no source: name every task's, or none"]
+        named.group_by(&:source).each do |source, tasks|
+          errors << "source #{source} has #{tasks.size} tasks, more than #{limit} (max_tasks_per_source)" if tasks.size > limit
+          errors << "source #{source} has held-out and other tasks: confirm on sources the screen never saw" if tasks.map(&:held_out).uniq.size > 1
+        end
+        errors
       end
     end
   end

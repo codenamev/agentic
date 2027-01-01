@@ -141,7 +141,7 @@ The registry manages capability specifications and providers.
 
 #### Key Methods
 
-- `register(capability, provider)`: Registers a capability and provider
+- `register(capability, provider)`: Registers a capability and provider. Registering the same content again is a no-op; different content under a name and version you registered raises `Agentic::Errors::CapabilityConflictError` (register the change as a new version). The gem's standard capabilities (`text_generation` 1.0.0 and the others `Agentic::Capabilities` registers) are defaults: your registration of one of their names and versions replaces it, before or after assembly starts, with its own content hash.
 - `get(name, version)`: Gets a capability by name and version
 - `get_provider(name, version)`: Gets a provider by name and version
 - `list(include_providers)`: Lists all registered capabilities

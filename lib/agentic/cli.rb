@@ -589,7 +589,7 @@ module Agentic
         end
 
         config = {
-          "model" => "gpt-4o-mini",
+          "model" => LlmConfig::DEFAULT_MODEL,
           "log_level" => "info"
           # Add other default configuration options here
         }
@@ -893,6 +893,17 @@ module Agentic
       say UI.colorize("⏸ Paused: a task needs a human before it can re-run (#{hint})", :yellow)
     end
 
+    # Says that a journaled run teaches the ledger nothing on its own: the
+    # CLI passes no verdict source, so its trials are unjudged (ADR-027
+    # point 1) and scores can't rise
+    # @return [void]
+    def announce_no_verdict_source
+      return if options[:quiet] || !options[:journal] || run_ledger.nil?
+
+      say UI.colorize("Ledger: this run had no verdict source, so its trials are unjudged and move no score. " \
+        "Scores rise only when something judges a run (an evaluation, or trials run with --fold); see 'agentic ledger show'.", :yellow)
+    end
+
     # Combines the observer's hooks with journal writing when --journal is set
     # @param observer_hooks [Hash] The execution observer's lifecycle hooks
     # @return [Hash] Hooks for the orchestrator
@@ -976,6 +987,7 @@ module Agentic
       begin
         result = orchestrator.execute_plan(agent_provider(llm_config), resume_from: resume_state, answers: answers)
         announce_awaiting_human(result)
+        announce_no_verdict_source
 
         # Always save result to file
         save_result_to_file(result, options, observer)
@@ -1571,6 +1583,7 @@ module Agentic
       return nil unless options[:workspace]
 
       workspace_path = options[:workspace]
+      refuse_records_in_workspace!(workspace_path)
 
       # Notify user of workspace creation
       unless options[:quiet]
@@ -1579,6 +1592,20 @@ module Agentic
 
       # Create workspace (persistent by default for CLI usage)
       Workspace.new(workspace_path, persistent: true)
+    end
+
+    # Refuses to start when the journal, the ledger, the agent store or a
+    # trial run's output (trials/ here, by default) would be inside the workspace, where the agent's artifacts could
+    # overwrite them (ADR-027 outside items, #175)
+    # @param workspace_path [String]
+    # @return [void]
+    # @raise [Thor::Error] naming each record and where it resolves
+    def refuse_records_in_workspace!(workspace_path)
+      trials = File.expand_path("trials") if Dir.glob("trials/*/manifest.json").any?
+      OutsideRecords.check!(workspace_path, "trial output" => trials, "journal" => options[:journal], "ledger" => run_ledger&.path,
+        "agent store" => Agentic.configuration.agent_store_path)
+    rescue Errors::RecordInWorkspaceError => e
+      raise Thor::Error, "Refusing to start: #{e.message}"
     end
   end
 end

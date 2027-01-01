@@ -189,6 +189,23 @@ module Agentic
       end
     end
 
+    # What the system message says about an agent, before its capability
+    # list: its role, purpose, background and instructions. Composition
+    # identity digests this text (Composition.instructions_digest).
+    # @param role [String, nil]
+    # @param purpose [String, nil]
+    # @param backstory [String, nil]
+    # @param instructions [String, nil]
+    # @return [String] empty when none is set
+    def self.identity_text(role: nil, purpose: nil, backstory: nil, instructions: nil)
+      parts = []
+      parts << "You are #{role}" if role && !role.empty?
+      parts << "Purpose: #{purpose}" if purpose && !purpose.empty?
+      parts << "Background: #{backstory}" if backstory && !backstory.empty?
+      parts << "Instructions: #{instructions}" if instructions && !instructions.empty?
+      parts.join("\n\n")
+    end
+
     private
 
     # Executes an artifact generation task
@@ -258,12 +275,8 @@ module Agentic
     # Builds system message with agent personality and instructions
     # @return [String] The system message content
     def build_system_message
-      parts = []
-
-      parts << "You are #{@role}" if @role && !@role.empty?
-      parts << "Purpose: #{@purpose}" if @purpose && !@purpose.empty?
-      parts << "Background: #{@backstory}" if @backstory && !@backstory.empty?
-      parts << "Instructions: #{@instructions}" if @instructions && !@instructions.empty?
+      identity = self.class.identity_text(role: @role, purpose: @purpose, backstory: @backstory, instructions: @instructions)
+      parts = identity.empty? ? [] : [identity]
 
       # Add capability information
       if @capabilities && !@capabilities.empty?
@@ -316,6 +329,8 @@ module Agentic
     # @raise [Errors::LlmError]
     def raise_llm_failure(response, prompt)
       raise response.error if response.error.is_a?(Errors::LlmError)
+      # A refusal keeps its type: it is the model's own reply, not a call that failed
+      raise response.refusal_error if response.respond_to?(:refusal_error) && response.refusal_error.is_a?(Errors::LlmError)
 
       raise Errors::LlmError.new("LLM execution failed: #{response.error&.message}", context: {prompt: prompt})
     end

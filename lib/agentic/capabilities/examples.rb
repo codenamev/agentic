@@ -65,7 +65,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a web search capability
@@ -108,7 +108,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a data analysis capability
@@ -173,7 +173,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a code generation capability
@@ -244,7 +244,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a summarization capability
@@ -312,7 +312,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a brainstorming capability
@@ -334,7 +334,7 @@ module Agentic
               },
               creativity: {
                 type: "number",
-                description: "Creativity level (0.0-1.0)"
+                description: "Creativity level (0.0-1.0), sent as the sampling temperature when given"
               }
             },
             outputs: {
@@ -358,17 +358,15 @@ module Agentic
             implementation: lambda do |inputs|
               topic = inputs[:topic]
               num_ideas = inputs[:num_ideas] || 10
-              creativity = inputs[:creativity] || 0.7
 
               # Get the text generation capability
               text_gen_provider = registry.get_provider("text_generation")
 
               # Generate ideas
               ideas_prompt = "Brainstorm #{num_ideas} creative ideas about: #{topic}"
-              ideas_response = text_gen_provider.execute(
-                prompt: ideas_prompt,
-                temperature: creativity
-              )[:response]
+              ideas_inputs = {prompt: ideas_prompt}
+              ideas_inputs[:temperature] = inputs[:creativity] if inputs[:creativity]
+              ideas_response = text_gen_provider.execute(ideas_inputs)[:response]
 
               # Parse ideas
               ideas = ideas_response.split("\n").map { |line| line.sub(/^\d+\.\s*/, "") }.map(&:strip).reject(&:empty?)
@@ -385,7 +383,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         # Register a structured extraction capability
@@ -469,7 +467,7 @@ module Agentic
             end
           )
 
-          registry.register(spec, provider)
+          registry.register(spec, provider, standard: true)
         end
 
         private

@@ -37,7 +37,7 @@ module Agentic
 
         # Register with the global registry
         registry = AgentCapabilityRegistry.instance
-        registry.register(capability_spec, provider)
+        registry.register(capability_spec, provider, standard: true)
 
         Agentic.logger&.info("Registered file_generation capability v#{spec_data[:version]}")
       end

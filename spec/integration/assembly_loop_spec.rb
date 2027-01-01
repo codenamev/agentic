@@ -3,10 +3,11 @@
 require "spec_helper"
 require "tmpdir"
 require "json"
+require_relative "../support/ledger_helpers"
 
-# ADR-025's success test, and ADR-024's definition of 0.5: two runs of the
-# same seed produce a different, recorded selection on the second run
-# because of the first run's evidence.
+# ADR-025's success test, as ADR-027 amended it: evidence recommends, and a
+# person's approval is what changes the next run's recorded selection.
+# Until E7 passes, no score, failure or verdict changes it alone.
 #
 # Fully offline: the real planner, assembly, orchestrator, RubyLLM chat and
 # journal run, and only the provider's HTTP responses are stubbed (WebMock).
@@ -14,6 +15,7 @@ require "json"
 # composition B runs on gpt-4.1-mini, which answers. Everything is proven by
 # reading the journals.
 RSpec.describe "The assembly loop (ADR-025)" do
+  include LedgerHelpers
   include WebMock::API
 
   let(:dir) { Dir.mktmpdir("agentic_assembly_loop") }
@@ -25,15 +27,11 @@ RSpec.describe "The assembly loop (ADR-025)" do
   let(:requests) { [] }
 
   around do |example|
-    ivars = %i[@agent_capability_registry @agent_store @agent_assembly_engine]
-    saved = ivars.to_h { |ivar| [ivar, Agentic.instance_variable_get(ivar)] }
-    ivars.each { |ivar| Agentic.instance_variable_set(ivar, nil) }
-    registry.clear
+    Agentic.reset_assembly!
     VCR.turned_off { example.run }
   ensure
     WebMock.reset!
-    registry.clear
-    saved.each { |ivar, value| Agentic.instance_variable_set(ivar, value) }
+    Agentic.reset_assembly!
     FileUtils.remove_entry(dir)
   end
 
@@ -95,7 +93,7 @@ RSpec.describe "The assembly loop (ADR-025)" do
     state.events.select { |e| e[:event] == "agent_built" }.tap { |lines| expect(lines.size).to eq(1) }.first
   end
 
-  it "selects differently on the second run because of the first run's evidence, then keeps the winner" do
+  it "keeps the default through its failure and a verdict, and changes the selection once a person approves" do
     # Run 1: no evidence, so the default composition (A, the run's model) runs and fails
     result, state = run(1)
     first = built(state)
@@ -103,39 +101,45 @@ RSpec.describe "The assembly loop (ADR-025)" do
     expect(state.failed_task_ids.size).to eq(1)
     expect(first).to include(chosen_by: "default", signature: "summarizer:summarize+text_generation")
     expect(first[:composition]).to include(model: model_a)
-    expect(first[:composition][:capabilities]).to eq([{name: "summarize", version: "1.0.0"}])
+    expect(first[:composition][:capabilities]).to match([a_hash_including(name: "summarize", version: "1.0.0", mount: "capability")])
     a_id = first[:composition_id]
     expect(state.events.map { |e| e[:event] }).to include("agent_built", "task_failed")
     expect(state.events.find { |e| e[:event] == "task_failed" }).to include(model: model_a)
 
     # The journal was folded at plan_completed; folding it again counts nothing twice
     expect(ledger.fold(state)).to eq([])
-    expect(ledger.lookup(first[:signature])[a_id]).to have_attributes(runs: 1, failures: 1)
+    expect(ledger.lookup(first[:signature])[a_id]).to have_attributes(runs: 0, errored: 1)
+    expect(first[:composition][:capabilities].first[:sha256]).to match(/\A\h{64}\z/)
 
-    # Run 2: evidence picks B, naming A's record, and B succeeds
-    result, state = run(2)
-    second = built(state)
+    # Run 2: A's request was rejected, and it still runs: an error changes nothing by itself
+    _result, state = run(2)
+    expect(built(state)).to include(chosen_by: "default", composition_id: a_id, reason: "running the default #{a_id} (0/0, scores 0.50)")
+
+    # B wins a trial. Its verdict recommends it, and A still runs
+    a = Agentic::Composition.from_h(first[:composition])
+    b = a.with_model(model_b, "openai", host: a.host)
+    plan, ids = trial_run!(ledger, dir: dir, signature: first[:signature], results: {a => [false] * 8, b => [true] * 8})
+    promote!(ledger, signature: first[:signature], candidate: b, current: a, plan: plan, trials: ids, model: model_identity(b, reported: model_b))
+    _result, state = run(3)
+    expect(built(state)).to include(chosen_by: "default", composition_id: a_id, reason: include("#{b.id} recommended by verdict", "not approved"))
+
+    # Run 4: a person approved it, so B runs, and succeeds
+    approve!(ledger, signature: first[:signature], candidate: b)
+    result, state = run(4)
     expect(result.status).to eq(:completed)
-    b_id = second[:composition_id]
-    expect(b_id).not_to eq(a_id)
-    expect(second).to include(chosen_by: "evidence", reason: "#{a_id} lost 0/1; trying #{b_id} (untried)")
-    expect(second[:composition]).to include(model: model_b)
+    expect(built(state)).to include(chosen_by: "evidence", composition_id: b.id, reason: include("promoted by verdict"))
+    expect(built(state)[:composition]).to include(model: model_b)
     succeeded = state.events.find { |e| e[:event] == "task_succeeded" }
-    expect(succeeded).to include(output: "- one\n- two\n- three", total_tokens: 250)
+    expect(succeeded).to include(output: "- one\n- two\n- three", total_tokens: 250, completed: true, truncated: false)
     expect(succeeded[:model]).to start_with(model_b)
     expect(succeeded[:cost]).to be_a(Float).and be > 0
-    expect(ledger.lookup(second[:signature]).promoted_id).to eq(b_id)
+    expect(succeeded[:llm_attempts]).to eq([{attempt: 1, outcome: "ok", error_type: nil, model: succeeded[:model], cost: succeeded[:cost]}])
+    # Nothing judged the live run: it moves no score
+    expect(ledger.lookup(first[:signature])[b.id]).to have_attributes(runs: 8, unjudged: 1)
 
-    # Run 3: the promoted composition is picked again
-    result, state = run(3)
-    third = built(state)
-    expect(result.status).to eq(:completed)
-    expect(third).to include(chosen_by: "evidence", composition_id: b_id, reason: "#{b_id} promoted: won 1/1")
-    expect(ledger.lookup(third[:signature])[b_id]).to have_attributes(runs: 2, successes: 2)
-
-    # The task requests went to A once, then to B
+    # The task requests went to A until the approval, then to B
     task_models = requests.reject { |_, format_name| format_name }.map(&:first)
-    expect(task_models).to eq([model_a, model_b, model_b])
+    expect(task_models).to eq([model_a, model_a, model_a, model_b])
   end
 
   it "assembles nothing and learns nothing with assembly: false" do
@@ -143,7 +147,7 @@ RSpec.describe "The assembly loop (ADR-025)" do
     Agentic.run(goal, model: model_a, journal: path, ledger: ledger, assembly: false)
 
     state = Agentic::ExecutionJournal.replay(path: path)
-    expect(state.compositions).to be_empty
+    expect(state.attempts.map(&:build).compact).to be_empty
     expect(ledger.signatures).to be_empty
   end
 end

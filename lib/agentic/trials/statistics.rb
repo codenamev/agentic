@@ -4,10 +4,13 @@ module Agentic
   module Trials
     # The summary math (ADR-026 point 2 and 6, #154). A run passes only when
     # its judge said so: a completed but unscored or failed run counts as
-    # not passed, never as a pass.
+    # not passed, never as a pass. An errored run (no answer) isn't counted.
     #
     # Intervals come from a bootstrap that resamples tasks, not runs
-    # (repeated seeds aren't new tasks). One set of resamples, drawn from
+    # (repeated seeds aren't new tasks), and whole sources when tasks name one
+    # (tasks from one source aren't separate evidence: with five to a source,
+    # a test that ignores it finds a difference between equal versions up to
+    # 25% of the time instead of 5%). One set of resamples, drawn from
     # the seed, serves every statistic, so the summary is reproducible.
     # Effects are reported in percentage points and in log-odds (with a 0.5
     # continuity correction), since the scale can change whether parts look
@@ -23,7 +26,11 @@ module Agentic
       # Tasks up to which the sign-flip test enumerates every sign pattern
       EXACT_LIMIT = 16
 
-      # @param records [Array<Hash>] "condition_id", "task_id", "passed"
+      # The decision rules a plan may name
+      RULES = %w[default significant].freeze
+
+      # @param records [Array<Hash>] "condition_id", "task_id", "passed" and,
+      #   when tasks come in groups, "source" (a task with none is its own)
       # @param conditions [Array<Design::Condition>]
       # @param factors [Array<Matrix::Factor>]
       # @param seed [Integer]
@@ -33,14 +40,24 @@ module Agentic
         @factors = factors
         @seed = seed
         @counts = Hash.new { |h, task| h[task] = Hash.new { |c, cid| c[cid] = [0, 0] } }
+        # An errored run gave no answer to judge: it is left out, not
+        # counted as a fail (Outcome). Too many make the verdict invalid
+        # (Runner, max_errors), and a verdict has to survive them (#verdict).
+        @missing = Hash.new { |h, task| h[task] = Hash.new(0) }
+        @sources = {}
         records.each do |r|
+          @sources[r["task_id"]] = r["source"] || [r["task_id"]]
+          next @missing[r["task_id"]][r["condition_id"]] += 1 if r["missing"] || r["errored"]
+
           cell = @counts[r["task_id"]][r["condition_id"]]
           cell[0] += 1 if r["passed"] == true
           cell[1] += 1
         end
         @tasks = @counts.keys.sort
+        @planned = (@counts.keys | @missing.keys).sort
         random = Random.new(seed)
-        @resamples = Array.new(@tasks.empty? ? 0 : resamples) { Array.new(@tasks.size) { @tasks[random.rand(@tasks.size)] } }
+        groups = @tasks.group_by { |task| @sources[task] }.values
+        @resamples = Array.new(groups.empty? ? 0 : resamples) { Array.new(groups.size) { groups[random.rand(groups.size)] }.flatten(1) }
       end
 
       # @return [Hash{String=>Hash}] condition id => "runs", "passes",
@@ -86,52 +103,107 @@ module Agentic
       # Two-version verdict: the per-task pass-rate difference (candidate
       # minus current) averaged over tasks, its SE across tasks, and a
       # two-sided task-level sign-flip permutation test; with one run per
-      # task per version, an exact McNemar test.
+      # task per version, an exact McNemar test. When a source has several
+      # tasks, the SE and the sign flips are by source.
       #
-      # Rule: promote when p <= alpha and the mean gain reaches min_gain;
-      # reject when p <= alpha and the change hurts, or when the interval's
-      # upper end falls short of min_gain; otherwise inconclusive.
+      # Rules ({decide}), named in the plan:
+      # * "default": promote when p <= alpha and the mean gain reaches
+      #   min_gain; reject when p <= alpha and the change hurts, or when the
+      #   interval's upper end falls short of min_gain; otherwise
+      #   inconclusive. A change whose true gain is exactly min_gain fails
+      #   about half the time, however many tasks there are.
+      # * "significant": promote when p <= alpha and the change helps, reject
+      #   when p <= alpha and it hurts; otherwise inconclusive. min_gain
+      #   decides nothing: "reaches_min_gain" says whether the mean does.
+      #
+      # A trial the model didn't answer, or the judge couldn't score, is
+      # missing, not lost, and a version that times out on the task it would
+      # lose must not gain by it. When trials are missing, the test runs again
+      # with each of them against the outcome: for a promote, the candidate's
+      # as fails and the current version's as passes; for a reject, each
+      # version's as passes and as fails (its interval can widen either way). "worst_case_outcome" is what that
+      # says; a verdict that differs from it rests on its missing trials
+      # ({missing_problem}).
       #
       # @param current [String] condition id of the current version
       # @param candidate [String] condition id of the candidate
       # @param min_gain [Float] the minimum worthwhile gain, declared before the run
       # @param alpha [Float]
+      # @param rule [String] one of {RULES}
       # @return [Hash]
-      def verdict(current:, candidate:, min_gain:, alpha: 0.05)
-        paired = @tasks.select { |t| @counts[t][current][1].positive? && @counts[t][candidate][1].positive? }
-        a = paired.map { |t| ratio(*@counts[t][current]) }
-        b = paired.map { |t| ratio(*@counts[t][candidate]) }
-        d = b.zip(a).map { |x, y| x - y }
-        return {"tasks" => 0, "outcome" => "inconclusive", "reason" => "no task ran both versions"} if d.empty?
+      def verdict(current:, candidate:, min_gain:, alpha: 0.05, rule: "default")
+        @rule = rule
+        observed = compare(current, candidate, min_gain, alpha)
+        missing = @planned.sum { |t| @missing[t][current] + @missing[t][candidate] }
+        return observed if missing.zero?
 
-        mean = d.sum / d.size
-        sd = Statistics.sd(d)
-        se = sd && sd / Math.sqrt(d.size)
-        single = paired.all? { |t| @counts[t][current][1] == 1 && @counts[t][candidate][1] == 1 }
-        test, p = single ? ["exact McNemar", Statistics.mcnemar(d.count { |x| x.negative? }, d.count(&:positive?))] : ["sign-flip permutation", sign_flip(d)]
-        low, high = se ? [mean - 1.96 * se, mean + 1.96 * se] : [nil, nil]
-        {"tasks" => d.size, "current" => current, "candidate" => candidate, "mean_difference" => mean,
-         "sd" => sd, "se" => se, "ci" => [low, high], "test" => test, "p_value" => p,
-         "difficulty_correlation" => Statistics.correlation(a, b),
-         "tasks_needed" => sd ? [0.05, 0.10, 0.20].to_h { |g| [g.to_s, Power.tasks_needed(sd, g)] } : nil,
-         "min_gain" => min_gain, "alpha" => alpha,
-         "outcome" => Statistics.decide(mean, high, p, min_gain, alpha)}
+        observed.merge("missing" => missing, "worst_case_outcome" => worst_case(observed["outcome"], current, candidate, min_gain, alpha))
       end
 
+      # The one rule for a verdict with missing trials: the runner's summary
+      # and the ledger's own derivation both use it
+      # @param verdict [Hash] {#verdict}'s result
+      # @return [String, nil] why its outcome can't stand; nil when it can
+      def self.missing_problem(verdict)
+        return nil unless verdict["missing"] && verdict["worst_case_outcome"] != verdict["outcome"]
+
+        "its outcome (#{verdict["outcome"]}) doesn't survive its #{verdict["missing"]} missing trial#{"s" if verdict["missing"] > 1} " \
+          "(no answer, or no score): at worst it is #{verdict["worst_case_outcome"]}"
+      end
+
+      # An interval of zero width (every task gave the same difference, as
+      # at a ceiling or floor) says nothing about the gain, so it can't
+      # reject one (#168).
+      #
+      # These rules are rules of proof, an outside item (ADR-027): they are
+      # fixed in the matrix before the run, and nothing in the runtime
+      # changes them.
+      #
       # @param mean [Float] the mean gain
       # @param upper [Float, nil] the interval's upper end
       # @param p [Float] two-sided p-value
       # @param min_gain [Float]
       # @param alpha [Float]
+      # @param rule [String] one of {RULES}
       # @return [String] promote, reject or inconclusive
-      def self.decide(mean, upper, p, min_gain, alpha)
+      def self.decide(mean, upper, p, min_gain, alpha, rule = "default")
+        if rule == "significant"
+          return "inconclusive" if p > alpha || mean.zero?
+
+          return mean.positive? ? "promote" : "reject"
+        end
+
+        informative = upper && (upper - mean).abs > 1e-12
         if p <= alpha && mean >= min_gain
           "promote"
-        elsif (p <= alpha && mean.negative?) || (upper && upper < min_gain)
+        elsif harm?(mean, p, alpha) || (informative && upper < min_gain)
           "reject"
         else
           "inconclusive"
         end
+      end
+
+      # The one rule for a reject for significant harm (as opposed to one
+      # for falling short of min_gain): {decide} and the runner's bounds
+      # both use it
+      # @param mean [Float]
+      # @param p [Float]
+      # @param alpha [Float]
+      # @return [Boolean]
+      def self.harm?(mean, p, alpha)
+        p <= alpha && mean.negative?
+      end
+
+      # The SE of a mean over tasks that come in groups: each source's total
+      # deviation is one observation
+      # @param groups [Array<Array<Float>>] the differences, per source
+      # @param mean [Float] over every task
+      # @return [Float, nil] nil for a single source
+      def self.grouped_se(groups, mean)
+        return nil if groups.size < 2
+
+        squares = groups.sum { |values| values.sum { |v| v - mean }**2 }
+        Math.sqrt(squares * groups.size / (groups.size - 1)) / groups.sum(&:size)
       end
 
       # Exact two-sided McNemar test on the discordant pairs
@@ -197,6 +269,55 @@ module Agentic
       end
 
       private
+
+      def worst_case(outcome, current, candidate, min_gain, alpha)
+        case outcome
+        when "promote" then compare(current, candidate, min_gain, alpha, {current => 1, candidate => 0})["outcome"]
+        when "reject"
+          [0, 1].product([0, 1]).map { |a, b| compare(current, candidate, min_gain, alpha, {current => a, candidate => b})["outcome"] }
+            .find { |other| other != outcome } || outcome
+        else outcome
+        end
+      end
+
+      # A task's [passes, runs] for a condition. With imputed, its missing
+      # runs count too, each as that many passes
+      def cell(task, condition, imputed)
+        passes, runs = @counts.key?(task) ? @counts[task][condition] : [0, 0]
+        return [passes, runs] unless imputed
+
+        lost = @missing[task][condition]
+        [passes + lost * imputed[condition], runs + lost]
+      end
+
+      def compare(current, candidate, min_gain, alpha, imputed = nil)
+        ran = @planned.map { |t| [cell(t, current, imputed), cell(t, candidate, imputed), @sources[t]] }.select { |a, b, _| a[1].positive? && b[1].positive? }
+        cells = ran.map { |a, b, _| [a, b] }
+        a = cells.map { |c, _| ratio(*c) }
+        b = cells.map { |_, c| ratio(*c) }
+        d = b.zip(a).map { |x, y| x - y }
+        return {"tasks" => 0, "outcome" => "inconclusive", "reason" => "no task ran both versions"} if d.empty?
+
+        mean = d.sum / d.size
+        sd = Statistics.sd(d)
+        groups = d.zip(ran).group_by { |_, (_, _, source)| source }.values.map { |members| members.map(&:first) }
+        grouped = groups.size < d.size
+        se = grouped ? Statistics.grouped_se(groups, mean) : sd && sd / Math.sqrt(d.size)
+        test, p = if grouped
+          ["sign-flip permutation by source", sign_flip(groups.map(&:sum))]
+        elsif cells.all? { |x, y| x[1] == 1 && y[1] == 1 }
+          ["exact McNemar", Statistics.mcnemar(d.count { |x| x.negative? }, d.count(&:positive?))]
+        else
+          ["sign-flip permutation", sign_flip(d)]
+        end
+        low, high = se ? [mean - 1.96 * se, mean + 1.96 * se] : [nil, nil]
+        {"tasks" => d.size, "sources" => groups.size, "current" => current, "candidate" => candidate, "mean_difference" => mean,
+         "sd" => sd, "se" => se, "ci" => [low, high], "test" => test, "p_value" => p,
+         "difficulty_correlation" => Statistics.correlation(a, b),
+         "tasks_needed" => sd ? [0.05, 0.10, 0.20].to_h { |g| [g.to_s, Power.tasks_needed(sd, g)] } : nil,
+         "min_gain" => min_gain, "reaches_min_gain" => mean >= min_gain, "alpha" => alpha, "rule" => @rule,
+         "outcome" => Statistics.decide(mean, high, p, min_gain, alpha, @rule)}
+      end
 
       def interactions
         @factors.combination(2).flat_map do |f, g|

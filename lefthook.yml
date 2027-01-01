@@ -2,4 +2,4 @@ pre-commit:
   commands:
     standardrb:
       glob: "*.{rb}"
-      run: bundle exec standardrb --fix {staged_files}
+      run: bundle exec standardrb --fix --force-exclusion {staged_files}
