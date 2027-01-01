@@ -31,11 +31,15 @@ module Agentic
   # @!attribute [r] allow_underpowered
   #   @return [Boolean] whether a design too small for its declared effect
   #     may give a verdict (false)
-  ProofLimits = Data.define(:max_alpha, :min_gain, :min_tasks, :max_errors, :max_truncation, :max_validity_days, :allow_underpowered) do
+  # @!attribute [r] rules
+  #   @return [Array<String>] the decision rules a counted verdict may use
+  #     (Trials::Statistics::RULES). Only "default" unless a person adds
+  #     "significant", which accepts a gain of any size that isn't chance
+  ProofLimits = Data.define(:max_alpha, :min_gain, :min_tasks, :max_errors, :max_truncation, :max_validity_days, :allow_underpowered, :rules) do
     def initialize(max_alpha: 0.05, min_gain: 0.05, min_tasks: 30, max_errors: 0.05, max_truncation: 0.0, max_validity_days: 180,
-      allow_underpowered: false)
+      allow_underpowered: false, rules: %w[default])
       super
-      numbers = to_h.except(:allow_underpowered)
+      numbers = to_h.except(:allow_underpowered, :rules)
       bad = numbers.reject { |_, value| value.is_a?(Numeric) && value >= 0 }
       raise ArgumentError, "proof limits must be numbers, 0 or more: #{bad.map { |k, v| "#{k} #{v.inspect}" }.join(", ")}" unless bad.empty?
     end
@@ -53,6 +57,8 @@ module Agentic
         over("max_errors", rule["max_errors"], max_errors),
         over("max_truncation", rule["max_truncation"], max_truncation)
       ]
+      name = rule["rule"] || "default"
+      found << "its plan's rule (#{name}) isn't one of #{rules.join(", ")}" unless rules.include?(name)
       found << "its plan's alpha must be above 0" if rule["alpha"].is_a?(Numeric) && !rule["alpha"].positive?
       found << underpowered(sample) unless allow_underpowered || sample["underpowered"] == false
       found.compact

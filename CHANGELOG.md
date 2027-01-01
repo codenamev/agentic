@@ -63,6 +63,8 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - Output nested more than 100 deep no longer breaks a journal line
 
 ### Added
+- **The `significant` decision rule** (#171): `decision.rule: significant` promotes a gain significantly above zero and rejects only harm, and reports `reaches_min_gain` apart. The default rule fails a change whose true gain is exactly `min_gain` about half the time. A verdict under it counts only once a person allows the rule: `c.proof_limits = {rules: ["default", "significant"]}`. An unknown rule is refused; it used to be read as the default
+- **Task sources** (#171): a suite may give each task a `source`. Intervals and the verdict's significance test then treat a source as one observation, in the runner and in the ledger. At most five tasks may share one (`max_tasks_per_source`), and a source can't be both screened and held out
 - `Agentic::ProofLimits` and `LegacyConfiguration#proof_limits`: the loosest plan a counted verdict may rest on. The plan records its smallest detectable effect and whether it is underpowered
 - Every journal line gets a stable `id`; replay drops a repeated line before summing results or cost (legacy lines are identified by content). `task_succeeded` records `completed`, `truncated` and `finish_reason`; `task_declined` records `declined` (E8 case 10)
 - `llm_attempts` on `task_succeeded` and `task_failed`: every HTTP attempt with its outcome and cost (`LlmClient#last_attempts`, #164)
