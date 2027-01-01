@@ -1136,14 +1136,14 @@ the model name using its model registry:
 
 <!-- doctest: illustrative (constructing a client requires credentials) -->
 ```ruby
-claude = Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic)
+claude = Agentic::LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic)
 gemini = Agentic::LlmConfig.new(model: "gemini-2.5-flash") # provider resolved from the registry
 local  = Agentic::LlmConfig.new(model: "llama3.2", provider: :ollama)
 
 Agentic::TaskPlanner.new("Write a blog post", claude).plan
 ```
 
-From the CLI, `agentic plan --model claude-sonnet-4-5 --provider anthropic "..."`.
+From the CLI, `agentic plan --model claude-sonnet-5-5 --provider anthropic "..."`.
 
 ### Credentials
 
