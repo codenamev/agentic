@@ -663,5 +663,85 @@ RSpec.describe Agentic::PlanOrchestrator do
       expect(task_result.failure.message).to match(/path traversal/)
       expect(task_result.failure.context[:context_type]).to eq("unexpected_error")
     end
+
+    context "with dependents" do
+      let(:dependent) { Agentic::Task.new(description: "Dependent", agent_spec: {"instructions" => "You are a test agent"}) }
+      let(:grandchild) { Agentic::Task.new(description: "Grandchild", agent_spec: {"instructions" => "You are a test agent"}) }
+      let(:working) { ->(_task) { {"result" => "ok"} } }
+
+      it "skips them, transitively, when the agent can't be built" do
+        orchestrator.add_task(task)
+        orchestrator.add_task(dependent, [task], agent: working)
+        orchestrator.add_task(grandchild, [dependent], agent: working)
+
+        result = orchestrator.execute_plan { raise "no such capability" }
+
+        expect(result.status).to eq(:partial_failure)
+        expect(result.task_result(task.id).failure.message).to eq("no such capability")
+        expect(result.task_result(dependent.id)).to be_skipped
+        expect(result.task_result(dependent.id).failure.context[:dependency_id]).to eq(task.id)
+        expect(result.task_result(grandchild.id)).to be_skipped
+        expect(orchestrator.execution_state[:pending]).to be_empty
+      end
+
+      it "skips them when the task raises outside StandardError" do
+        orchestrator.add_task(task, agent: ->(_task) { raise SecurityError, "path traversal" })
+        orchestrator.add_task(dependent, [task], agent: working)
+
+        result = orchestrator.execute_plan
+
+        expect(result.task_result(dependent.id)).to be_skipped
+      end
+
+      it "runs them when the task was added with on_failure: :continue" do
+        seen = nil
+        orchestrator.add_task(task, on_failure: :continue)
+        orchestrator.add_task(dependent, [task], agent: ->(t) {
+          seen = t.failure_of(task.id)
+          {"result" => "ran anyway"}
+        })
+
+        result = orchestrator.execute_plan { raise "no such capability" }
+
+        expect(result.task_result(task.id)).to be_failed
+        expect(result.task_result(dependent.id)).to be_successful
+        expect(seen.message).to eq("no such capability")
+      end
+
+      it "still returns a result when a hook refuses a dependent" do
+        refusing = described_class.new(lifecycle_hooks: {
+          before_task_execution: ->(task_id:, task:) { raise "refused" unless task_id == self.task.id }
+        })
+        refusing.add_task(task, on_failure: :continue)
+        refusing.add_task(dependent, [task], agent: working)
+
+        result = refusing.execute_plan { raise "no such capability" }
+
+        expect(result.status).to eq(:partial_failure)
+        expect(result.task_result(task.id).failure.message).to eq("no such capability")
+      end
+
+      it "doesn't let them past a pause for a human whose hook raised" do
+        ran = false
+        pausing = described_class.new(lifecycle_hooks: {
+          task_awaiting_human: ->(task_id:, task:, failure:) { raise "notifier down" }
+        })
+        pausing.add_task(task, agent: ->(_task) { raise Agentic::Errors::LlmAuthenticationError, "bad key" }, on_failure: :continue)
+        pausing.add_task(dependent, [task], agent: ->(_task) { ran = true })
+
+        pausing.execute_plan
+
+        expect(ran).to be(false)
+      end
+
+      it "skips them even on :continue when the build failure needs a human" do
+        orchestrator.add_task(task, on_failure: :continue)
+        orchestrator.add_task(dependent, [task], agent: working)
+
+        result = orchestrator.execute_plan { raise Agentic::Errors::LlmAuthenticationError, "bad key" }
+
+        expect(result.task_result(dependent.id)).to be_skipped
+      end
+    end
   end
 end

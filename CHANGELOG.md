@@ -85,6 +85,9 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - `RubyLlmChat.new(on_request:)`, an opt-in observer of every rendered payload (via RubyLLM's `before_request`), and `RubyLlmChat.from_configuration(configuration, **overrides)`. `LlmClient.new(..., transport:)`. All are off or unchanged by default
 - `Errors::TrialRefusedError` with `#reasons`
 
+### Fixed
+- **A task whose agent couldn't be built no longer strands its dependents.** When the agent provider or factory raised, or the task raised a `SecurityError`, tasks downstream finished the plan in `:pending` with no result. They are now skipped, with a `DependencyFailed` result naming the task, or run when it was added with `on_failure: :continue`, as for any other failure (so those now run, and spend, where they used to sit)
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
