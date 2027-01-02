@@ -63,6 +63,7 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - Output nested more than 100 deep no longer breaks a journal line
 
 ### Added
+- **A verdict is checked against its trials' journals** (#171), when the ledger records it and again at approval (`JournalCheck`). Editing `ledger.json` alone, its results, its plan, its judge or the verdict itself, could turn a tie into a promote a person could approve. Approval now also re-applies the current `proof_limits`, and needs the run's journals to be where they were
 - **The `significant` decision rule** (#171): `decision.rule: significant` promotes a gain significantly above zero and rejects only harm, and reports `reaches_min_gain` apart. The default rule fails a change whose true gain is exactly `min_gain` about half the time. A verdict under it counts only once a person allows the rule: `c.proof_limits = {rules: ["default", "significant"]}`. An unknown rule is refused; it used to be read as the default
 - **Task sources** (#171): a suite may give each task a `source`. Intervals and the verdict's significance test then treat a source as one observation, in the runner and in the ledger. At most five tasks may share one (`max_tasks_per_source`), and a source can't be both screened and held out
 - `Agentic::ProofLimits` and `LegacyConfiguration#proof_limits`: the loosest plan a counted verdict may rest on. The plan records its smallest detectable effect and whether it is underpowered

@@ -409,7 +409,9 @@ module Agentic
     #   trials it cites: the ledger recomputes it (Trials::Statistics, with
     #   the plan's seed);
     # * its outcome doesn't survive its missing (errored) trials
-    #   (Trials::Statistics.missing_problem).
+    #   (Trials::Statistics.missing_problem);
+    # * its trials, its plan or its judge aren't what the trials' journals say
+    #   ({JournalCheck}), or a journal is gone.
     # @param verdict [Verdict]
     # @return [Verdict] the verdict as recorded
     # @raise [ArgumentError] for a verdict with no candidate, no signature
@@ -438,7 +440,9 @@ module Agentic
     # Records a person's approval of the composition a verdict recommends
     # for a signature (ADR-027 Phase 2: no automatic promotion until E8
     # and E7 pass). The approval cites the verdict by id, and selection runs
-    # the composition while it is in force ({Standing#promotion}).
+    # the composition while it is in force ({Standing#promotion}). The
+    # verdict is checked again first, as {#record_verdict} checked it, so the
+    # run's journals must still be where they were.
     # `agentic ledger approve` calls this.
     # @param signature [String]
     # @param composition_id [String]
@@ -462,6 +466,11 @@ module Agentic
         if verdict_id && verdict_id != verdict.id
           raise ArgumentError, "verdict #{verdict_id} doesn't recommend #{composition_id} any more: #{verdict.id} does. Read it, then approve that one"
         end
+
+        # Checked again, from the journals up: the ledger may have been edited,
+        # or its limits tightened, since the verdict was recorded
+        problems = verdict_problems(data, verdict)
+        raise ArgumentError, "verdict #{verdict.id} doesn't hold up: #{problems.join("; ")}" unless problems.empty?
 
         placed = data["compositions"].dig(composition_id, "parts") || []
         unless placed.empty?
@@ -640,6 +649,7 @@ module Agentic
       problems << "it doesn't name its judge" if verdict.judge.empty?
       problems.concat(configuration.proof_limits.validity_problems(time(verdict.validity["expires_at"])))
       problems.concat(plan_problems(data, verdict, held))
+      problems.concat(JournalCheck.new(verdict, held).problems)
     end
 
     # The outcome a verdict claims must be the one its plan's rule gives on
