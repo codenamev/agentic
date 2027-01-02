@@ -2,6 +2,14 @@
 
 A Ruby gem, library and CLI, for agents that assemble themselves from small, reusable, composable parts. You seed it with a purpose and constraints; it picks capabilities (and other agents) from a versioned store, composes them, runs, observes what happened, and keeps what worked for next time. Plans, parts, and history stay readable and editable, inside boundaries you set. LLM calls go through [RubyLLM](https://rubyllm.com), so any provider it supports (OpenAI, Anthropic, Gemini, Ollama, OpenRouter, ...) works.
 
+## What's New in v0.6.0
+
+- **Upgrade before January 14, 2027, if you never picked a model.** OpenAI shuts down 0.5's default, `gpt-4o`, that day. The default is now `gpt-6-luna`, and `temperature` is sent only when you set it. If `agentic config init` wrote your config file, run `agentic config set model=gpt-6-luna`.
+- **Only you change what runs.** agentic records evidence and recommends; nothing switches until you run `agentic ledger approve`. It no longer tries other models or versions by itself. See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
+- **Completing a task isn't success any more.** A run counts only when something judges it: a trial, or an evaluation you pass in.
+- **`agentic trial`** compares versions of an agent on your own tasks, with a plan fixed before the run, hidden checks and a budget. See [Running trials](#running-trials).
+- **Breaking:** the ledger has a new format (your 0.5 file is kept as `ledger.json.v1`), every composition id changes, so 0.5's evidence is kept but not counted, and a failing call is retried in one place, not two. Details are in the [CHANGELOG](CHANGELOG.md#060---2027-01-01).
+
 ## What's New in v0.5.0
 
 - **Agents learn from their runs.** Every task's agent is assembled from the capability registry, and the journal records what it ran with and why (`agent_built`). A ledger folds journals into a score per composition, and the next run picked from that evidence. (Since then, only a person changes what runs: the evidence recommends, and you approve.) See [How agentic learns from its runs](#how-agentic-learns-from-its-runs).
@@ -1143,14 +1151,14 @@ the model name using its model registry:
 
 <!-- doctest: illustrative (constructing a client requires credentials) -->
 ```ruby
-claude = Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic)
+claude = Agentic::LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic)
 gemini = Agentic::LlmConfig.new(model: "gemini-2.5-flash") # provider resolved from the registry
 local  = Agentic::LlmConfig.new(model: "llama3.2", provider: :ollama)
 
 Agentic::TaskPlanner.new("Write a blog post", claude).plan
 ```
 
-From the CLI, `agentic plan --model claude-sonnet-4-5 --provider anthropic "..."`.
+From the CLI, `agentic plan --model claude-sonnet-5-5 --provider anthropic "..."`.
 
 ### Credentials
 

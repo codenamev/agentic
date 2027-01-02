@@ -67,7 +67,7 @@ RSpec.describe Agentic::RubyLlmChat do
     end
 
     it "leaves include alone for an OpenAI reasoning model" do
-      config.model = "gpt-5-nano"
+      config.model = "gpt-6-luna"
 
       run
 
@@ -75,7 +75,7 @@ RSpec.describe Agentic::RubyLlmChat do
     end
 
     it "leaves include alone for other providers, unknown models and custom base URLs" do
-      config.model = "claude-sonnet-4-5"
+      config.model = "claude-sonnet-5-5"
       config.provider = :anthropic
       run
       unknown = Agentic::LlmConfig.new(model: "not-a-registered-model", provider: :openai)
@@ -111,12 +111,12 @@ RSpec.describe Agentic::RubyLlmChat do
     end
 
     it "uses the config's provider" do
-      config.model = "claude-sonnet-4-5"
+      config.model = "claude-sonnet-5-5"
       config.provider = :anthropic
 
       run
 
-      expect(context).to have_received(:chat).with(hash_including(model: "claude-sonnet-4-5", provider: :anthropic, assume_model_exists: false))
+      expect(context).to have_received(:chat).with(hash_including(model: "claude-sonnet-5-5", provider: :anthropic, assume_model_exists: false))
     end
 
     it "means :openai and skips the registry behind a custom OpenAI base URL" do

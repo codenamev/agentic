@@ -51,7 +51,7 @@ RSpec.describe Agentic::CLI do
 
   describe "--provider" do
     it "sets the provider on the plan's LlmConfig" do
-      cli = described_class.new([], provider: "anthropic", model: "claude-sonnet-4-5", quiet: true)
+      cli = described_class.new([], provider: "anthropic", model: "claude-sonnet-5-5", quiet: true)
       allow(cli).to receive(:check_api_token!)
       seen = nil
       allow(Agentic::TaskPlanner).to receive(:new) do |_goal, config, **|
@@ -60,7 +60,7 @@ RSpec.describe Agentic::CLI do
       end
 
       expect { cli.plan("goal") }.to raise_error(Thor::Error, "stop")
-      expect([seen.model, seen.provider]).to eq(["claude-sonnet-4-5", :anthropic])
+      expect([seen.model, seen.provider]).to eq(["claude-sonnet-5-5", :anthropic])
     end
   end
 

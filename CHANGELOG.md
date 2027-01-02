@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**; there are no deprecation shims (pre-1.0, ADR-024).
 
 ### Upgrading from 0.5
@@ -9,6 +11,7 @@ ADR-027 Phase 1: record-keeping first. Breaking changes are marked **Breaking**;
 - **Move off `gpt-4o` and `gpt-4.1` before January 14, 2027,** when [OpenAI shuts them down](https://developers.openai.com/api/docs/deprecations), `gpt-4o-mini` and `gpt-4.1-mini` included. 0.5's default model is one of them, so on 0.5 pass `model:` and `temperature: nil` yourself. `agentic config init` wrote `gpt-4o-mini` into your config file, and upgrading doesn't change that file: run `agentic config set model=gpt-6-luna`
 
 ### Changed
+- The lockfile moves to ruby_llm 2.3.0, the version a new install gets; 2.2.3 is still supported. 2.3.0 drops older models from its registry (`claude-sonnet-4-5`, `o4-mini`), and naming one raises `Errors::LlmInvalidRequestError` ("Unknown model"): pick a current one
 - **Breaking: the default model is `gpt-6-luna`** (`LlmConfig::DEFAULT_MODEL`), was `gpt-4o-2024-08-06`, which OpenAI shuts down on January 14, 2027. It's the replacement OpenAI recommends. `agentic config init` writes it too
 - **Breaking: `LlmConfig#temperature` defaults to nil and is sent only when set,** was 0.7 for every model. OpenAI's reasoning models don't support it unless reasoning effort is `none`. To keep the old behavior on a model that takes it, pass `temperature: 0.7`. The `brainstorming` capability likewise sends a temperature only when given `creativity`
 - **Breaking: completing a task is no longer success, and only an attempt the model answered can fail.** `Agentic::Outcome` classifies every attempt once, for the journal, its replay, the orchestrator, the ledger and the trial runner. A whole answer counts as a success or failure only when a verdict source (a trial judge's `trial_record`, or an evaluation report) says so; nothing else judged is unjudged and moves no score. A failed attempt is the composition's failure only when its own reply failed: a refusal or `content_filter` stop, a parse error, a used-up tool-round limit, a reply or tool call cut off by the output limit (`Outcome::MODEL_ERRORS`). Everything else is **errored**, counted apart and moving no score, unknown causes included: a rejected request (400, 404, 422), 429, 5xx, a timeout, a pause for a person, an exception on the way. `task_failed` says which (`answered`, `TaskFailure#answered`). Errored attempts in a row open the health breaker, so an approved composition whose model was retired gives way to the default (#176). Replaces `CompositionLedger#outcome_of`'s default (#160 point 2)
