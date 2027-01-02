@@ -623,7 +623,7 @@ RSpec.describe "ADR-027 second pass" do
 
   describe "docs" do
     it "lists the second pass's breaking changes in the CHANGELOG, and the README documents approval, judges, the error rule and the breaker" do
-      unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[Unreleased\](.*?)## \[/m, 1]
+      unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[0\.6\.0\](.*?)## \[/m, 1]
       readme = File.read(File.expand_path("../../README.md", __dir__))
 
       expect(unreleased).to include("agentic ledger approve", "c.judges", "Outcome::MODEL_ERRORS", "reset-breaker", "Retry-After",

@@ -50,7 +50,7 @@ RSpec.describe "Provider-agnostic structured completion" do
           id: "msg_01XFDUDYJgAACzvnptvVoYEL",
           type: "message",
           role: "assistant",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-sonnet-5-5-20250929",
           content: [{type: "text", text: JSON.generate(verdict)}],
           stop_reason: "end_turn",
           stop_sequence: nil,
@@ -60,26 +60,26 @@ RSpec.describe "Provider-agnostic structured completion" do
     end
 
     it "parses the structured reply and reports Anthropic's model and tokens" do
-      llm_config = Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic)
+      llm_config = Agentic::LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic)
 
       response = Agentic::LlmClient.new(llm_config).complete(messages, output_schema: schema, fail_on_error: true)
 
       expect(response).to be_successful
       expect(response.content).to eq(verdict)
-      expect(response.stats.model).to eq("claude-sonnet-4-5-20250929")
+      expect(response.stats.model).to eq("claude-sonnet-5-5-20250929")
       expect([response.stats.prompt_tokens, response.stats.completion_tokens, response.stats.total_tokens]).to eq([42, 17, 59])
       expect(response.stats.id).to eq("msg_01XFDUDYJgAACzvnptvVoYEL")
     end
 
     it "sends the key, the system prompt and the schema in Anthropic's shape, and no unset penalties" do
-      llm_config = Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic, temperature: 0.3)
+      llm_config = Agentic::LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic, temperature: 0.3)
 
       Agentic::LlmClient.new(llm_config).complete(messages, output_schema: schema, fail_on_error: true)
 
       assert_requested(:post, endpoint) do |request|
         body = JSON.parse(request.body)
         expect(request.headers["X-Api-Key"]).to eq("sk-ant-test")
-        expect(body["model"]).to start_with("claude-sonnet-4-5") # RubyLLM may resolve the alias to a dated id
+        expect(body["model"]).to start_with("claude-sonnet-5-5") # RubyLLM may resolve the alias to a dated id
         expect(body["temperature"]).to eq(0.3)
         expect(JSON.generate(body["system"])).to include("Answer in JSON.")
         expect(body.dig("output_config", "format", "type")).to eq("json_schema")
@@ -89,7 +89,7 @@ RSpec.describe "Provider-agnostic structured completion" do
     end
 
     it "lets RubyLLM resolve the provider from the model name" do
-      response = Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "claude-sonnet-4-5"))
+      response = Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "claude-sonnet-5-5"))
         .complete(messages, output_schema: schema, fail_on_error: true)
 
       expect(response.content).to eq(verdict)
@@ -169,12 +169,14 @@ RSpec.describe "Provider-agnostic structured completion" do
       end
     end
 
-    it "still asks a reasoning model for encrypted reasoning" do
-      Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-5-nano", provider: :openai))
+    # Whether to ask is RubyLLM's call (2.2.3 always does, 2.3.0 only where the
+    # provider needs it); an empty include would be agentic overriding it
+    it "leaves a reasoning model's encrypted reasoning to RubyLLM" do
+      Agentic::LlmClient.new(Agentic::LlmConfig.new(model: "gpt-6-luna", provider: :openai))
         .complete(messages, output_schema: schema)
 
       assert_requested(:post, endpoint) do |request|
-        expect(JSON.parse(request.body)["include"]).to eq(["reasoning.encrypted_content"])
+        expect(JSON.parse(request.body)["include"]).to eq(["reasoning.encrypted_content"]).or be_nil
       end
     end
 

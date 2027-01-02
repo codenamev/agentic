@@ -198,8 +198,9 @@ module Agentic
     # itself works for them, so only the field goes. Applies to OpenAI models
     # RubyLLM's registry knows and doesn't mark as reasoning models, on the
     # Responses protocol; not behind a custom base URL, and never when the
-    # config sets `include` itself. Remove once
-    # https://github.com/crmne/ruby_llm/issues/2078 is fixed upstream.
+    # config sets `include` itself. ruby_llm 2.3.0 fixed it upstream
+    # (https://github.com/crmne/ruby_llm/issues/2078): remove this when the
+    # gemspec requires 2.3.
     # @param config [LlmConfig]
     # @param provider [Symbol, nil] the provider the chat is built with
     # @return [Boolean]
