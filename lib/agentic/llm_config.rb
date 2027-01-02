@@ -9,7 +9,7 @@ module Agentic
   #
   # @example Anthropic, with the key set through RubyLLM
   #   RubyLLM.configure { |c| c.anthropic_api_key = ENV["ANTHROPIC_API_KEY"] }
-  #   Agentic::LlmConfig.new(model: "claude-sonnet-4-5", provider: :anthropic)
+  #   Agentic::LlmConfig.new(model: "claude-sonnet-5-5", provider: :anthropic)
   class LlmConfig
     # The model used when none is named, and the one `agentic config init`
     # writes. Check its shutdown date when updating ruby_llm:
