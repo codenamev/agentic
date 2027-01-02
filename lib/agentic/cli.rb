@@ -710,11 +710,11 @@ module Agentic
       say UI.colorize("#{state.awaiting_human.size} task(s) waiting for a human in #{journal}:", :yellow)
       state.awaiting_human.each do |task_id, pause|
         description = state.descriptions[task_id]
-        say "  #{task_id}#{" (#{description})" if description}"
+        say "  #{printable(task_id)}#{" (#{printable(description)})" if description}"
         if pause[:questions]
           pause[:questions].each { |question| say format_tool_question(question) }
         elsif pause[:question]
-          say "    #{pause[:question]}"
+          say "    #{printable(pause[:question])}"
         end
       end
       say ""
@@ -874,24 +874,28 @@ module Agentic
     # @return [String]
     def format_tool_question(question)
       kind = (question[:kind] == "approval") ? "approval, yes/no" : question[:kind]
-      line = "    [#{question[:id]}] (#{kind}) #{question[:message]}"
-      line += "\n      arguments: #{JSON.generate(question[:arguments])}" if question[:arguments]
-      line += "\n      url: #{question[:url]}" if question[:url]
-      line += "\n      choices: #{question[:choices].join(", ")}" if question[:choices]
-      Array(question[:fields]).each do |field|
-        extra = field[:choices] ? " (#{field[:choices].join(", ")})" : ""
-        line += "\n      field #{field[:name]}#{" (required)" if field[:required]}#{extra}"
+      line = "    [#{printable(question[:id])}] (#{printable(kind)}) #{printable(question[:message])}"
+      if question[:arguments]
+        line += "\n      arguments: #{printable(JSON.generate(question[:arguments]))}"
+      elsif question[:kind] == "approval"
+        line += "\n      arguments: none recorded"
       end
-      escape_unprintable(line)
+      line += "\n      url: #{printable(question[:url])}" if question[:url]
+      line += "\n      choices: #{printable(question[:choices].join(", "))}" if question[:choices]
+      Array(question[:fields]).each do |field|
+        extra = field[:choices] ? " (#{printable(field[:choices].join(", "))})" : ""
+        line += "\n      field #{printable(field[:name])}#{" (required)" if field[:required]}#{extra}"
+      end
+      line
     end
 
-    # The model wrote the arguments and may have shaped the message, so a
-    # terminal escape or a bidi override in them could hide or rewrite what
-    # the person is approving. Shows each such character as \uXXXX
-    # @param text [String]
-    # @return [String]
-    def escape_unprintable(text)
-      text.gsub(/[[:cntrl:]\p{Cf}&&[^\n\t]]/) { |char| format("\\u%04x", char.ord) }
+    # A model may have written any of what 'agentic pending' shows, so a
+    # newline, a terminal escape or a bidi override in it could fake or hide
+    # a line the person decides on. Shows each such character as text
+    # @param value [Object]
+    # @return [String] one line
+    def printable(value)
+      value.to_s.gsub(/[[:cntrl:]\p{Cf}\p{Zl}\p{Zp}]/) { |char| (char == "\n") ? "\\n" : format("\\u{%x}", char.ord) }
     end
 
     # Tells the user how to answer when the run paused for a human
