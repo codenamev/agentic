@@ -868,18 +868,30 @@ module Agentic
     end
 
     # One recorded tool question for 'agentic pending': its id and kind,
+    # what saying yes would do (the call's arguments, the page to visit),
     # then the choices or fields it takes
     # @param question [Hash] Replayed question (symbol-keyed)
     # @return [String]
     def format_tool_question(question)
       kind = (question[:kind] == "approval") ? "approval, yes/no" : question[:kind]
       line = "    [#{question[:id]}] (#{kind}) #{question[:message]}"
+      line += "\n      arguments: #{JSON.generate(question[:arguments])}" if question[:arguments]
+      line += "\n      url: #{question[:url]}" if question[:url]
       line += "\n      choices: #{question[:choices].join(", ")}" if question[:choices]
       Array(question[:fields]).each do |field|
         extra = field[:choices] ? " (#{field[:choices].join(", ")})" : ""
         line += "\n      field #{field[:name]}#{" (required)" if field[:required]}#{extra}"
       end
-      line
+      escape_unprintable(line)
+    end
+
+    # The model wrote the arguments and may have shaped the message, so a
+    # terminal escape or a bidi override in them could hide or rewrite what
+    # the person is approving. Shows each such character as \uXXXX
+    # @param text [String]
+    # @return [String]
+    def escape_unprintable(text)
+      text.gsub(/[[:cntrl:]\p{Cf}&&[^\n\t]]/) { |char| format("\\u%04x", char.ord) }
     end
 
     # Tells the user how to answer when the run paused for a human
