@@ -9,7 +9,7 @@ require "ruby_llm"
 # person, the pause event carries the questions and the chat state so
 # another process can answer and resume.
 RSpec.describe "tool-level pause" do
-  let(:call_class) { Struct.new(:id, :name, :namespace) }
+  let(:call_class) { Struct.new(:id, :name, :namespace, :arguments) }
   let(:choice_question) { RubyLLM::Question.asked(0, "Which colour?", choices: %w[red blue]) }
   let(:approval) { RubyLLM::Question.approval(call_class.new(id: "call_w", name: "write_file"), chat: nil) }
   let(:form_question) do
@@ -32,6 +32,13 @@ RSpec.describe "tool-level pause" do
     it "serializes an approval with its tool call id and a default message" do
       expect(described_class.serialize_question(approval))
         .to eq("id" => "call_w", "kind" => "approval", "message" => "Allow write_file to run?")
+    end
+
+    it "carries the arguments of the call an approval is for" do
+      call = call_class.new(id: "call_w", name: "write_file", arguments: {"path" => "/etc/hosts"})
+      entry = described_class.serialize_question(RubyLLM::Question.approval(call, chat: nil))
+
+      expect(entry).to include("message" => "Allow write_file to run?", "arguments" => {"path" => "/etc/hosts"})
     end
 
     it "lists fields for a question that asks for several values" do

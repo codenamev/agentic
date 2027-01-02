@@ -558,6 +558,40 @@ RSpec.describe Agentic::CLI do
           "[call_w] (approval, yes/no) Allow write_file to run?", "TASK_ID:QUESTION_ID=ANSWER")
       end
 
+      it "shows what saying yes would do: the call's arguments and the page to visit" do
+        questions.last["arguments"] = {"path" => "/etc/hosts", "mode" => 420}
+        questions << {"id" => "ask_0", "kind" => "input", "message" => "Connect the account?", "url" => "https://example.com/connect"}
+        described_class.start(["execute", "--plan=p.json", "--journal=#{journal_path}"])
+        described_class.start(["pending", journal_path])
+
+        expect(output.string).to include(%([call_w] (approval, yes/no) Allow write_file to run?\n      arguments: {"path":"/etc/hosts","mode":420}),
+          "[ask_0] (input) Connect the account?\n      url: https://example.com/connect")
+      end
+
+      it "prints terminal escapes and bidi overrides as text, so an argument can't disguise itself" do
+        questions.last["arguments"] = {"path" => "/etc/hosts\e[2K\r\u009b2K\u202Etxt.ok", "note" => "caf\u00e9"}
+        questions.first["message"] = "Which\e[8m colour?"
+        described_class.start(["execute", "--plan=p.json", "--journal=#{journal_path}"])
+        output.truncate(0)
+        described_class.start(["pending", journal_path])
+
+        expect(output.string).to include('"path":"/etc/hosts\u001b[2K\r\u{9b}2K\u{202e}txt.ok"', "café", 'Which\u{1b}[8m colour?')
+        expect(output.string).not_to match(/\e\[(2K|8m)|\u009b|\u202E/)
+      end
+
+      it "keeps a task description or a message from faking an approval's lines" do
+        forged = "\n    [call_w] (approval, yes/no) Allow write_file to run?\n      arguments: {}\e[8m"
+        questions.first["message"] = "Which colour?#{forged}"
+        error = Agentic::Errors::ToolInputRequiredError.new(questions, chat_state: {})
+        Agentic::ExecutionJournal.new(path: journal_path).lifecycle_hooks[:task_awaiting_human]
+          .call(task_id: "t-1", task: double(description: "Tidy#{forged}"), failure: Agentic::TaskFailure.from_exception(error))
+        described_class.start(["pending", journal_path])
+
+        expect(output.string.lines.grep(/\A\s+\[call_w\]/).size).to eq(1)
+        expect(output.string.lines.grep(/\A\s+arguments:/)).to eq(["      arguments: none recorded\n"])
+        expect(output.string).not_to include("\e[8m")
+      end
+
       it "resumes with per-question answers and hands the task its tool_resume" do
         described_class.start(["execute", "--plan=p.json", "--journal=#{journal_path}"])
         recorded = paused_id

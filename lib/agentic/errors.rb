@@ -36,7 +36,8 @@ module Agentic
     # task_awaiting_human event so another process can answer and resume.
     class ToolInputRequiredError < StandardError
       # @return [Array<Hash>] One JSON-safe hash per pending question
-      #   ("id", "kind", "message", and "choices" or "fields" when present)
+      #   ("id", "kind", "message", and "arguments", "url", "choices" or
+      #   "fields" when present)
       attr_reader :questions
 
       # @return [Hash] The chat's messages and tool-call state as JSON
@@ -52,7 +53,8 @@ module Agentic
 
       # A RubyLLM::Question as the journal's JSON shape. A question with a
       # single field that offers choices lists them as "choices"; one with
-      # several fields lists them as "fields". An approval has neither.
+      # several fields lists them as "fields". An approval has neither; it
+      # carries the call's "arguments", which are what the person approves.
       # @param question [RubyLLM::Question]
       # @return [Hash]
       def self.serialize_question(question)
@@ -61,6 +63,8 @@ module Agentic
           "kind" => question.approval? ? "approval" : "input",
           "message" => question.message || approval_message(question)
         }
+        arguments = question.tool_call&.arguments if question.approval?
+        entry["arguments"] = arguments unless arguments.nil? || arguments.empty?
         entry["url"] = question.url if question.url?
         fields = Array(question.fields)
         if fields.size == 1 && fields.first.choices
