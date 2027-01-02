@@ -52,6 +52,34 @@ RSpec.describe Agentic::Security::Sanitizer do
           expect(sanitized).not_to include(test_case.match(/[a-zA-Z0-9]{8,}/).to_s) if /[a-zA-Z0-9]{8,}/.match?(test_case)
         end
       end
+
+      # Built from parts, so secret scanners don't take these for real keys
+      {
+        "OpenAI project" => "sk-" + "proj-AbC1_dEf2-GhI3_jKl4",
+        "OpenAI service account" => "sk-" + "svcacct-AbC1_dEf2-GhI3_jKl4",
+        "Anthropic" => "sk-" + "ant-api03-AbC1_dEf2-GhI3_jKl4",
+        "OpenRouter" => "sk-" + "or-v1-#{"a1b2c3d4" * 8}",
+        "Gemini" => "AI" + "zaSyAbC1_dEf2-GhI3_jKl4-MnO5_pQr6-St7"
+      }.each do |provider, key|
+        it "redacts the whole of an #{provider} key, not just its prefix" do
+          expect(sanitizer.sanitize("rejected #{key}, check it")).to eq("rejected [REDACTED_API_KEY], check it")
+        end
+      end
+
+      it "leaves ids and words that only contain a key prefix alone" do
+        text = "task-1234 and risk-assessment for desk-booking_v2"
+
+        expect(sanitizer.sanitize(text)).to eq(text)
+      end
+
+      it "redacts a credential field however its name is written" do
+        data = {"x-api-key" => "opaque", "apiKey" => "opaque", "X-Goog-Api-Key" => "opaque", :private_key => "opaque", "model" => "opaque"}
+
+        expect(sanitizer.sanitize(data)).to eq(
+          "x-api-key" => "[REDACTED_API_KEY]", "apiKey" => "[REDACTED_API_KEY]", "X-Goog-Api-Key" => "[REDACTED_API_KEY]",
+          :private_key => "[REDACTED_API_KEY]", "model" => "opaque"
+        )
+      end
     end
 
     context "email addresses" do

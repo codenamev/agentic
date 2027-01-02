@@ -31,7 +31,8 @@ module Agentic
         api_key: [
           /\b(?:api[_-]?key|token|secret|password|passwd|pwd)\s*[:=]\s*["']?([a-zA-Z0-9\-_]{8,})["']?/i,
           /\bBearer\s+([a-zA-Z0-9\-._~+\/]+={0,2})/i,
-          /\b(?:sk-|pk-|rk-)[a-zA-Z0-9]{4,}/i,
+          /\b(?:sk|pk|rk)-[a-zA-Z0-9_-]{4,}/i, # the whole key: sk-proj-..., sk-ant-api03-..., sk-or-v1-...
+          /\bAIza[a-zA-Z0-9_-]{30,}/, # Google (Gemini)
           /\b[a-zA-Z0-9]{32,}\b/ # Generic 32+ char strings that might be keys
         ],
 
@@ -568,8 +569,9 @@ module Agentic
           session_id session_token
         ]
 
-        field_str = field_name.to_s.downcase
-        sensitive_fields.any? { |sensitive| field_str.include?(sensitive) }
+        # Separators and case vary by source: api_key, x-api-key, apiKey
+        field_str = field_name.to_s.downcase.delete("_-")
+        sensitive_fields.any? { |sensitive| field_str.include?(sensitive.delete("_")) }
       end
     end
   end
