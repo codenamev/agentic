@@ -114,6 +114,11 @@ module Agentic
         /\b\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\b/ # UUID
       ].freeze
 
+      # A UUID that is a credential, or part of one, is not an id to protect:
+      # "Bearer <uuid>", "api_key=<uuid>", "sk-<uuid>".
+      CREDENTIAL = Regexp.union(PII_PATTERNS[:api_key])
+      private_constant :CREDENTIAL
+
       attr_reader :security_level, :custom_patterns, :replacements
 
       def initialize(security_level: SECURITY_LEVEL_STANDARD, custom_patterns: {}, replacements: {})
@@ -475,7 +480,10 @@ module Agentic
         masked = content.dup
 
         PROTECTED_SPANS.each do |pattern|
-          masked = masked.gsub(pattern) do |span|
+          # A credential matches first and is left as is, for redaction
+          masked = masked.gsub(/#{CREDENTIAL}|(?<protected>#{pattern})/) do |span|
+            next span unless Regexp.last_match(:protected)
+
             spans << span
             "\u{E000}uuid#{spans.size - 1}\u{E001}"
           end
@@ -501,10 +509,10 @@ module Agentic
           # index the sanitized hash the same way as the original.
           sanitized_key = key.is_a?(String) ? sanitize_string(key, context) : key
 
-          sanitized[sanitized_key] = if value.is_a?(String) && sensitive_api_field?(key)
+          sanitized[sanitized_key] = if (value.is_a?(String) || value.is_a?(Array)) && sensitive_api_field?(key)
             # The key name marks this value as sensitive regardless of whether
             # the value itself matches a PII pattern.
-            @replacements[:api_key] || "[REDACTED]"
+            redact_credential(value, context)
           else
             case value
             when String
@@ -520,6 +528,17 @@ module Agentic
         end
 
         sanitized
+      end
+
+      # Redact every string under a credential field. HTTP clients give header
+      # values as arrays: {"authorization" => ["Bearer ..."]}
+      def redact_credential(value, context)
+        case value
+        when String then @replacements[:api_key] || "[REDACTED]"
+        when Array then value.map { |item| redact_credential(item, context) }
+        when Hash then sanitize_hash(value, context)
+        else value
+        end
       end
 
       # Sanitize array content

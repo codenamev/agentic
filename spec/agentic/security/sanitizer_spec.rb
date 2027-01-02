@@ -80,6 +80,22 @@ RSpec.describe Agentic::Security::Sanitizer do
           :private_key => "[REDACTED_API_KEY]", "model" => "opaque"
         )
       end
+
+      it "redacts a UUID that is a credential or part of one, and keeps one that is an id" do
+        uuid = "73fb9a6e-9973-4748-87aa-3aeaa0c29af2"
+
+        expect(sanitizer.sanitize("rejected sk-#{uuid}-x1, check it")).to eq("rejected [REDACTED_API_KEY], check it")
+        expect(sanitizer.sanitize("sent Bearer #{uuid}")).to eq("sent [REDACTED_API_KEY]")
+        expect(sanitizer.sanitize("api_key=#{uuid} for task #{uuid}")).to eq("[REDACTED_API_KEY] for task #{uuid}")
+      end
+
+      it "redacts each string in a credential field that holds an array" do
+        data = {"authorization" => ["Basic opaque", ["opaque"]], "tokens" => [12, 30], "accept" => ["text/html"]}
+
+        expect(sanitizer.sanitize(data)).to eq(
+          "authorization" => ["[REDACTED_API_KEY]", ["[REDACTED_API_KEY]"]], "tokens" => [12, 30], "accept" => ["text/html"]
+        )
+      end
     end
 
     context "email addresses" do
