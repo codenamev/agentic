@@ -31,7 +31,8 @@ module Agentic
         api_key: [
           /\b(?:api[_-]?key|token|secret|password|passwd|pwd)\s*[:=]\s*["']?([a-zA-Z0-9\-_]{8,})["']?/i,
           /\bBearer\s+([a-zA-Z0-9\-._~+\/]+={0,2})/i,
-          /\b(?:sk-|pk-|rk-)[a-zA-Z0-9]{4,}/i,
+          /\b(?:sk|pk|rk)-[a-zA-Z0-9_-]{4,}/i, # the whole key: sk-proj-..., sk-ant-api03-..., sk-or-v1-...
+          /\bAIza[a-zA-Z0-9_-]{30,}/, # Google (Gemini)
           /\b[a-zA-Z0-9]{32,}\b/ # Generic 32+ char strings that might be keys
         ],
 
@@ -112,6 +113,11 @@ module Agentic
       PROTECTED_SPANS = [
         /\b\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\b/ # UUID
       ].freeze
+
+      # A UUID that is a credential, or part of one, is not an id to protect:
+      # "Bearer <uuid>", "api_key=<uuid>", "sk-<uuid>".
+      CREDENTIAL = Regexp.union(PII_PATTERNS[:api_key])
+      private_constant :CREDENTIAL
 
       attr_reader :security_level, :custom_patterns, :replacements
 
@@ -474,7 +480,10 @@ module Agentic
         masked = content.dup
 
         PROTECTED_SPANS.each do |pattern|
-          masked = masked.gsub(pattern) do |span|
+          # A credential matches first and is left as is, for redaction
+          masked = masked.gsub(/#{CREDENTIAL}|(?<protected>#{pattern})/) do |span|
+            next span unless Regexp.last_match(:protected)
+
             spans << span
             "\u{E000}uuid#{spans.size - 1}\u{E001}"
           end
@@ -500,10 +509,10 @@ module Agentic
           # index the sanitized hash the same way as the original.
           sanitized_key = key.is_a?(String) ? sanitize_string(key, context) : key
 
-          sanitized[sanitized_key] = if value.is_a?(String) && sensitive_api_field?(key)
+          sanitized[sanitized_key] = if (value.is_a?(String) || value.is_a?(Array)) && sensitive_api_field?(key)
             # The key name marks this value as sensitive regardless of whether
             # the value itself matches a PII pattern.
-            @replacements[:api_key] || "[REDACTED]"
+            redact_credential(value, context)
           else
             case value
             when String
@@ -519,6 +528,17 @@ module Agentic
         end
 
         sanitized
+      end
+
+      # Redact every string under a credential field. HTTP clients give header
+      # values as arrays: {"authorization" => ["Bearer ..."]}
+      def redact_credential(value, context)
+        case value
+        when String then @replacements[:api_key] || "[REDACTED]"
+        when Array then value.map { |item| redact_credential(item, context) }
+        when Hash then sanitize_hash(value, context)
+        else value
+        end
       end
 
       # Sanitize array content
@@ -568,8 +588,9 @@ module Agentic
           session_id session_token
         ]
 
-        field_str = field_name.to_s.downcase
-        sensitive_fields.any? { |sensitive| field_str.include?(sensitive) }
+        # Separators and case vary by source: api_key, x-api-key, apiKey
+        field_str = field_name.to_s.downcase.delete("_-")
+        sensitive_fields.any? { |sensitive| field_str.include?(sensitive.delete("_")) }
       end
     end
   end
