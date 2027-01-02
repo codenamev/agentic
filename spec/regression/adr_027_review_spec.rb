@@ -722,7 +722,7 @@ RSpec.describe "ADR-027 Phase 1 adversarial review" do
     end
 
     it "lists every breaking change the review named in the CHANGELOG" do
-      unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[Unreleased\](.*?)## \[/m, 1]
+      unreleased = File.read(File.expand_path("../../CHANGELOG.md", __dir__))[/## \[0\.6\.0\](.*?)## \[/m, 1]
 
       expect(unreleased).to include("Runner::Result", "Standing", "Entry", "`id`", "min_runs", "Ruby version",
         "standard capabilities", "errored", "legacy_backup_path", "uses")

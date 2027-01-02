@@ -109,9 +109,9 @@ RSpec.describe Agentic::LlmConfig do
     end
 
     it "overrides attributes on a copy" do
-      merged = custom_config.merge("temperature" => 0.1, "provider" => "anthropic", "model" => "claude-sonnet-4-5")
+      merged = custom_config.merge("temperature" => 0.1, "provider" => "anthropic", "model" => "claude-sonnet-5-5")
 
-      expect([merged.model, merged.provider, merged.temperature, merged.max_tokens]).to eq(["claude-sonnet-4-5", :anthropic, 0.1, 500])
+      expect([merged.model, merged.provider, merged.temperature, merged.max_tokens]).to eq(["claude-sonnet-5-5", :anthropic, 0.1, 500])
       expect([custom_config.model, custom_config.provider, custom_config.temperature]).to eq(["gpt-4", nil, 0.8])
     end
 
