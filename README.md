@@ -921,6 +921,13 @@ validity limit with an expiry, and a `valid` flag.
   tools, model and host are what was proved; otherwise the default runs.
   A candidate with content blocks or instruction fragments can't be
   approved: assembly has no place for them.
+* **An edited ledger can't make a promotion.** The ledger checks a verdict
+  against the journals its trials came from, when it records it and again
+  when you approve it: the results, the compositions, the tasks, the plan
+  and the judge. So keep a run's directory until you have approved its
+  verdict; if a journal is gone, the approval is refused and says which. An
+  edit to the ledger and the journals alike isn't caught, nor an approval
+  written into the file by hand.
 * **What a trial proves, and what it doesn't.** It proves the composition
   on the suite's inputs, sent as written. A live task wraps its input in
   agentic's task template (`Task#build_prompt`), which isn't part of the

@@ -299,8 +299,8 @@ RSpec.describe Agentic::CompositionLedger do
       ledger.record_plan(late)
       postdated = promote!(ledger, signature: signature, candidate: b, current: a, plan: late)
 
-      expect(missing.invalid_reasons).to eq(["its plan is not in the ledger"])
-      expect(postdated).to have_attributes(valid: false, outcome: "inconclusive", invalid_reasons: ["its plan was written after its first trial"])
+      expect(missing.invalid_reasons).to eq(["its plan is not in the ledger", "its plan isn't the one its run wrote"])
+      expect(postdated).to have_attributes(valid: false, outcome: "inconclusive", invalid_reasons: ["its plan was written after its first trial", "its plan isn't the one its run wrote"])
       expect(postdated.statistics).to include("test_outcome" => "promote")
     end
 
